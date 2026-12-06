@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Shbeeb GPU miner (ShbeebHash v1) for a local Shbeeb node.
 
-Runs the matrix-multiply part of ShbeebHash on the graphics card with PyTorch:
+Two engines:
+  - "opencl": the whole of ShbeebHash runs on the GPU (shbeebhash.cl). Needs pyopencl. Best for AMD cards.
+  - PyTorch: runs the matrix-multiply part of ShbeebHash on the graphics card:
   - Mac (Apple GPU, "mps"), NVIDIA ("cuda"), Windows AMD/Intel/NVIDIA via DirectML ("dml",
     pip install torch-directml), or the CPU as a fallback.
 Gets work from the node with getblocktemplate and sends solved blocks back with submitblock.
@@ -201,6 +203,15 @@ class Hasher:
         low = C - 256.0 * torch.floor(C / 256.0)  # low byte (two's complement), exact in float32
         return low.to(torch.uint8).cpu().numpy()
 
+    def search(self, prefix, start, count, target):
+        headers = [prefix + struct.pack("<I", (start + n) & 0xFFFFFFFF) for n in range(count)]
+        return self.find(headers, target)
+
+    def pow_hashes(self, prefix, nonces):
+        headers = [prefix + struct.pack("<I", n) for n in nonces]
+        self.set_template(prefix)
+        return [sha256d(h + hashlib.sha256(low.tobytes()).digest()) for h, low in zip(headers, self.low_bytes(headers))]
+
     def find(self, headers, target):
         """Returns the first header whose ShbeebHash meets the target, or None."""
         lows = self.low_bytes(headers)
@@ -217,6 +228,85 @@ class Hasher:
             if hit is not None:
                 return headers[hit]
         return None
+
+
+class OpenCLHasher:
+    """Everything per guess runs on the GPU (kernels in shbeebhash.cl). Works with AMD, NVIDIA, Intel, Apple."""
+    gpu_expand = True
+
+    def __init__(self, batch, platform=None, device_index=0):
+        import pyopencl as cl
+        self.cl = cl
+        plats = cl.get_platforms()
+        devs = [d for p in plats if platform is None or platform.lower() in p.name.lower()
+                for d in p.get_devices(device_type=cl.device_type.GPU)]
+        if not devs:
+            devs = [d for p in plats for d in p.get_devices()]
+        self.dev = devs[device_index]
+        self.name = self.dev.name.strip()
+        self.ctx = cl.Context([self.dev])
+        self.q = cl.CommandQueue(self.ctx)
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shbeebhash.cl")).read()
+        self.prg = cl.Program(self.ctx, src).build()
+        self.batch = max(4, batch - batch % 4)  # gemm tiles are 128 rows = 4 nonces
+        mf = cl.mem_flags
+        self.b_seeds = cl.Buffer(self.ctx, mf.READ_WRITE, 8 * self.batch)
+        self.b_A = cl.Buffer(self.ctx, mf.READ_WRITE, self.batch * N * K)
+        self.b_L = cl.Buffer(self.ctx, mf.READ_WRITE, self.batch * N * M)
+        self.b_found = cl.Buffer(self.ctx, mf.READ_WRITE, 4)
+        self.b_hashes = cl.Buffer(self.ctx, mf.READ_WRITE, 32 * self.batch)
+        self.b_B = cl.Buffer(self.ctx, mf.READ_ONLY, K * M)
+        self.b_prefix = cl.Buffer(self.ctx, mf.READ_ONLY, 76)
+        self.b_target = cl.Buffer(self.ctx, mf.READ_ONLY, 32)
+        self.k_seeds, self.k_expand = self.prg.seeds, self.prg.expand
+        self.k_gemm, self.k_finish = self.prg.gemm, self.prg.finish
+
+    def set_template(self, prefix76):
+        B = expand_batch_int8(np.array([seed64(sha256d(prefix76))], dtype=np.uint64), K * M)
+        self.cl.enqueue_copy(self.q, self.b_B, np.ascontiguousarray(B))
+        self.cl.enqueue_copy(self.q, self.b_prefix, np.frombuffer(prefix76, dtype=np.uint8))
+        self.prefix = prefix76
+
+    def _run(self, start, count, target, keep):
+        count = max(4, count - count % 4)
+        self.cl.enqueue_copy(self.q, self.b_target, np.frombuffer(target.to_bytes(32, "little"), dtype=np.uint8))
+        self.cl.enqueue_copy(self.q, self.b_found, np.array([0xFFFFFFFF], dtype=np.uint32))
+        st = np.uint32(start & 0xFFFFFFFF)
+        self.k_seeds(self.q, (count,), None, self.b_prefix, st, self.b_seeds)
+        self.k_expand(self.q, (count * (N * K // 8),), None, self.b_seeds, self.b_A)
+        self.k_gemm(self.q, (M // 128 * 16, count * N // 128 * 16), (16, 16), self.b_A, self.b_B, self.b_L)
+        self.k_finish(self.q, (count,), None, self.b_prefix, st, self.b_L, self.b_target, self.b_found,
+                      self.b_hashes, np.uint32(1 if keep else 0))
+        found = np.empty(1, dtype=np.uint32)
+        self.cl.enqueue_copy(self.q, found, self.b_found)
+        return count, int(found[0])
+
+    def search(self, prefix, start, count, target):
+        if prefix != getattr(self, "prefix", None):
+            self.set_template(prefix)
+        done, f = self._run(start, min(count, self.batch), target, False)
+        if f == 0xFFFFFFFF:
+            return None
+        return prefix + struct.pack("<I", (start + f - 1) & 0xFFFFFFFF)
+
+    def pow_hashes(self, prefix, nonces):
+        """Pow hashes for consecutive nonces (self-test)."""
+        self.set_template(prefix)
+        n0 = nonces[0]
+        assert list(nonces) == [(n0 + i) & 0xFFFFFFFF for i in range(len(nonces))]
+        count, _ = self._run(n0, len(nonces), 0, True)
+        out = np.empty(32 * count, dtype=np.uint8)
+        self.cl.enqueue_copy(self.q, out, self.b_hashes)
+        return [out[32 * i:32 * i + 32].tobytes() for i in range(len(nonces))]
+
+
+def opencl_self_test(hasher):
+    prefix = bytes(range(76))
+    for nonces in ([0, 1, 2, 3], [2**32 - 2, 2**32 - 1, 0, 1]):
+        got = hasher.pow_hashes(prefix, nonces)
+        want = [sh.pow_hash(prefix + struct.pack("<I", n)) for n in nonces]
+        if got != want:
+            sys.exit("self-test FAILED: OpenCL ShbeebHash does not match the reference")
 
 
 def passes_self_test(hasher):
@@ -251,6 +341,12 @@ def default_datadir():
 
 
 def default_device():
+    try:
+        import pyopencl as cl
+        if any(p.get_devices(device_type=cl.device_type.GPU) for p in cl.get_platforms()):
+            return "opencl"
+    except Exception:
+        pass
     if torch.backends.mps.is_available():
         return "mps"
     if torch.cuda.is_available():
@@ -274,8 +370,10 @@ def main():
     ap.add_argument("--rpcuser")
     ap.add_argument("--rpcpassword")
     ap.add_argument("--datadir", help="read the .cookie file from here instead of --rpcuser/--rpcpassword")
-    ap.add_argument("--device", default=default_device(), help="mps (Mac), cuda (NVIDIA), dml (Windows AMD/Intel/NVIDIA), cpu")
-    ap.add_argument("--batch", type=int, default=1024)
+    ap.add_argument("--device", default=default_device(),
+                    help="opencl (any GPU, fastest on AMD), mps (Mac), cuda (NVIDIA), dml (Windows DirectML), cpu")
+    ap.add_argument("--platform", help="OpenCL platform name to use, e.g. AMD (default: first with a GPU)")
+    ap.add_argument("--batch", type=int, default=4096)
     ap.add_argument("--blocks", type=int, default=0, help="stop after this many blocks (0 = forever)")
     a = ap.parse_args()
 
@@ -289,10 +387,17 @@ def main():
     node = Node(f"http://{a.rpchost}:{port}/", "Basic " + base64.b64encode(creds.encode()).decode())
     payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
-    hasher = Hasher(a.device)
-    self_test(hasher)
-    where = "on the device" if hasher.gpu_expand else "on the CPU"
-    print(f"device {a.device}: self-test passed (matches the ShbeebHash reference; tables made {where})", flush=True)
+    if a.device == "opencl":
+        hasher = OpenCLHasher(a.batch, a.platform)
+        opencl_self_test(hasher)
+        print(f"OpenCL on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
+        label = f"OpenCL {hasher.name}"
+    else:
+        hasher = Hasher(a.device)
+        self_test(hasher)
+        where = "on the device" if hasher.gpu_expand else "on the CPU"
+        print(f"device {a.device}: self-test passed (matches the ShbeebHash reference; tables made {where})", flush=True)
+        label = a.device
 
     found, extranonce, hashes, t0 = 0, 0, 0, time.time()
     while not a.blocks or found < a.blocks:
@@ -307,9 +412,9 @@ def main():
         hasher.set_template(prefix)
         started, solved = time.time(), None
         for start in range(0, 2**32, a.batch):
-            headers = [prefix + struct.pack("<I", n) for n in range(start, min(start + a.batch, 2**32))]
-            solved = hasher.find(headers, target)
-            hashes += len(headers)
+            count = min(a.batch, 2**32 - start)
+            solved = hasher.search(prefix, start, count, target)
+            hashes += count
             if solved or time.time() - started > 15:  # refresh work so new transactions and blocks get picked up
                 break
         if solved:
@@ -319,7 +424,7 @@ def main():
             if res is None:
                 found += 1
                 print(f"block {tpl['height']} accepted  id {sha256d(solved)[::-1].hex()[:16]}…  "
-                      f"{rate:,.0f} hashes/s on {a.device}", flush=True)
+                      f"{rate:,.0f} hashes/s on {label}", flush=True)
             else:
                 print(f"block {tpl['height']} rejected: {res}", flush=True)
 

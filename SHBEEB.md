@@ -89,9 +89,8 @@ Each guess is one 32×512×512 matrix multiply (8.4 million multiply-adds). Grap
 for this. SHA-256 chips (Bitaxe, Bitcoin ASICs) can't run it, and ESP32 boards are far too weak. Checking a block
 takes a node about 0.3 ms. The block ID is still `SHA256d(header)`; `getblockheader` also shows `powhash`.
 
-Measured on a MacBook Air: GPU miner ≈ 35,000 guesses/s, CPU ≈ 27,000, node's built-in miner (C++, one thread)
-≈ 3,500. Apple CPUs have built-in matrix units, so the gap is small on Macs; desktop NVIDIA/AMD cards have far
-more matrix power than desktop CPUs (not yet measured).
+Measured: RX 580 ≈ 65,000 guesses/s and Apple M4 GPU ≈ 70,000 with the OpenCL miner; Apple M4 CPU ≈ 27,000
+(Apple CPUs have built-in matrix units), Ryzen 5 5500 CPU ≈ 8,000; node's built-in miner (C++, one thread) ≈ 3,500.
 
 Later step: replace the random A and B with real Shbeeb AI model weights and training data, so the same
 multiplies train the model.
@@ -119,23 +118,35 @@ Starts two nodes on this machine, mines 110 test blocks, sends 5 SHBC between wa
 ### GPU mining
 
 ```bash
-pip install numpy torch
+pip install numpy torch pyopencl        # Windows with an AMD card: numpy pyopencl (torch optional)
 contrib/shbeeb/gpu_miner.py --testnet4 --address <your tshb1… address>
 ```
 
-Uses the Mac GPU (`mps`), an NVIDIA card (`cuda`), an AMD/Intel card on Windows through DirectML
-(`dml`, `pip install torch-directml numpy`), or the CPU (`--device cpu`). DirectML lacks 64-bit integer operations,
-so on `dml` the random tables are made on the CPU and only the multiply runs on the card (an RX 580 mines about
-9,000 guesses/s this way; a dedicated OpenCL miner would be much faster). It checks itself against the
-reference before mining, gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the
-node's `.cookie` from the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
+Two engines, chosen automatically:
+
+- **OpenCL** (`--device opencl`, the default when `pyopencl` finds a GPU): the whole of ShbeebHash runs on the card
+  (`contrib/shbeeb/shbeebhash.cl`: seeds, tables, tiled matrix multiply, final SHA-256). Works on AMD, NVIDIA,
+  Intel and Apple GPUs.
+- **PyTorch** (`--device mps|cuda|dml|cpu`): the multiply runs on the card; on Windows DirectML (`dml`) the tables
+  are made on the CPU because DirectML lacks 64-bit integer operations.
+
+Either way the miner checks itself against the Python reference before mining (including nonces that wrap past
+2³²), gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the node's `.cookie` from
+the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
+
+| Device | OpenCL | PyTorch |
+|---|---|---|
+| AMD Radeon RX 580 (Windows) | ≈ 65,000 guesses/s | ≈ 9,000 (DirectML) |
+| Apple M4 GPU (MacBook Air) | ≈ 70,000 | ≈ 35,000 (`mps`) |
+
+The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel could go further.
 
 ## Roadmap
 
 1. **Base chain** ✅ new parameters, genesis blocks, branding, local test network.
 2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
 3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
-   Still to do: a public node and seed list so others can join, one-step installers, an OpenCL miner for AMD cards.
+   Still to do: a public node and seed list so others can join, one-step installers. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
 4. **Per-block difficulty (ASERT)**. Today difficulty changes once a day and by at most 4× each time, so when GPU
    miners join a new network, blocks come far too fast for several days.
 5. **Training layer (proof of training)** written into consensus:
