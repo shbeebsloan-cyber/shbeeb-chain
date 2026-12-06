@@ -156,6 +156,20 @@ struct Params {
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }
+
+    /** Merge-mining (auxpow) parameters, from Namecoin. */
+    int32_t nAuxpowChainId;
+    int nAuxpowStartHeight;
+    bool fStrictChainId;
+    int nLegacyBlocksBefore; // -1 for "always allow"
+
+    /** Whether a legacy (version 1, no chain ID) block is allowed at this height. */
+    bool AllowLegacyBlocks(unsigned nHeight) const
+    {
+        if (nLegacyBlocksBefore < 0)
+            return true;
+        return static_cast<int>(nHeight) < nLegacyBlocksBefore;
+    }
 };
 
 } // namespace Consensus

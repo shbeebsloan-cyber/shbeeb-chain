@@ -122,7 +122,11 @@ void TxIndex::DB::WriteTxs(const interfaces::BlockInfo& block)
     batch.Write(txindex::BlockHashKey{block.hash}, block_seq);
     batch.Write(txindex::BlockSeqKey{block_seq}, block.hash);
     batch.Write(txindex::DB_NEXT_BLOCK_SEQ, block_seq + 1);
-    uint32_t tx_offset_in_block{txindex::BLOCK_HEADER_SIZE + GetSizeOfCompactSize(block.data->vtx.size())};
+    /* auxpow: the header may include a variable-size CAuxPow, so compute its
+       actual serialized size instead of assuming a fixed 80-byte header
+       (as is done in upstream Bitcoin code).  */
+    const uint32_t header_size{static_cast<uint32_t>(GetSerializeSize(static_cast<const CBlockHeader&>(*block.data)))};
+    uint32_t tx_offset_in_block{header_size + GetSizeOfCompactSize(block.data->vtx.size())};
     for (const auto& tx : block.data->vtx) {
         const txindex::DBKey key{txindex::CreateKeyPrefix(m_hasher, tx->GetHash()),
                                  txindex::BlockTxPosition{block_seq, tx_offset_in_block}};

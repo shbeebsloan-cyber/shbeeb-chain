@@ -23,8 +23,6 @@
 #include <limits>
 #include <stdexcept>
 
-typedef std::vector<unsigned char> valtype;
-
 namespace {
 
 inline bool set_success(ScriptError* ret)
