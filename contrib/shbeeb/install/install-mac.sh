@@ -1,0 +1,72 @@
+#!/bin/bash
+# Shbeeb Chain one-step installer for macOS (Apple Silicon or Intel builds).
+# Installs the node as a login service and the GPU miner, creates a wallet, prints how to mine.
+#   ./install-mac.sh                       join the test network
+#   ./install-mac.sh --peer 1.2.3.4:19733  also connect to this node (repeatable)
+#   ./install-mac.sh --mainnet             main network (after launch)
+#   ./install-mac.sh --uninstall           stop and remove the service (keeps your wallet and data)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+HOME_DIR="$HOME/shbeeb-node"
+DATA="$HOME/Library/Application Support/Shbeeb"
+LABEL=com.shbeeb.chain-node
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+NET=testnet4; PEERS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --peer) PEERS+=("$2"); shift 2 ;;
+    --mainnet) NET=main; shift ;;
+    --uninstall) launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true; rm -f "$PLIST"
+                 echo "Node service removed. Wallets and blocks are still in $DATA"; exit 0 ;;
+    *) echo "unknown option $1"; exit 1 ;;
+  esac
+done
+NETFLAG=$([ $NET = main ] && echo "" || echo "-testnet4")
+
+echo "==> Installing to $HOME_DIR"
+mkdir -p "$HOME_DIR/bin" "$HOME_DIR/miner" "$HOME_DIR/logs" "$DATA" "$HOME/Library/LaunchAgents"
+launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null && sleep 3 || true
+cp "$HERE/bin/shbeebd" "$HERE/bin/shbeeb-cli" "$HOME_DIR/bin/"
+cp "$HERE"/miner/* "$HOME_DIR/miner/"
+xattr -dr com.apple.quarantine "$HOME_DIR" 2>/dev/null || true   # downloaded zips are quarantined
+
+CONF="$DATA/shbeeb.conf"
+if [ ! -f "$CONF" ]; then
+  { [ $NET = testnet4 ] && echo "testnet4=1"; echo "server=1"; echo "[$NET]"; echo "listen=1"; } > "$CONF"
+  echo "==> Wrote $CONF"
+fi
+for p in "${PEERS[@]+"${PEERS[@]}"}"; do
+  grep -qx "addnode=$p" "$CONF" || echo "addnode=$p" >> "$CONF"
+done
+
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$HOME_DIR/bin/shbeebd</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$HOME_DIR/logs/node.out</string>
+  <key>StandardErrorPath</key><string>$HOME_DIR/logs/node.err</string>
+</dict></plist>
+PL
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+echo "==> Node started (starts again at every login)"
+
+CLI="$HOME_DIR/bin/shbeeb-cli $NETFLAG"
+for i in $(seq 1 60); do $CLI getblockcount >/dev/null 2>&1 && break; sleep 1; done
+if ! $CLI listwallets | grep -q '"'; then
+  $CLI loadwallet main >/dev/null 2>&1 || $CLI createwallet main >/dev/null
+fi
+ADDR=$($CLI getnewaddress "mining")
+PY=$(command -v python3 || true)
+echo
+echo "Node: $($CLI getblockcount) blocks, $($CLI getconnectioncount) peers"
+echo "Your mining address: $ADDR"
+echo
+echo "To mine on this Mac's GPU:"
+echo "  ${PY:-python3} -m pip install numpy pyopencl"
+echo "  ${PY:-python3} $HOME_DIR/miner/gpu_miner.py ${NETFLAG:+--testnet4 }--address $ADDR"
+echo "Check your balance:  $CLI getbalance"
