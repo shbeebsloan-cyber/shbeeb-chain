@@ -97,7 +97,7 @@ Each guess is one 32×512×512 matrix multiply (8.4 million multiply-adds). Grap
 for this. SHA-256 chips (Bitaxe, Bitcoin ASICs) can't run it, and ESP32 boards are far too weak. Checking a block
 takes a node about 0.3 ms. The block ID is still `SHA256d(header)`; `getblockheader` also shows `powhash`.
 
-Measured: RX 580 ≈ 65,000 guesses/s and Apple M4 GPU ≈ 70,000 with the OpenCL miner; Apple M4 CPU ≈ 27,000
+Measured: NVIDIA L4 ≈ 263,000 guesses/s with the CUDA engine; RX 580 ≈ 65,000 guesses/s and Apple M4 GPU ≈ 70,000 with the OpenCL miner; Apple M4 CPU ≈ 27,000
 (Apple CPUs have built-in matrix units), Ryzen 5 5500 CPU ≈ 8,000; node's built-in miner (C++, one thread) ≈ 3,500.
 
 Later step: replace the random A and B with real Shbeeb AI model weights and training data, so the same
@@ -142,8 +142,9 @@ Either way the miner checks itself against the Python reference before mining (i
 2³²), gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the node's `.cookie` from
 the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
 
-| Device | OpenCL | PyTorch |
+| Device | OpenCL / CUDA | PyTorch |
 |---|---|---|
+| NVIDIA L4 (Google Cloud) | ≈ 263,000 guesses/s (CUDA, batch 16384) | — |
 | AMD Radeon RX 580 (Windows) | ≈ 65,000 guesses/s | ≈ 9,000 (DirectML) |
 | Apple M4 GPU (MacBook Air) | ≈ 70,000 | ≈ 35,000 (`mps`) |
 

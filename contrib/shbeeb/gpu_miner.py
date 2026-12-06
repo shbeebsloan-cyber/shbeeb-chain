@@ -445,7 +445,7 @@ def main():
                     help="cuda (NVIDIA, CuPy), opencl (any GPU), mps (Mac), dml (Windows DirectML), cpu")
     ap.add_argument("--torch", action="store_true", help="use the PyTorch engine for cuda instead of CuPy")
     ap.add_argument("--platform", help="OpenCL platform name to use, e.g. AMD (default: first with a GPU)")
-    ap.add_argument("--batch", type=int, default=4096)
+    ap.add_argument("--batch", type=int, help="nonces per GPU call (default 16384 on CUDA, 4096 otherwise)")
     ap.add_argument("--blocks", type=int, default=0, help="stop after this many blocks (0 = forever)")
     a = ap.parse_args()
 
@@ -459,6 +459,8 @@ def main():
     node = Node(f"http://{a.rpchost}:{port}/", "Basic " + base64.b64encode(creds.encode()).decode())
     payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
+    if a.batch is None:
+        a.batch = 16384 if a.device == "cuda" and not a.torch else 4096  # NVIDIA L4: 263k/s at 16384 vs 158k at 4096
     if a.device == "cuda" and not a.torch:
         hasher = CudaHasher(a.batch)
         opencl_self_test(hasher)
