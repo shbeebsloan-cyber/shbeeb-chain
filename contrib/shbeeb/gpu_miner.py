@@ -2,14 +2,15 @@
 """Shbeeb GPU miner (ShbeebHash v1) for a local Shbeeb node.
 
 Runs the matrix-multiply part of ShbeebHash on the graphics card with PyTorch:
-  - Mac (Apple GPU, "mps"), NVIDIA ("cuda"), or the CPU as a fallback.
+  - Mac (Apple GPU, "mps"), NVIDIA ("cuda"), Windows AMD/Intel/NVIDIA via DirectML ("dml",
+    pip install torch-directml), or the CPU as a fallback.
 Gets work from the node with getblocktemplate and sends solved blocks back with submitblock.
 
 Usage:
   gpu_miner.py --address <shbeeb address> [--testnet4|--regtest] [--rpcport N]
                [--rpcuser U --rpcpassword P | --datadir D] [--device mps|cuda|cpu] [--batch 256] [--blocks N]
 
-Needs: Python 3.9+, numpy, torch.
+Needs: Python 3.9+, numpy, torch (or torch-directml on Windows).
 """
 import argparse
 import base64
@@ -20,6 +21,7 @@ import struct
 import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
@@ -124,6 +126,18 @@ def expand_batch(seeds_u64, count):
     return (b & 0x7F).astype(np.float32) - 64.0
 
 
+def expand_batch_int8(seeds_u64, count):
+    """Like expand_batch, as int8 (1 byte per value, so uploads to the GPU are 4x smaller)."""
+    i = np.arange(1, (count + 7) // 8 + 1, dtype=np.uint64)[None, :]
+    with np.errstate(over="ignore"):
+        z = seeds_u64[:, None] + i * GOLDEN
+        z = (z ^ (z >> np.uint64(30))) * C1
+        z = (z ^ (z >> np.uint64(27))) * C2
+        z = z ^ (z >> np.uint64(31))
+    b = np.ascontiguousarray(z.astype("<u8")).view(np.uint8)[:, :count]
+    return (b & 0x7F).astype(np.int8) - np.int8(64)
+
+
 def seed64(d):
     a, b, c, e = struct.unpack("<4Q", d)
     return a ^ b ^ c ^ e
@@ -152,9 +166,20 @@ def expand_torch(seeds, count):
     return (b & 0x7F).to(torch.float32) - 64.0
 
 
+def make_device(name):
+    if name == "dml":  # AMD/Intel/NVIDIA on Windows through DirectML (pip install torch-directml)
+        import torch_directml
+        return torch_directml.device()
+    return torch.device(name)
+
+
 class Hasher:
-    def __init__(self, device):
-        self.device = torch.device(device)
+    def __init__(self, device, gpu_expand=True, threads=None):
+        self.device = make_device(device)
+        # numpy and hashlib release the GIL on big arrays, so CPU-side work spreads over threads
+        self.threads = threads or os.cpu_count() or 4
+        self.pool = ThreadPoolExecutor(self.threads)
+        self.gpu_expand = gpu_expand  # make A on the device; falls back to numpy if the device can't
         if device == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = False  # TF32 would round; ShbeebHash needs exact float32
         torch.set_float32_matmul_precision("highest")
@@ -165,23 +190,79 @@ class Hasher:
 
     def low_bytes(self, headers):
         """For a list of 80-byte headers sharing the same first 76 bytes: low byte of every C value."""
-        seeds = np.array([seed64(sha256d(h)) for h in headers], dtype=np.uint64).view(np.int64)
-        A = expand_torch(torch.from_numpy(seeds).to(self.device), N * K).reshape(len(headers), N, K)
-        C = torch.matmul(A, self.B)  # exact: every value is an integer below 2^22
-        return (C.to(torch.int32) & 0xFF).to(torch.uint8).cpu().numpy()
+        seeds = np.array([seed64(sha256d(h)) for h in headers], dtype=np.uint64)
+        if self.gpu_expand:
+            A = expand_torch(torch.from_numpy(seeds.view(np.int64)).to(self.device), N * K)
+        else:
+            parts = np.array_split(seeds, min(self.threads, len(seeds)))
+            A8 = np.concatenate(list(self.pool.map(lambda p: expand_batch_int8(p, N * K), parts)))
+            A = torch.from_numpy(A8).to(self.device).to(torch.float32)
+        C = torch.matmul(A.reshape(len(headers), N, K), self.B)  # exact: every value is an integer below 2^22
+        low = C - 256.0 * torch.floor(C / 256.0)  # low byte (two's complement), exact in float32
+        return low.to(torch.uint8).cpu().numpy()
+
+    def find(self, headers, target):
+        """Returns the first header whose ShbeebHash meets the target, or None."""
+        lows = self.low_bytes(headers)
+
+        def scan(rng):
+            for i in rng:
+                pw = sha256d(headers[i] + hashlib.sha256(lows[i].tobytes()).digest())
+                if int.from_bytes(pw, "little") <= target:
+                    return i
+            return None
+
+        step = (len(headers) + self.threads - 1) // self.threads
+        for hit in self.pool.map(scan, [range(i, min(i + step, len(headers))) for i in range(0, len(headers), step)]):
+            if hit is not None:
+                return headers[hit]
+        return None
+
+
+def passes_self_test(hasher):
+    """Checks a batch of headers against the reference."""
+    prefix = bytes(range(76))
+    headers = [prefix + struct.pack("<I", n) for n in (0, 1, 77, 2**32 - 1)]
+    try:
+        hasher.set_template(prefix)
+        lows = hasher.low_bytes(headers)
+    except Exception as e:  # e.g. a device without 64-bit integer ops
+        print(f"  ({type(e).__name__}: {str(e)[:120]})", flush=True)
+        return False
+    return all(sha256d(h + hashlib.sha256(low.tobytes()).digest()) == sh.pow_hash(h) for h, low in zip(headers, lows))
 
 
 def self_test(hasher):
-    """Checks a batch of headers against the reference before mining."""
-    prefix = bytes(range(76))
-    headers = [prefix + struct.pack("<I", n) for n in (0, 1, 77, 2**32 - 1)]
-    hasher.set_template(prefix)
-    for h, low in zip(headers, hasher.low_bytes(headers)):
-        if sha256d(h + hashlib.sha256(low.tobytes()).digest()) != sh.pow_hash(h):
-            sys.exit("self-test FAILED: this device does not compute ShbeebHash exactly")
+    if passes_self_test(hasher):
+        return
+    print("  making tables on the device failed the self-test; making them on the CPU instead", flush=True)
+    hasher.gpu_expand = False
+    if not passes_self_test(hasher):
+        sys.exit("self-test FAILED: this device does not compute ShbeebHash exactly")
 
 
 # ---------------------------------------------------------------- main loop
+def default_datadir():
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Shbeeb")
+    if sys.platform == "win32":
+        return os.path.join(os.environ["LOCALAPPDATA"], "Shbeeb")
+    return os.path.expanduser("~/.shbeeb")
+
+
+def default_device():
+    if torch.backends.mps.is_available():
+        return "mps"
+    if torch.cuda.is_available():
+        return "cuda"
+    try:
+        import torch_directml  # noqa: F401
+        return "dml"
+    except ImportError:
+        return "cpu"
+
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--address", required=True)
@@ -193,7 +274,7 @@ def main():
     ap.add_argument("--rpcuser")
     ap.add_argument("--rpcpassword")
     ap.add_argument("--datadir", help="read the .cookie file from here instead of --rpcuser/--rpcpassword")
-    ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--device", default=default_device(), help="mps (Mac), cuda (NVIDIA), dml (Windows AMD/Intel/NVIDIA), cpu")
     ap.add_argument("--batch", type=int, default=1024)
     ap.add_argument("--blocks", type=int, default=0, help="stop after this many blocks (0 = forever)")
     a = ap.parse_args()
@@ -203,14 +284,15 @@ def main():
         creds = f"{a.rpcuser}:{a.rpcpassword}"
     else:
         sub = "regtest" if a.regtest else "testnet4" if a.testnet4 else ""
-        datadir = a.datadir or os.path.expanduser("~/Library/Application Support/Shbeeb")
+        datadir = a.datadir or default_datadir()
         creds = open(os.path.join(datadir, sub, ".cookie")).read().strip()
     node = Node(f"http://{a.rpchost}:{port}/", "Basic " + base64.b64encode(creds.encode()).decode())
     payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
     hasher = Hasher(a.device)
     self_test(hasher)
-    print(f"device {a.device}: self-test passed (matches the ShbeebHash reference)", flush=True)
+    where = "on the device" if hasher.gpu_expand else "on the CPU"
+    print(f"device {a.device}: self-test passed (matches the ShbeebHash reference; tables made {where})", flush=True)
 
     found, extranonce, hashes, t0 = 0, 0, 0, time.time()
     while not a.blocks or found < a.blocks:
@@ -226,13 +308,8 @@ def main():
         started, solved = time.time(), None
         for start in range(0, 2**32, a.batch):
             headers = [prefix + struct.pack("<I", n) for n in range(start, min(start + a.batch, 2**32))]
-            lows = hasher.low_bytes(headers)
+            solved = hasher.find(headers, target)
             hashes += len(headers)
-            for h, low in zip(headers, lows):
-                pw = sha256d(h + hashlib.sha256(low.tobytes()).digest())
-                if int.from_bytes(pw, "little") <= target:
-                    solved = h
-                    break
             if solved or time.time() - started > 15:  # refresh work so new transactions and blocks get picked up
                 break
         if solved:
