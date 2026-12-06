@@ -442,3 +442,11 @@ endif()
 if(BUILD_FUZZ_BINARY)
   add_subdirectory(test/fuzz)
 endif()
+
+# Shbeeb Chain: program names.
+foreach(_t IN ITEMS bitcoind bitcoin-cli bitcoin-wallet bitcoin-tx bitcoin-util)
+  if(TARGET ${_t})
+    string(REPLACE "bitcoin" "shbeeb" _n "${_t}")
+    set_target_properties(${_t} PROPERTIES OUTPUT_NAME "${_n}")
+  endif()
+endforeach()
