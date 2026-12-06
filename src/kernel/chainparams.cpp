@@ -145,12 +145,6 @@ public:
 
         ApplyDeploymentOptions(opts.dep_opts);
 
-        // Shbeeb merge-mining (auxpow): chain ID 83 ('S'), allowed from block 1, every block carries the chain ID.
-        consensus.nAuxpowChainId = 0x0053;
-        consensus.nAuxpowStartHeight = 0;
-        consensus.fStrictChainId = true;
-        consensus.nLegacyBlocksBefore = 0;
-
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
 
@@ -231,12 +225,6 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
-
-        // Shbeeb merge-mining (auxpow): chain ID 83 ('S'), allowed from block 1, every block carries the chain ID.
-        consensus.nAuxpowChainId = 0x0053;
-        consensus.nAuxpowStartHeight = 0;
-        consensus.fStrictChainId = true;
-        consensus.nLegacyBlocksBefore = 0;
 
         consensus.nMinimumChainWork = uint256{"0000000000000000000000000000000000000000000017f49f702147f10c0eb6"};
         consensus.defaultAssumeValid = uint256{"00000000b318a3703d14a844c55ef507f4c2fc8f8766e24271fd43c180c51637"}; // 5128859
@@ -341,12 +329,6 @@ public:
 
         ApplyDeploymentOptions(opts.dep_opts);
 
-        // Shbeeb merge-mining (auxpow): chain ID 83 ('S'), allowed from block 1, every block carries the chain ID.
-        consensus.nAuxpowChainId = 0x0053;
-        consensus.nAuxpowStartHeight = 0;
-        consensus.fStrictChainId = true;
-        consensus.nLegacyBlocksBefore = 0;
-
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
 
@@ -411,13 +393,7 @@ public:
             vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_signet), std::end(chainparams_seed_signet));
             // Shbeeb: no Bitcoin signet seeds
 
-            // Shbeeb merge-mining (auxpow): chain ID 83 ('S'), allowed from block 1, every block carries the chain ID.
-        consensus.nAuxpowChainId = 0x0053;
-        consensus.nAuxpowStartHeight = 0;
-        consensus.fStrictChainId = true;
-        consensus.nLegacyBlocksBefore = 0;
-
-        consensus.nMinimumChainWork = uint256{"00000000000000000000000000000000000000000000000000001090e9dc1520"};
+            consensus.nMinimumChainWork = uint256{"00000000000000000000000000000000000000000000000000001090e9dc1520"};
             consensus.defaultAssumeValid = uint256{"00000002a5e0ba0498f1e9f4591af0b66b63c654665efe65206fd0ae7bbaf923"}; // 321295
             m_assumed_blockchain_size = 25;
             m_assumed_chain_state_size = 5;
@@ -429,13 +405,7 @@ public:
             };
         } else {
             bin = *options.challenge;
-            // Shbeeb merge-mining (auxpow): chain ID 83 ('S'), allowed from block 1, every block carries the chain ID.
-        consensus.nAuxpowChainId = 0x0053;
-        consensus.nAuxpowStartHeight = 0;
-        consensus.fStrictChainId = true;
-        consensus.nLegacyBlocksBefore = 0;
-
-        consensus.nMinimumChainWork = uint256{};
+            consensus.nMinimumChainWork = uint256{};
             consensus.defaultAssumeValid = uint256{};
             m_assumed_blockchain_size = 0;
             m_assumed_chain_state_size = 0;
@@ -564,12 +534,6 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 108; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 144; // Faster than normal for regtest (144 instead of 2016)
-
-        // Shbeeb merge-mining (auxpow): chain ID 83 ('S'), allowed from block 1, every block carries the chain ID.
-        consensus.nAuxpowChainId = 0x0053;
-        consensus.nAuxpowStartHeight = 0;
-        consensus.fStrictChainId = true;
-        consensus.nLegacyBlocksBefore = 0;
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

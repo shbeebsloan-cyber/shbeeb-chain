@@ -11,17 +11,9 @@
 #include <memory>
 #include <sstream>
 
-void CBlockHeader::SetAuxpow (std::unique_ptr<CAuxPow> apow)
+uint256 CBlockHeader::GetHash() const
 {
-    if (apow != nullptr)
-    {
-        auxpow.reset(apow.release());
-        SetAuxpowVersion(true);
-    } else
-    {
-        auxpow.reset();
-        SetAuxpowVersion(false);
-    }
+    return (HashWriter{} << *this).GetHash();
 }
 
 std::string CBlock::ToString() const

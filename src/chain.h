@@ -11,7 +11,6 @@
 #include <flatfile.h>
 #include <kernel/cs_main.h>
 #include <primitives/block.h>
-#include <primitives/pureheader.h>
 #include <serialize.h>
 #include <sync.h>
 #include <uint256.h>
@@ -22,11 +21,6 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-
-namespace node
-{
-  class BlockManager;
-}
 
 /**
  * Maximum amount of time that a block timestamp is allowed to exceed the
@@ -157,7 +151,7 @@ public:
     //! (memory only) Maximum nTime in the chain up to and including this block.
     unsigned int nTimeMax{0};
 
-    explicit CBlockIndex(const CPureBlockHeader& block)
+    explicit CBlockIndex(const CBlockHeader& block)
         : nVersion{block.nVersion},
           hashMerkleRoot{block.hashMerkleRoot},
           nTime{block.nTime},
@@ -188,9 +182,9 @@ public:
         return ret;
     }
 
-    CPureBlockHeader GetPureHeader() const
+    CBlockHeader GetBlockHeader() const
     {
-        CPureBlockHeader block;
+        CBlockHeader block;
         block.nVersion = nVersion;
         if (pprev)
             block.hashPrevBlock = pprev->GetBlockHash();
@@ -200,8 +194,6 @@ public:
         block.nNonce = nNonce;
         return block;
     }
-
-    CBlockHeader GetBlockHeader(const node::BlockManager& blockman) const;
 
     uint256 GetBlockHash() const
     {
@@ -287,12 +279,6 @@ public:
     CBlockIndex* GetAncestor(int height);
     const CBlockIndex* GetAncestor(int height) const;
 
-    /* Analyse the block version.  */
-    inline int GetBaseVersion() const
-    {
-        return CPureBlockHeader::GetBaseVersion(nVersion);
-    }
-
     CBlockIndex() = default;
     ~CBlockIndex() = default;
 
@@ -319,7 +305,7 @@ arith_uint256 GetBitsProof(uint32_t bits);
 inline arith_uint256 GetBlockProof(const CBlockIndex& block) { return GetBitsProof(block.nBits); }
 
 /** Compute how much work a block header corresponds to. */
-inline arith_uint256 GetBlockProof(const CPureBlockHeader& header) { return GetBitsProof(header.nBits); }
+inline arith_uint256 GetBlockProof(const CBlockHeader& header) { return GetBitsProof(header.nBits); }
 
 /** Return the time it would take to redo the work difference between from and to, assuming the current hashrate corresponds to the difficulty at tip, in seconds. */
 int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params&);
@@ -375,7 +361,7 @@ public:
 
     uint256 ConstructBlockHash() const
     {
-        CPureBlockHeader block;
+        CBlockHeader block;
         block.nVersion = nVersion;
         block.hashPrevBlock = hashPrev;
         block.hashMerkleRoot = hashMerkleRoot;

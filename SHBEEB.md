@@ -4,8 +4,8 @@ Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose l
 **mining that trains AI**: SHA-256 proof of work secures the chain exactly like Bitcoin, and a second kind of
 mining (GPU training of the Shbeeb 3B model) is paid by the chain's own rules. The coin is **SHBC**.
 
-> Status: **experimental test network.** The base chain and merge-mining (node side) are done. Shbeeb Pool
-> doesn't send merge-mining work yet, and the training layer isn't built. Don't treat SHBC as having value.
+> Status: **experimental test network.** Step 1 (the base chain) is done. Merge-mining and the training layer
+> are not built yet. Don't treat SHBC as having value.
 
 ## Chain settings
 
@@ -48,36 +48,14 @@ Programs: `build/bin/shbeebd` (node), `build/bin/shbeeb-cli` (commands), `build/
 
 ```bash
 contrib/shbeeb/local-testnet.sh
-contrib/shbeeb/merge_mining_test.py
 ```
 
-`local-testnet.sh` starts two nodes on this machine, mines 110 test blocks, sends 5 SHBC between wallets and checks
-both nodes agree. `merge_mining_test.py` acts like a Bitcoin pool: it merge-mines 3 blocks through a fake Bitcoin
-parent block, checks the second node downloads them, and checks that unsolved or mismatched proofs are rejected.
-
-## Merge-mining (AuxPoW)
-
-Ported from Namecoin's `auxpow` branch (the same system Namecoin, Dogecoin and others use with Bitcoin/Litecoin pools).
-A Bitcoin pool puts the Shbeeb block hash in its Bitcoin coinbase (`fabe6d6d` + hash + merkle size + nonce). Whenever a
-miner's share meets Shbeeb's difficulty, the pool sends the Bitcoin block header and coinbase as proof, so the same
-hashing secures both chains.
-
-| | |
-|---|---|
-| Chain ID | 83 (`0x53`, "S"). Each merge-mined chain needs a different ID; Namecoin is 1. |
-| Allowed from | block 1, on every network |
-| Block version | base 4, chain ID in the top 16 bits, bit 8 set for merge-mined blocks (e.g. `0x530104`) |
-| Normal mining | still allowed, so a solo SHA-256 miner can mine SHBC directly |
-| RPC | `createauxblock <address>` → `{hash, chainid, bits, _target, height, …}`; `submitauxblock <hash> <auxpow hex>` |
-
-Not ported from Namecoin: its upgrade history (P2SH/Taproot activation heights), the wallet `getauxblock` command,
-and legacy-address defaults. Header messages use a size limit (32 MiB per message) because merge-mined headers are
-bigger than 80 bytes.
+Starts two nodes on this machine, mines 110 test blocks, sends 5 SHBC between wallets and checks both nodes agree.
 
 ## Roadmap
 
 1. **Base chain** ✅ new parameters, genesis blocks, branding, local test network.
-2. **Merge-mining with Bitcoin (AuxPoW)** ✅ node side done; next, teach Shbeeb Pool to send it. So Shbeeb Pool miners (Bitaxe, StarMiner, any SHA-256 ASIC) mine SHBC
+2. **Merge-mining with Bitcoin (AuxPoW)** so Shbeeb Pool miners (Bitaxe, StarMiner, any SHA-256 ASIC) mine SHBC
    alongside BTC at no extra cost, making the chain far harder to attack. Port Namecoin's `auxpow` module.
    Until this lands, the chain must stay a test network: a small SHA-256 chain on its own can be taken over by
    renting hashpower.

@@ -20,10 +20,6 @@ inline constexpr int MIN_PEER_PROTO_VERSION = 31800;
 //! BIP 0031, pong message, is enabled for all versions AFTER this one
 inline constexpr int BIP0031_VERSION = 60000;
 
-//! Peers at or above this version use a size-based "headers" limit, needed because merge-mined
-//! headers carry auxpow data. Every Shbeeb node has it, so it is the current protocol version.
-inline constexpr int SIZE_HEADERS_LIMIT_VERSION = 70017;
-
 //! "sendheaders" message type and announcing blocks with headers starts with this version
 inline constexpr int SENDHEADERS_VERSION = 70012;
 

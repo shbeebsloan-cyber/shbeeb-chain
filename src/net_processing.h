@@ -51,16 +51,6 @@ inline constexpr unsigned int MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK = 3;
 /** Number of headers sent in one getheaders result. We rely on the assumption that if a peer sends
  *  less than this number, we reached its tip. Changing this value is a protocol upgrade. */
 inline constexpr unsigned int MAX_HEADERS_RESULTS = 2000;
-/** Maximum size of a "headers" message.  This is enforced starting with
- *  SIZE_HEADERS_LIMIT_VERSION peers and prevents overloading if we have
- *  very large headers (due to auxpow).
- */
-inline constexpr unsigned int MAX_HEADERS_MSG_SIZE = (6 << 20); // 6 MiB
-/** Size of a headers message that is the threshold for assuming that the
- *  peer has more headers (even if we have less than MAX_HEADERS_RESULTS).
- *  This is used starting with SIZE_HEADERS_LIMIT_VERSION peers.
- */
-inline constexpr unsigned int THRESHOLD_HEADERS_SIZE = (4 << 20); // 4 MiB
 /** The compactblocks version we support. See BIP 152. */
 inline constexpr uint64_t CMPCTBLOCKS_VERSION{2};
 
@@ -112,14 +102,9 @@ public:
         //! Whether or not the internal RNG behaves deterministically (this is
         //! a test-only option).
         bool deterministic_rng{false};
-        //! Maximum size of a headers message (this is a test-only option).
-        uint32_t max_headers_size{MAX_HEADERS_MSG_SIZE};
         //! Number of headers sent in one getheaders message result (this is
         //! a test-only option).
         uint32_t max_headers_result{MAX_HEADERS_RESULTS};
-        //! Size of a headers message as threshold for assuming that
-        //! the peer has more (this is a test-only option).
-        uint32_t threshold_headers_size{THRESHOLD_HEADERS_SIZE};
         //! Whether private broadcast is used for sending transactions.
         bool private_broadcast{DEFAULT_PRIVATE_BROADCAST};
         //! Maximum per-second rate for sending transaction inventory to peers.

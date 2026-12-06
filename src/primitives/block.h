@@ -6,15 +6,12 @@
 #ifndef BITCOIN_PRIMITIVES_BLOCK_H
 #define BITCOIN_PRIMITIVES_BLOCK_H
 
-#include <auxpow.h>
 #include <primitives/transaction.h>
-#include <primitives/pureheader.h>
 #include <serialize.h>
 #include <uint256.h>
 #include <util/time.h>
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,45 +23,50 @@
  * in the block is a special one that creates a new coin owned by the creator
  * of the block.
  */
-class CBlockHeader : public CPureBlockHeader
+class CBlockHeader
 {
 public:
-
-    // auxpow (if this is a merge-minded block)
-    std::shared_ptr<CAuxPow> auxpow;
+    // header
+    int32_t nVersion;
+    uint256 hashPrevBlock;
+    uint256 hashMerkleRoot;
+    uint32_t nTime;
+    uint32_t nBits;
+    uint32_t nNonce;
 
     CBlockHeader()
     {
         SetNull();
     }
 
-    SERIALIZE_METHODS(CBlockHeader, obj)
-    {
-        READWRITE(AsBase<CPureBlockHeader>(obj));
-
-        if (obj.IsAuxpow())
-        {
-            SER_READ(obj, obj.auxpow = std::make_shared<CAuxPow>());
-            assert(obj.auxpow != nullptr);
-            READWRITE(*obj.auxpow);
-        } else
-        {
-            SER_READ(obj, obj.auxpow.reset());
-        }
-    }
+    SERIALIZE_METHODS(CBlockHeader, obj) { READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.nTime, obj.nBits, obj.nNonce); }
 
     void SetNull()
     {
-        CPureBlockHeader::SetNull();
-        auxpow.reset();
+        nVersion = 0;
+        hashPrevBlock.SetNull();
+        hashMerkleRoot.SetNull();
+        nTime = 0;
+        nBits = 0;
+        nNonce = 0;
     }
 
-    /**
-     * Set the block's auxpow (or unset it).  This takes care of updating
-     * the version accordingly.
-     */
-    void SetAuxpow (std::unique_ptr<CAuxPow> apow);
+    bool IsNull() const
+    {
+        return (nBits == 0);
+    }
 
+    uint256 GetHash() const;
+
+    NodeSeconds Time() const
+    {
+        return NodeSeconds{std::chrono::seconds{nTime}};
+    }
+
+    int64_t GetBlockTime() const
+    {
+        return (int64_t)nTime;
+    }
 };
 
 

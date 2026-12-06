@@ -27,8 +27,6 @@ struct CompressedHeader {
     uint32_t nBits{0};
     uint32_t nNonce{0};
 
-    std::shared_ptr<CAuxPow> auxpow;
-
     CompressedHeader()
     {
         hashMerkleRoot.SetNull();
@@ -39,8 +37,7 @@ struct CompressedHeader {
           hashMerkleRoot{header.hashMerkleRoot},
           nTime{header.nTime},
           nBits{header.nBits},
-          nNonce{header.nNonce},
-          auxpow{header.auxpow}
+          nNonce{header.nNonce}
     {
     }
 
@@ -53,7 +50,6 @@ struct CompressedHeader {
         ret.nTime = nTime;
         ret.nBits = nBits;
         ret.nNonce = nNonce;
-        ret.auxpow = auxpow;
         return ret;
     };
 };
@@ -212,7 +208,7 @@ private:
     bool ValidateAndStoreHeadersCommitments(std::span<const CBlockHeader> headers);
 
     /** In PRESYNC, process and update state for a single header */
-    bool ValidateAndProcessSingleHeader(const CPureBlockHeader& current);
+    bool ValidateAndProcessSingleHeader(const CBlockHeader& current);
 
     /** In REDOWNLOAD, check a header's commitment (if applicable) and add to
      * buffer for later processing */
@@ -254,7 +250,7 @@ private:
     uint64_t m_max_commitments{0};
 
     /** Store the latest header received while in PRESYNC (initialized to m_chain_start) */
-    CPureBlockHeader m_last_header_received;
+    CBlockHeader m_last_header_received;
 
     /** Height of m_last_header_received */
     int64_t m_current_height{0};

@@ -840,10 +840,6 @@ private:
     /** Send `feefilter` message. */
     void MaybeSendFeefilter(CNode& node, Peer& peer, std::chrono::microseconds current_time) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
 
-    /** Returns true if the list of headers is to be considered "max" (i.e.
-     *  there may be more), either by number of elements or size.  */
-    bool IsHeadersListMax(const CNode& pfrom, const std::vector<CBlockHeader>& headers) const;
-
     FastRandomContext m_rng GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
 
     /** Copied into short-lived tx INV deduplication sets to avoid generating salts per message. */
@@ -2930,26 +2926,10 @@ bool PeerManagerImpl::CheckHeadersAreContinuous(const std::vector<CBlockHeader>&
     return true;
 }
 
-bool PeerManagerImpl::IsHeadersListMax(const CNode& pfrom, const std::vector<CBlockHeader>& headers) const
-{
-    if (headers.size() == m_opts.max_headers_result)
-        return true;
-
-    if (pfrom.nVersion < SIZE_HEADERS_LIMIT_VERSION)
-        return false;
-
-    size_t nSize = 0;
-    for (const auto& header : headers) {
-        nSize += GetSerializeSize(header);
-    }
-
-    return nSize >= m_opts.threshold_headers_size;
-}
-
 bool PeerManagerImpl::IsContinuationOfLowWorkHeadersSync(Peer& peer, CNode& pfrom, std::vector<CBlockHeader>& headers)
 {
     if (peer.m_headers_sync) {
-        auto result = peer.m_headers_sync->ProcessNextHeaders(headers, IsHeadersListMax(pfrom, headers));
+        auto result = peer.m_headers_sync->ProcessNextHeaders(headers, headers.size() == m_opts.max_headers_result);
         // If it is a valid continuation, we should treat the existing getheaders request as responded to.
         if (result.success) peer.m_last_getheaders_timestamp = {};
         if (result.request_more) {
@@ -3268,17 +3248,6 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         return;
     }
 
-    size_t nSize = 0;
-    for (const auto& header : headers) {
-        nSize += GetSerializeSize(header);
-        if (pfrom.nVersion >= SIZE_HEADERS_LIMIT_VERSION
-              && nSize > m_opts.max_headers_size) {
-            LOCK(cs_main);
-            Misbehaving(peer, strprintf("headers message size = %u", nSize));
-            return;
-        }
-    }
-
     const CBlockIndex *pindexLast = nullptr;
 
     // We'll set already_validated_work to true if these headers are
@@ -3390,7 +3359,7 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     }
 
     // Consider fetching more headers if we are not using our headers-sync mechanism.
-    if (!have_headers_sync && IsHeadersListMax(pfrom, headers)) {
+    if (nCount == m_opts.max_headers_result && !have_headers_sync) {
         // Headers message had its maximum size; the peer may have more headers.
         if (MaybeSendGetHeaders(pfrom, GetLocator(pindexLast), peer)) {
             LogDebug(BCLog::NET, "more getheaders (%d) to end to peer=%d", pindexLast->nHeight, pfrom.GetId());
@@ -3999,12 +3968,11 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         }
 
         // Signal ADDRv2 support (BIP155).
-        if (greatest_common_version >= WTXID_RELAY_VERSION) {
+        if (greatest_common_version >= 70016) {
             // BIP155 defines addrv2 and sendaddrv2 for all protocol versions, but some
             // implementations reject messages they don't know. As a courtesy, don't send
-            // it to nodes with a version before WTXID_RELAY_VERSION, as no software is
-            // known to support BIP155 that doesn't announce at least that protocol
-            // version number.
+            // it to nodes with a version before 70016, as no software is known to support
+            // BIP155 that doesn't announce at least that protocol version number.
             MakeAndPushMessage(pfrom, NetMsgType::SENDADDRV2);
         }
 
@@ -4712,59 +4680,28 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
 
         // we must use CBlocks, as CBlockHeaders won't include the 0x00 nTx count at the end
         std::vector<CBlock> vHeaders;
-        unsigned nCount = 0;
-        unsigned nSize = 0;
+        int nLimit = m_opts.max_headers_result;
         LogDebug(BCLog::NET, "getheaders %d to %s from peer=%d\n", (pindex ? pindex->nHeight : -1), hashStop.IsNull() ? "end" : hashStop.ToString(), pfrom.GetId());
         for (; pindex; pindex = m_chainman.ActiveChain().Next(*pindex))
         {
-            const CBlockHeader header = pindex->GetBlockHeader(m_chainman.m_blockman);
-            /* Unlike upstream Bitcoin, we need to get the stored block on disk
-               to convert pindex to header.  This may fail if we are still
-               in initial sync with assumeutxo (for instance).  In this case,
-               explicitly ignore the request.  */
-            if (header.IsNull ())
-              {
-                  LogDebug(BCLog::NET, "%s: ignoring getheaders request that we do not have on disk yet", __func__);
-                  return;
-              }
-
-            ++nCount;
-            nSize += GetSerializeSize(header);
-            vHeaders.emplace_back(header);
-            if (nCount >= m_opts.max_headers_result
-                  || pindex->GetBlockHash() == hashStop)
-                break;
-            if (pfrom.nVersion >= SIZE_HEADERS_LIMIT_VERSION
-                  && nSize >= m_opts.threshold_headers_size)
+            vHeaders.emplace_back(pindex->GetBlockHeader());
+            if (--nLimit <= 0 || pindex->GetBlockHash() == hashStop)
                 break;
         }
-
-        /* Check maximum headers size before pushing the message
-           if the peer enforces it.  This should not fail since we
-           break above in the loop at the threshold and the threshold
-           should be small enough in comparison to the hard max size.
-           Do it nevertheless to be sure.  */
-        if (pfrom.nVersion >= SIZE_HEADERS_LIMIT_VERSION
-              && nSize > m_opts.max_headers_size)
-            LogDebug(BCLog::NET, "%s: not pushing 'headers', too large", __func__);
-        else
-        {
-            // pindex can be nullptr either if we sent m_chainman.ActiveChain().Tip() OR
-            // if our peer has m_chainman.ActiveChain().Tip() (and thus we are sending an empty
-            // headers message). In both cases it's safe to update
-            // pindexBestHeaderSent to be our tip.
-            //
-            // It is important that we simply reset the BestHeaderSent value here,
-            // and not max(BestHeaderSent, newHeaderSent). We might have announced
-            // the currently-being-connected tip using a compact block, which
-            // resulted in the peer sending a headers request, which we respond to
-            // without the new block. By resetting the BestHeaderSent, we ensure we
-            // will re-announce the new block via headers (or compact blocks again)
-            // in the SendMessages logic.
-            nodestate->pindexBestHeaderSent = pindex ? pindex : m_chainman.ActiveChain().Tip();
-            MakeAndPushMessage(pfrom, NetMsgType::HEADERS, TX_WITH_WITNESS(vHeaders));
-        }
-
+        // pindex can be nullptr either if we sent m_chainman.ActiveChain().Tip() OR
+        // if our peer has m_chainman.ActiveChain().Tip() (and thus we are sending an empty
+        // headers message). In both cases it's safe to update
+        // pindexBestHeaderSent to be our tip.
+        //
+        // It is important that we simply reset the BestHeaderSent value here,
+        // and not max(BestHeaderSent, newHeaderSent). We might have announced
+        // the currently-being-connected tip using a compact block, which
+        // resulted in the peer sending a headers request, which we respond to
+        // without the new block. By resetting the BestHeaderSent, we ensure we
+        // will re-announce the new block via headers (or compact blocks again)
+        // in the SendMessages logic.
+        nodestate->pindexBestHeaderSent = pindex ? pindex : m_chainman.ActiveChain().Tip();
+        MakeAndPushMessage(pfrom, NetMsgType::HEADERS, TX_WITH_WITNESS(vHeaders));
         return;
     }
 
@@ -6285,14 +6222,14 @@ bool PeerManagerImpl::SendMessages(CNode& node)
                     pBestIndex = pindex;
                     if (fFoundStartingHeader) {
                         // add this to the headers message
-                        vHeaders.emplace_back(pindex->GetBlockHeader(m_chainman.m_blockman));
+                        vHeaders.emplace_back(pindex->GetBlockHeader());
                     } else if (PeerHasHeader(&state, pindex)) {
                         continue; // keep looking for the first new block
                     } else if (pindex->pprev == nullptr || PeerHasHeader(&state, pindex->pprev)) {
                         // Peer doesn't have this header but they do have the prior one.
                         // Start sending headers.
                         fFoundStartingHeader = true;
-                        vHeaders.emplace_back(pindex->GetBlockHeader(m_chainman.m_blockman));
+                        vHeaders.emplace_back(pindex->GetBlockHeader());
                     } else {
                         // Peer doesn't have this header or the prior one -- nothing will
                         // connect, so bail out.
