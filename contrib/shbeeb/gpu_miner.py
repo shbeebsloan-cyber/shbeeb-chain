@@ -92,10 +92,18 @@ def script_height(h):
     return push(bytes(out))
 
 
-def build_coinbase(tpl, payout_script, extranonce):
+def build_coinbase(tpl, payout_script, extranonce, training=None):
+    """Coinbase paying the miner, then (proof of training) each verified trainer, then the witness commitment.
+
+    training: [(scriptPubKey bytes, sats)] in consensus order; defaults to the template's "trainingpayouts".
+    """
+    if training is None:
+        training = [(bytes.fromhex(t["script"]), t["amount"]) for t in tpl.get("trainingpayouts", [])]
     script_sig = script_height(tpl["height"]) + push(struct.pack("<Q", extranonce)) + push(b"/shbeeb-gpu/")
     vin = varint(1) + b"\x00" * 32 + b"\xff" * 4 + varint(len(script_sig)) + script_sig + b"\xff" * 4
-    outs = [struct.pack("<q", tpl["coinbasevalue"]) + varint(len(payout_script)) + payout_script]
+    miner_value = tpl["coinbasevalue"] - sum(a for _, a in training)
+    outs = [struct.pack("<q", miner_value) + varint(len(payout_script)) + payout_script]
+    outs += [struct.pack("<q", a) + varint(len(sc)) + sc for sc, a in training]
     commitment = tpl.get("default_witness_commitment")
     if commitment:
         c = bytes.fromhex(commitment)

@@ -9,9 +9,10 @@ checked way to earn.
 | Piece | State |
 |---|---|
 | Exact, replayable training (`ptrain.py`) | ✅ built. Integer training; matrix multiplies on any GPU in float32, exact because partial sums stay below 2²⁴. Same fingerprints on Apple M4 CPU and GPU, Ryzen CPU and RX 580 (DirectML). A checker replays a slice and matches; skipping work is caught. Small byte-level model learns (8 → ~2.2 bits/byte in 8,000 steps). |
-| Epoch schedule from block hashes | design below |
-| On-chain commitments, deposits, verdicts, payouts | design below, not built |
-| Peer-to-peer model and data sharing | design below, not built |
+| **v1 rules in consensus** | ✅ built: rounds, commit and verdict transactions, block-hash checker/slice assignment, ticket-signed verdicts, shared-model chain, coinbase payouts. Reference `protocol.py`; node `src/node/training.{h,cpp}`, enforced in block validation (`bad-cb-training`), paid by the built-in miner and `getblocktemplate` (`trainingpayouts`), inspected with `gettraininginfo`. |
+| Participants (train, share, check, post) | ✅ `participant.py`: checkpoints served over HTTP by fingerprint, verified on download from any source |
+| End-to-end test | ✅ `e2e_test.py`: 3 trainers (one skips half its work) over 3 rounds on regtest; the cheater is caught and unpaid, honest trainers are paid every block of the next round, node ledger = reference, a block that skips trainers is rejected |
+| Deposits and slashing, disputes of verdicts | not built (v2) |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
 
 ## Why exact training
@@ -21,7 +22,25 @@ from cheating. Here every stored number is an integer; requantization uses integ
 integer 2^x table built from an exact constant; only matrix multiplies run on the GPU, and they're exact. So
 "replay steps 350–400 from checkpoint 7 and you must get fingerprint F" is a yes/no check.
 
-## Protocol (planned)
+## v1 as built
+
+| | main / test | regtest |
+|---|---|---|
+| Round length L | 60 blocks (~2 h) | 12 |
+| Steps per commit / slice | 600 / 60 (10 slices) | 60 / 10 (6 slices) |
+| Trainer share | 25% of the subsidy, equal split; fees stay with the miner | same |
+| Ticket (commit output 1) | ≥ 0.001 SHBC; spent by that trainer's verdict | same |
+
+- Commit window: first L/2 blocks of the round; check window: the rest. A commit must build on the current shared
+  model (`base`), carry one fingerprint per slice, and a URL for its checkpoints.
+- The hash of the last commit-window block orders and pairs trainers: commits sorted by txid, checker of commit i is
+  commit (i + 1 + H mod (n−1)) mod n, slice = SHA256(H ‖ txid) mod slices. At least two trainers are needed.
+- A trainer is paid if its checker posted a pass **and** it posted its own assigned verdict. The best held-out
+  score among them (ties: lowest txid) becomes the next round's shared model.
+- Known v1 gaps: a lazy or colluding checker can post a pass without replaying (needs v2 disputes and deposits);
+  checkpoint availability isn't enforced; payouts don't yet scale with improvement.
+
+## Protocol (full plan)
 
 1. **Epochs.** Every 60 blocks (~2 h). The hash of the block that opens the epoch seeds everything for it: which
    data shards, batch order, and which model version (the last accepted one) everyone starts from.

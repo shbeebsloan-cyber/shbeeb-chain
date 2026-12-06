@@ -129,6 +129,11 @@ struct Params {
     std::optional<int> asert_activation_height;
     /** ASERT half-life in seconds: the target doubles/halves per half-life of drift. */
     int64_t asert_half_life{0};
+    /** Shbeeb proof of training (node/training.h): round length in blocks (0 = off), checkpoint slices per
+     *  commit, and the fingerprint of the model round 0 trains from. */
+    int training_epoch{0};
+    int training_slices{0};
+    uint256 training_genesis_model{};
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
     std::chrono::seconds PowTargetSpacing() const

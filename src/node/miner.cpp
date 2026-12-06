@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/miner.h>
+#include <node/training.h>
 
 #include <chain.h>
 #include <chainparams.h>
@@ -189,6 +190,12 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     const CAmount block_reward{nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus())};
     coinbaseTx.vout[0].nValue = block_reward;
     coinbase_tx.block_reward_remaining = block_reward;
+    // Shbeeb proof of training: pay last round's verified trainers in outputs 1..n.
+    for (const auto& payout : GetTrainingPayouts(pindexPrev, m_chainstate.m_blockman, chainparams.GetConsensus())) {
+        coinbaseTx.vout.emplace_back(payout.amount, payout.script);
+        coinbaseTx.vout[0].nValue -= payout.amount;
+        coinbase_tx.block_reward_remaining -= payout.amount;
+    }
 
     // Start the coinbase scriptSig with the block height as required by BIP34.
     // Mining clients are expected to append extra data to this prefix, so

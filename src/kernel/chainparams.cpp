@@ -138,6 +138,9 @@ public:
         consensus.fPowNoRetargeting = false;
         consensus.asert_activation_height = 1;         // ASERT every block, anchored on genesis
         consensus.asert_half_life = 2 * 60 * 60;       // 2-hour half-life (60 blocks)
+        consensus.training_epoch = 60;                 // proof of training: 2-hour rounds
+        consensus.training_slices = 10;
+        consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -306,6 +309,9 @@ public:
         consensus.fPowNoRetargeting = false;
         consensus.asert_activation_height = 1;         // ASERT every block, anchored on genesis
         consensus.asert_half_life = 2 * 60 * 60;       // 2-hour half-life (60 blocks)
+        consensus.training_epoch = 60;                 // proof of training: 2-hour rounds
+        consensus.training_slices = 10;
+        consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
@@ -497,6 +503,9 @@ public:
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = opts.enforce_bip94;
         consensus.fPowNoRetargeting = true;
+        consensus.training_epoch = 12;                 // short proof-of-training rounds for tests
+        consensus.training_slices = 6;
+        consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         if (opts.asert) {
             consensus.fPowNoRetargeting = false;
             consensus.nPowTargetSpacing = 2 * 60;

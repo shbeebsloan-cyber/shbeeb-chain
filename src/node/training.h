@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Shbeeb Chain
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_NODE_TRAINING_H
+#define BITCOIN_NODE_TRAINING_H
+
+#include <consensus/amount.h>
+#include <script/script.h>
+#include <uint256.h>
+
+#include <map>
+#include <string>
+#include <vector>
+
+class CBlockIndex;
+namespace Consensus { struct Params; }
+namespace node { class BlockManager; }
+
+/**
+ * Shbeeb proof of training, v1 (reference: contrib/shbeeb/training/protocol.py, which must agree with this).
+ *
+ * Round e covers heights [e*L, (e+1)*L): commits in the first half, verdicts in the second. A block hash picks
+ * a checker (another trainer) and a slice for each trainer; the checker replays the slice off-chain and posts a
+ * verdict by spending its own commit's ticket. Trainers that pass and did their own check are paid
+ * TRAINING_SHARE_PCT% of the subsidy, split equally, in every block of round e+1 (coinbase outputs 1..n).
+ * Nodes never train: the rules only read these transactions.
+ */
+namespace node {
+
+static constexpr CAmount TRAINING_MIN_TICKET{100'000};
+static constexpr int TRAINING_SHARE_PCT{25};
+
+struct TrainingCommit {
+    std::vector<uint256> fps; // checkpoint fingerprints (display byte order)
+    std::string url;
+    CScript script;           // ticket output = payout destination
+    int height{0};
+};
+
+struct TrainingRound {
+    int epoch{0};
+    bool complete{false};
+    uint256 base;      // model fingerprint this round trains from
+    uint256 canonical; // model the next round trains from
+    std::map<std::string, TrainingCommit> commits; // by txid hex (sorted, as the rules order them)
+    std::vector<std::string> accepted;             // txid hex, sorted
+    std::map<std::string, std::pair<std::string, int>> assign; // target -> (checker, slice)
+    std::map<std::string, std::pair<bool, uint64_t>> result;   // target -> (pass, score)
+};
+
+struct TrainingPayout {
+    CScript script;
+    CAmount amount;
+};
+
+/** Round `epoch` as seen from `tip` (which must be at or after the round's first block). Thread-safe, cached. */
+TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& blockman, const Consensus::Params& params);
+
+/** Outputs the coinbase of the block after `prev` must carry at positions 1..n. Empty when the feature is off. */
+std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& params);
+
+} // namespace node
+
+#endif // BITCOIN_NODE_TRAINING_H

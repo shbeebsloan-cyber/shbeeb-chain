@@ -30,6 +30,7 @@
 #include <kernel/warning.h>
 #include <logging/timer.h>
 #include <node/blockstorage.h>
+#include <node/training.h>
 #include <node/utxo_snapshot.h>
 #include <policy/ephemeral_policy.h>
 #include <policy/policy.h>
@@ -2609,6 +2610,19 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
                       strprintf("coinbase pays too much (actual=%d vs limit=%d)", block.vtx[0]->GetValueOut(), blockReward));
+    }
+    // Shbeeb proof of training: the coinbase must pay last round's verified trainers (outputs 1..n).
+    if (state.IsValid() && params.GetConsensus().training_epoch > 0) {
+        const auto payouts{node::GetTrainingPayouts(pindex->pprev, m_blockman, params.GetConsensus())};
+        const CTransaction& cb{*block.vtx[0]};
+        for (size_t i = 0; i < payouts.size(); ++i) {
+            if (cb.vout.size() < i + 2 || cb.vout[i + 1].scriptPubKey != payouts[i].script ||
+                cb.vout[i + 1].nValue < payouts[i].amount) {
+                state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-training",
+                              strprintf("coinbase output %u must pay trainer %u of %u at least %d", i + 1, i + 1, payouts.size(), payouts[i].amount));
+                break;
+            }
+        }
     }
     if (control) {
         auto parallel_result = control->Complete();

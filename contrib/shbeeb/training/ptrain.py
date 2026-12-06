@@ -150,6 +150,37 @@ def step(model, backend, data, seed, n):
     return float(np.mean(-np.log2(np.maximum(pt, 1) / (1 << 15))))
 
 
+def score(model, backend, data, seed, batches):
+    """Exact held-out score: sum of the model's integer probability (2^15 scale) on the right next byte."""
+    E, W1, W2 = model.w("E"), model.w("W1"), model.w("W2")
+    total = 0
+    for n in range(batches):
+        ctx, target = batch(data, seed, n)
+        h = np.clip(rshift(backend.mm(E[ctx].reshape(BATCH, IN), W1), S1), 0, 127)
+        z = rshift(backend.mm(h, W2), S2)
+        e = EXP[np.clip(z.max(axis=1, keepdims=True) - z, 0, 255)]
+        p = (e << 15) // e.sum(axis=1, keepdims=True)
+        total += int(p[np.arange(BATCH), target].sum())
+    return total
+
+
+def split_corpus(data):
+    """First 90% for training, last 10% held out for scoring."""
+    cut = len(data) * 9 // 10
+    return data[:cut], data[cut:]
+
+
+def save(model, path):
+    np.savez(path, **{k: v.astype("<i4") for k, v in model.m.items()})
+
+
+def load(path):
+    m = Model.__new__(Model)
+    with np.load(path) as z:
+        m.m = {k: z[k].astype(np.int64) for k in ("E", "W1", "W2")}
+    return m
+
+
 def train(model, backend, data, seed, start, steps, every=0, log=None):
     """Runs steps [start, start+steps). Returns fingerprints after every `every` steps (for commitments)."""
     marks = []

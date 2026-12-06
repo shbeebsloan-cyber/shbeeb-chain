@@ -233,6 +233,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   node/mempool_persist.cpp
   node/mempool_persist_args.cpp
   node/miner.cpp
+  node/training.cpp
   node/mining_args.cpp
   node/mini_miner.cpp
   node/minisketchwrapper.cpp

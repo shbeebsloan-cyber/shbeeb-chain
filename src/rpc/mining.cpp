@@ -27,6 +27,7 @@
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <node/miner.h>
+#include <node/training.h>
 #include <node/mining_args.h>
 #include <node/mining_types.h>
 #include <node/warnings.h>
@@ -643,6 +644,80 @@ static std::string gbt_rule_value(const std::string& name, bool gbt_optional_rul
     return s;
 }
 
+static RPCMethod gettraininginfo()
+{
+    return RPCMethod{
+        "gettraininginfo",
+        "Shbeeb proof of training: what the node's own rules see for one round (commits, checks, who gets paid).",
+        {
+            {"epoch", RPCArg::Type::NUM, RPCArg::DefaultHint{"current round"}, "round number (height / round length)"},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "",
+        {
+            {RPCResult::Type::NUM, "epoch", "round number"},
+            {RPCResult::Type::NUM, "first_height", "first block of the round"},
+            {RPCResult::Type::NUM, "length", "blocks per round"},
+            {RPCResult::Type::BOOL, "complete", "the round has ended on the active chain"},
+            {RPCResult::Type::STR_HEX, "base_model", "fingerprint of the model this round trains from"},
+            {RPCResult::Type::STR_HEX, "next_model", "fingerprint of the model the next round trains from"},
+            {RPCResult::Type::ARR, "commits", "valid commits, in rule order",
+            {
+                {RPCResult::Type::OBJ, "", "",
+                {
+                    {RPCResult::Type::STR_HEX, "txid", ""},
+                    {RPCResult::Type::STR_HEX, "script", "ticket scriptPubKey (where rewards go)"},
+                    {RPCResult::Type::STR, "url", "where its checkpoints are served"},
+                    {RPCResult::Type::STR_HEX, "checker", /*optional=*/true, "commit txid of the assigned checker"},
+                    {RPCResult::Type::NUM, "slice", /*optional=*/true, "slice to be replayed"},
+                    {RPCResult::Type::BOOL, "pass", /*optional=*/true, "the checker's verdict"},
+                    {RPCResult::Type::NUM, "score", /*optional=*/true, "held-out score from the verdict"},
+                }},
+            }},
+            {RPCResult::Type::ARR, "accepted", "commit txids paid next round", {{RPCResult::Type::STR_HEX, "", ""}}},
+        }},
+        RPCExamples{HelpExampleCli("gettraininginfo", "") + HelpExampleRpc("gettraininginfo", "3")},
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    ChainstateManager& chainman = EnsureAnyChainman(request.context);
+    LOCK(cs_main);
+    const Consensus::Params& p = chainman.GetConsensus();
+    if (p.training_epoch <= 0) throw JSONRPCError(RPC_MISC_ERROR, "proof of training is not enabled on this network");
+    const CBlockIndex* tip = chainman.ActiveChain().Tip();
+    const int epoch = request.params[0].isNull() ? tip->nHeight / p.training_epoch : request.params[0].getInt<int>();
+    if (epoch < 0 || epoch * p.training_epoch > tip->nHeight) throw JSONRPCError(RPC_INVALID_PARAMETER, "round has not started");
+    const node::TrainingRound r = node::GetTrainingRound(tip, epoch, chainman.m_blockman, p);
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("epoch", epoch);
+    out.pushKV("first_height", epoch * p.training_epoch);
+    out.pushKV("length", p.training_epoch);
+    out.pushKV("complete", r.complete);
+    out.pushKV("base_model", r.base.GetHex());
+    out.pushKV("next_model", r.canonical.GetHex());
+    UniValue commits(UniValue::VARR);
+    for (const auto& [txid, c] : r.commits) {
+        UniValue o(UniValue::VOBJ);
+        o.pushKV("txid", txid);
+        o.pushKV("script", HexStr(c.script));
+        o.pushKV("url", c.url);
+        if (auto a = r.assign.find(txid); a != r.assign.end()) {
+            o.pushKV("checker", a->second.first);
+            o.pushKV("slice", a->second.second);
+        }
+        if (auto v = r.result.find(txid); v != r.result.end()) {
+            o.pushKV("pass", v->second.first);
+            o.pushKV("score", v->second.second);
+        }
+        commits.push_back(std::move(o));
+    }
+    out.pushKV("commits", std::move(commits));
+    UniValue accepted(UniValue::VARR);
+    for (const auto& t : r.accepted) accepted.push_back(t);
+    out.pushKV("accepted", std::move(accepted));
+    return out;
+},
+    };
+}
+
 static RPCMethod getblocktemplate()
 {
     return RPCMethod{
@@ -713,6 +788,14 @@ static RPCMethod getblocktemplate()
                     {RPCResult::Type::STR_HEX, "key", "values must be in the coinbase (keys may be ignored)"},
                 }},
                 {RPCResult::Type::NUM, "coinbasevalue", "maximum allowable input to coinbase transaction, including the generation award and transaction fees (in satoshis)"},
+                {RPCResult::Type::ARR, "trainingpayouts", "Shbeeb proof of training: coinbase outputs 1..n must pay these, in order, out of coinbasevalue",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "script", "scriptPubKey"},
+                        {RPCResult::Type::NUM, "amount", "minimum value in satoshis"},
+                    }},
+                }},
                 {RPCResult::Type::STR, "longpollid", "an id to include with a request to longpoll on an update to this template"},
                 {RPCResult::Type::STR, "target", "The hash target"},
                 {RPCResult::Type::NUM_TIME, "mintime", "The minimum timestamp appropriate for the next block time, expressed in " + UNIX_EPOCH_TIME + ". Adjusted for the proposed BIP94 timewarp rule."},
@@ -1029,7 +1112,17 @@ static RPCMethod getblocktemplate()
     result.pushKV("previousblockhash", block.hashPrevBlock.GetHex());
     result.pushKV("transactions", std::move(transactions));
     result.pushKV("coinbaseaux", std::move(aux));
-    result.pushKV("coinbasevalue", block.vtx[0]->vout[0].nValue);
+    result.pushKV("coinbasevalue", block.vtx[0]->GetValueOut()); // whole reward; trainers are paid out of it
+    {
+        UniValue payouts(UniValue::VARR);
+        for (const auto& p : node::GetTrainingPayouts(pindexPrev, chainman.m_blockman, consensusParams)) {
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("script", HexStr(p.script));
+            o.pushKV("amount", p.amount);
+            payouts.push_back(std::move(o));
+        }
+        result.pushKV("trainingpayouts", std::move(payouts));
+    }
     result.pushKV("longpollid", tip.GetHex() + ToString(nTransactionsUpdatedLast));
     result.pushKV("target", hashTarget.GetHex());
     result.pushKV("mintime", GetMinimumTime(pindexPrev, consensusParams.DifficultyAdjustmentInterval()));
@@ -1182,6 +1275,7 @@ void RegisterMiningRPCCommands(CRPCTable& t)
     static const CRPCCommand commands[]{
         {"mining", &getnetworkhashps},
         {"mining", &getmininginfo},
+        {"mining", &gettraininginfo},
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
         {"mining", &getblocktemplate},
