@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Shbeeb GPU miner (ShbeebHash v1) for a local Shbeeb node.
 
-Two engines:
-  - "opencl": the whole of ShbeebHash runs on the GPU (shbeebhash.cl). Needs pyopencl. Best for AMD cards.
+Engines:
+  - "cuda" (NVIDIA): the whole of ShbeebHash on the GPU; kernels from shbeebhash.cl compiled by CuPy, the
+    multiply by cuBLAS. pip install cupy-cuda12x numpy
+  - "opencl": the whole of ShbeebHash on the GPU (shbeebhash.cl). Needs pyopencl. AMD, Intel, Apple, NVIDIA.
   - PyTorch: runs the matrix-multiply part of ShbeebHash on the graphics card:
   - Mac (Apple GPU, "mps"), NVIDIA ("cuda"), Windows AMD/Intel/NVIDIA via DirectML ("dml",
     pip install torch-directml), or the CPU as a fallback.
@@ -26,7 +28,11 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-import torch
+
+try:
+    import torch
+except ImportError:  # only the PyTorch engine needs it
+    torch = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shbeebhash as sh  # noqa: E402  (reference spec, used for the self-test)
@@ -272,11 +278,12 @@ class OpenCLHasher:
         self.cl.enqueue_copy(self.q, self.b_target, np.frombuffer(target.to_bytes(32, "little"), dtype=np.uint8))
         self.cl.enqueue_copy(self.q, self.b_found, np.array([0xFFFFFFFF], dtype=np.uint32))
         st = np.uint32(start & 0xFFFFFFFF)
-        self.k_seeds(self.q, (count,), None, self.b_prefix, st, self.b_seeds)
-        self.k_expand(self.q, (count * (N * K // 8),), None, self.b_seeds, self.b_A)
+        cnt = np.uint32(count)
+        self.k_seeds(self.q, (count,), None, self.b_prefix, st, self.b_seeds, cnt)
+        self.k_expand(self.q, (count * (N * K // 8),), None, self.b_seeds, self.b_A, cnt)
         self.k_gemm(self.q, (M // 128 * 16, count * N // 128 * 16), (16, 16), self.b_A, self.b_B, self.b_L)
         self.k_finish(self.q, (count,), None, self.b_prefix, st, self.b_L, self.b_target, self.b_found,
-                      self.b_hashes, np.uint32(1 if keep else 0))
+                      self.b_hashes, np.uint32(1 if keep else 0), cnt)
         found = np.empty(1, dtype=np.uint32)
         self.cl.enqueue_copy(self.q, found, self.b_found)
         return count, int(found[0])
@@ -297,6 +304,62 @@ class OpenCLHasher:
         count, _ = self._run(n0, len(nonces), 0, True)
         out = np.empty(32 * count, dtype=np.uint8)
         self.cl.enqueue_copy(self.q, out, self.b_hashes)
+        return [out[32 * i:32 * i + 32].tobytes() for i in range(len(nonces))]
+
+
+class CudaHasher(OpenCLHasher):
+    """NVIDIA: the same kernels compiled by CuPy (NVRTC, no CUDA toolkit needed), matrix multiply by cuBLAS.
+
+    pip install cupy-cuda12x  (or cupy-cuda11x for older drivers)
+    """
+
+    def __init__(self, batch, device_index=0):
+        os.environ.setdefault("CUPY_TF32", "0")  # TF32 would round; float32 SGEMM is exact for ShbeebHash values
+        import cupy as cp
+        self.cp = cp
+        cp.cuda.Device(device_index).use()
+        props = cp.cuda.runtime.getDeviceProperties(device_index)
+        self.name = props["name"].decode() if isinstance(props["name"], bytes) else str(props["name"])
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shbeebhash.cl")).read()
+        mod = cp.RawModule(code=src, options=("--std=c++14",))
+        self.k_seeds, self.k_expand, self.k_finish = (mod.get_function(n) for n in ("seeds", "expand", "finish"))
+        self.batch = max(4, batch - batch % 4)
+        self.d_seeds = cp.empty(self.batch, dtype=cp.uint64)
+        self.d_A = cp.empty((self.batch * N, K), dtype=cp.float32)
+        self.d_C = cp.empty((self.batch * N, M), dtype=cp.float32)
+        self.d_found = cp.empty(1, dtype=cp.uint32)
+        self.d_hashes = cp.empty(32 * self.batch, dtype=cp.uint8)
+        self.d_target = cp.zeros(32, dtype=cp.uint8)
+
+    def set_template(self, prefix76):
+        cp = self.cp
+        B = expand_batch_int8(np.array([seed64(sha256d(prefix76))], dtype=np.uint64), K * M).reshape(K, M)
+        self.d_B = cp.asarray(B.astype(np.float32))
+        self.d_prefix = cp.asarray(np.frombuffer(prefix76, dtype=np.uint8))
+        self.prefix = prefix76
+
+    def _run(self, start, count, target, keep):
+        cp = self.cp
+        count = max(4, min(count, self.batch) - min(count, self.batch) % 4)
+        self.d_target.set(np.frombuffer(target.to_bytes(32, "little"), dtype=np.uint8))
+        self.d_found.fill(0xFFFFFFFF)
+        st, cnt = np.uint32(start & 0xFFFFFFFF), np.uint32(count)
+        tpb = 256
+        self.k_seeds(((count + tpb - 1) // tpb,), (tpb,), (self.d_prefix, st, self.d_seeds, cnt))
+        items = count * (N * K // 8)
+        self.k_expand(((items + tpb - 1) // tpb,), (tpb,), (self.d_seeds, self.d_A, cnt))
+        rows = count * N
+        cp.matmul(self.d_A[:rows], self.d_B, out=self.d_C[:rows])
+        self.k_finish(((count + tpb - 1) // tpb,), (tpb,), (self.d_prefix, st, self.d_C, self.d_target, self.d_found,
+                                                          self.d_hashes, np.uint32(1 if keep else 0), cnt))
+        return count, int(self.d_found.get()[0])
+
+    def pow_hashes(self, prefix, nonces):
+        self.set_template(prefix)
+        n0 = nonces[0]
+        assert list(nonces) == [(n0 + i) & 0xFFFFFFFF for i in range(len(nonces))]
+        count, _ = self._run(n0, len(nonces), 0, True)
+        out = self.d_hashes.get()
         return [out[32 * i:32 * i + 32].tobytes() for i in range(len(nonces))]
 
 
@@ -342,11 +405,19 @@ def default_datadir():
 
 def default_device():
     try:
+        import cupy  # noqa: F401  (NVIDIA)
+        if cupy.cuda.runtime.getDeviceCount() > 0:
+            return "cuda"
+    except Exception:
+        pass
+    try:
         import pyopencl as cl
         if any(p.get_devices(device_type=cl.device_type.GPU) for p in cl.get_platforms()):
             return "opencl"
     except Exception:
         pass
+    if torch is None:
+        return "cpu"
     if torch.backends.mps.is_available():
         return "mps"
     if torch.cuda.is_available():
@@ -371,7 +442,8 @@ def main():
     ap.add_argument("--rpcpassword")
     ap.add_argument("--datadir", help="read the .cookie file from here instead of --rpcuser/--rpcpassword")
     ap.add_argument("--device", default=default_device(),
-                    help="opencl (any GPU, fastest on AMD), mps (Mac), cuda (NVIDIA), dml (Windows DirectML), cpu")
+                    help="cuda (NVIDIA, CuPy), opencl (any GPU), mps (Mac), dml (Windows DirectML), cpu")
+    ap.add_argument("--torch", action="store_true", help="use the PyTorch engine for cuda instead of CuPy")
     ap.add_argument("--platform", help="OpenCL platform name to use, e.g. AMD (default: first with a GPU)")
     ap.add_argument("--batch", type=int, default=4096)
     ap.add_argument("--blocks", type=int, default=0, help="stop after this many blocks (0 = forever)")
@@ -387,7 +459,12 @@ def main():
     node = Node(f"http://{a.rpchost}:{port}/", "Basic " + base64.b64encode(creds.encode()).decode())
     payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
-    if a.device == "opencl":
+    if a.device == "cuda" and not a.torch:
+        hasher = CudaHasher(a.batch)
+        opencl_self_test(hasher)
+        print(f"CUDA on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
+        label = f"CUDA {hasher.name}"
+    elif a.device == "opencl":
         hasher = OpenCLHasher(a.batch, a.platform)
         opencl_self_test(hasher)
         print(f"OpenCL on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
