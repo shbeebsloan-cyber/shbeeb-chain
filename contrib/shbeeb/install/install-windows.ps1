@@ -10,9 +10,20 @@ $Home_ = Join-Path $env:USERPROFILE 'shbeeb-node'
 $Data = Join-Path $env:LOCALAPPDATA 'Shbeeb'
 $Task = 'ShbeebChainNode'
 $Net = if ($Mainnet) { 'main' } else { 'testnet4' }
-$NetFlag = if ($Mainnet) { @() } else { @('-testnet4') }
+[string[]]$NetFlag = if ($Mainnet) { @() } else { @('-testnet4') }
 
-function Stop-Node { Get-Process shbeebd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3 }
+function Stop-Node {
+  # Ask a running node to shut down cleanly (flushes the chain state), then force it if needed.
+  $oldCli = Join-Path $Home_ 'bin\shbeeb-cli.exe'
+  if ((Get-Process shbeebd -ErrorAction SilentlyContinue) -and (Test-Path $oldCli)) {
+    $ErrorActionPreference = 'Continue'; & $oldCli @NetFlag stop 2>&1 | Out-Null; $ErrorActionPreference = 'Stop'
+    for ($i = 0; $i -lt 60 -and (Get-Process shbeebd -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+  }
+  Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
+  Get-Process shbeebd -ErrorAction SilentlyContinue | Stop-Process -Force
+  for ($i = 0; $i -lt 30 -and (Get-Process shbeebd -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+  Start-Sleep 2   # let Windows release the file lock
+}
 if ($Uninstall) {
   Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue; Stop-Node
   "Node task removed. Wallets and blocks are still in $Data"; exit 0
@@ -38,20 +49,30 @@ foreach ($p in $Peer) { if ($existing -notcontains "addnode=$p") { Add-Content -
 
 $Exe = Join-Path $Home_ 'bin\shbeebd.exe'
 $Action = New-ScheduledTaskAction -Execute $Exe
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$Trigger = New-ScheduledTaskTrigger -AtLogOn -User ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $Task -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
 Start-ScheduledTask -TaskName $Task
 "==> Node started (starts again at every logon)"
 
 $Cli = Join-Path $Home_ 'bin\shbeeb-cli.exe'
-function cli { & $Cli @NetFlag @args }
-for ($i = 0; $i -lt 60; $i++) { cli getblockcount 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
-if ((cli listwallets | Out-String) -notmatch '"') { cli loadwallet main 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { cli createwallet main | Out-Null } }
-$Addr = cli getnewaddress mining
+function Invoke-Shbeeb { & $Cli @NetFlag @args }
+$ErrorActionPreference = 'Continue'   # the node takes a few seconds to start answering
+for ($i = 0; $i -lt 90; $i++) { Invoke-Shbeeb getblockcount 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
+# Use a loaded wallet, else load the first existing one, else create "main". Retry while the node finishes starting.
+$Addr = $null
+for ($i = 0; $i -lt 30 -and -not $Addr; $i++) {
+  $loaded = Invoke-Shbeeb listwallets 2>$null | ConvertFrom-Json
+  if ($LASTEXITCODE -eq 0 -and $loaded.Count -eq 0) {
+    $onDisk = (Invoke-Shbeeb listwalletdir 2>$null | ConvertFrom-Json).wallets.name | Select-Object -First 1
+    if ($onDisk) { Invoke-Shbeeb loadwallet $onDisk 2>&1 | Out-Null } else { Invoke-Shbeeb createwallet main 2>&1 | Out-Null }
+  }
+  $Addr = Invoke-Shbeeb getnewaddress mining 2>$null
+  if ($LASTEXITCODE -ne 0) { $Addr = $null; Start-Sleep 1 }
+}
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 ""
-"Node: $(cli getblockcount) blocks, $(cli getconnectioncount) peers"
+"Node: $(Invoke-Shbeeb getblockcount) blocks, $(Invoke-Shbeeb getconnectioncount) peers"
 "Your mining address: $Addr"
 ""
 "To mine on your GPU (needs Python 3.10+ from python.org):"

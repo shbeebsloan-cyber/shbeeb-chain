@@ -57,10 +57,16 @@ echo "==> Node started (starts again at every login)"
 
 CLI="$HOME_DIR/bin/shbeeb-cli $NETFLAG"
 for i in $(seq 1 60); do $CLI getblockcount >/dev/null 2>&1 && break; sleep 1; done
-if ! $CLI listwallets | grep -q '"'; then
-  $CLI loadwallet main >/dev/null 2>&1 || $CLI createwallet main >/dev/null
-fi
-ADDR=$($CLI getnewaddress "mining")
+# Use a loaded wallet, else load the first existing one, else create "main". Retry while the node finishes starting.
+ADDR=""
+for i in $(seq 1 30); do
+  if ! $CLI listwallets 2>/dev/null | grep -q '"'; then
+    W=$($CLI listwalletdir 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin)["wallets"]; print(w[0]["name"] if w else "")' 2>/dev/null || true)
+    if [ -n "$W" ]; then $CLI loadwallet "$W" >/dev/null 2>&1 || true; else $CLI createwallet main >/dev/null 2>&1 || true; fi
+  fi
+  ADDR=$($CLI getnewaddress "mining" 2>/dev/null) && break
+  sleep 1
+done
 PY=$(command -v python3 || true)
 echo
 echo "Node: $($CLI getblockcount) blocks, $($CLI getconnectioncount) peers"
