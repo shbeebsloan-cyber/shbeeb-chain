@@ -35,6 +35,44 @@ Genesis blocks were built with `contrib/shbeeb/mine_genesis.py` (checks itself a
 and their nonces mined with `contrib/shbeeb/mine_genesis_shbeebhash.py`. On startup the node checks that its own
 ShbeebHash of each genesis block matches the Python reference.
 
+## Run a node on your devices
+
+There is no central server: every device running `shbeebd` keeps its own copy of the chain and talks to the others
+directly. Graphics-card mining (below) works on any device running a node.
+
+**macOS** (built with the steps under *Build*): copy `shbeebd` and `shbeeb-cli` to `~/shbeeb-node/bin`, put this in
+`~/Library/Application Support/Shbeeb/shbeeb.conf`, and run it at login with a LaunchAgent
+(`~/Library/LaunchAgents/com.shbeeb.chain-node.plist`, `RunAtLoad` + `KeepAlive`):
+
+```ini
+testnet4=1
+server=1
+
+[testnet4]
+listen=1
+addnode=<another node's address>:19733
+```
+
+**Windows** (VS 2022 Build Tools with the C++ workload, which includes CMake and vcpkg). In a shell set up by
+`vcvars64.bat`, with `VCPKG_ROOT` pointing at `...\BuildTools\VC\vcpkg`:
+
+```bat
+set VSCMD_SKIP_SENDTELEMETRY=1
+cmake -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON -DVCPKG_MANIFEST_FEATURES=wallet ^
+  -DBUILD_GUI=OFF -DWITH_ZMQ=OFF -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DENABLE_IPC=OFF -DBUILD_FUZZ_BINARY=OFF ^
+  -DBUILD_UTIL=OFF -DBUILD_TX=OFF -DBUILD_KERNEL_LIB=OFF
+cmake --build build --config Release -j 8 --target bitcoind bitcoin-cli -- /nodeReuse:false
+```
+
+Programs land in `build\bin\Release` (`shbeebd.exe`, `shbeeb-cli.exe`); the config goes in
+`%LOCALAPPDATA%\Shbeeb\shbeeb.conf`. A logon scheduled task can start it hidden. (VS 2022 needs the snapshot lists
+removed from chainparams, already done here; the `vs2026` CMake preset is for Visual Studio 2026.)
+
+**Finding each other:** there are no public seed nodes yet, so each node lists the others with `addnode`. Over
+Tailscale this works between your own devices. For other people to join, at least one node needs a public address
+with port 19733 open.
+
 ## ShbeebHash (proof of work)
 
 Specification and reference code: [`contrib/shbeeb/shbeebhash.py`](contrib/shbeeb/shbeebhash.py). C++:
@@ -85,7 +123,10 @@ pip install numpy torch
 contrib/shbeeb/gpu_miner.py --testnet4 --address <your tshb1… address>
 ```
 
-Uses the Mac GPU (`mps`), an NVIDIA card (`cuda`) or the CPU (`--device cpu`). It checks itself against the
+Uses the Mac GPU (`mps`), an NVIDIA card (`cuda`), an AMD/Intel card on Windows through DirectML
+(`dml`, `pip install torch-directml numpy`), or the CPU (`--device cpu`). DirectML lacks 64-bit integer operations,
+so on `dml` the random tables are made on the CPU and only the multiply runs on the card (an RX 580 mines about
+9,000 guesses/s this way; a dedicated OpenCL miner would be much faster). It checks itself against the
 reference before mining, gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the
 node's `.cookie` from the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
 
@@ -93,8 +134,8 @@ node's `.cookie` from the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`
 
 1. **Base chain** ✅ new parameters, genesis blocks, branding, local test network.
 2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
-3. **Nodes on your devices**: builds for Linux (Raspberry Pi) and Windows, a starting list of nodes so devices
-   find each other, one-step install.
+3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
+   Still to do: a public node and seed list so others can join, one-step installers, an OpenCL miner for AMD cards.
 4. **Per-block difficulty (ASERT)**. Today difficulty changes once a day and by at most 4× each time, so when GPU
    miners join a new network, blocks come far too fast for several days.
 5. **Training layer (proof of training)** written into consensus:
