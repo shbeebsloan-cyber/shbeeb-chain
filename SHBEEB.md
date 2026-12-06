@@ -160,7 +160,10 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
    `--low-memory` for 1 GB servers). Seed node ✅: a miner-style node on a 1 GB Lightsail box at `3.144.30.100:80`
    (public port 80 forwarded to 19733, the only port open there), listed in `contrib/seeds/nodes_testnet4.txt` and
    built in as a fixed seed. A new node with no settings finds the network within about a minute, then learns other
-   peers' addresses from it. More seeds = add reachable miners to that file and run `contrib/seeds/generate-seeds.py`. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
+   peers' addresses from it. More seeds = add reachable miners to that file and run `contrib/seeds/generate-seeds.py`.
+   Port 80 there is shared: `contrib/shbeeb/seed/shbeeb-front.py` reads the first 4 bytes of each connection; the
+   network ID goes to the node, anything else gets a status page (http://3.144.30.100/) with the installer
+   downloads. Side effect: the node sees peers arriving through it as 127.0.0.1. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
 4. **Per-block difficulty (ASERT)** ✅ aserti3-2d (the Bitcoin Cash algorithm), every block, anchored on genesis,
    2-hour half-life: for every hour the chain runs ahead of (or behind) its 2-minute schedule, the target gets
    ~1.41× harder (or easier). When GPUs join or leave, block times settle within a few hours instead of days.

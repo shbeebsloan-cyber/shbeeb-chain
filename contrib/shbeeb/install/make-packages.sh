@@ -13,7 +13,7 @@ pack() { # name installer binaries...
   (cd "$STAGE" && rm -f "../shbeeb-$VER-$name.zip" && zip -qr "../shbeeb-$VER-$name.zip" "shbeeb-$VER-$name")
   echo "$OUT/shbeeb-$VER-$name.zip"
 }
-pack macos install-mac.sh "$ROOT/build/bin/shbeebd" "$ROOT/build/bin/shbeeb-cli"
+pack macos-apple-silicon install-mac.sh "$ROOT/build/bin/shbeebd" "$ROOT/build/bin/shbeeb-cli"
 [ -n "${LINUX_BIN:-}" ] && pack linux-x86_64 install-linux.sh "$LINUX_BIN/shbeebd" "$LINUX_BIN/shbeeb-cli"
 [ -n "${WIN_BIN:-}" ] && pack windows install-windows.ps1 "$WIN_BIN/shbeebd.exe" "$WIN_BIN/shbeeb-cli.exe"
 rm -rf "$STAGE"
