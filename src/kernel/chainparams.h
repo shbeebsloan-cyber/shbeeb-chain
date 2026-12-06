@@ -157,6 +157,7 @@ public:
         DeploymentOptions dep_opts{};
         bool fastprune{false};
         bool enforce_bip94{false};
+        bool asert{false};
     };
 
     struct MainNetOptions {

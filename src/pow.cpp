@@ -5,6 +5,7 @@
 
 #include <pow.h>
 
+#include <algorithm>
 #include <arith_uint256.h>
 #include <chain.h>
 #include <primitives/block.h>
@@ -15,6 +16,25 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
 {
     assert(pindexLast != nullptr);
     unsigned int nProofOfWorkLimit = UintToArith256(params.powLimit).GetCompact();
+
+    if (IsASERTActive(params, pindexLast->nHeight + 1)) {
+        // Testnet escape hatch: a block more than two spacings late may use min difficulty.
+        if (params.fPowAllowMinDifficultyBlocks &&
+            pblock->GetBlockTime() > pindexLast->GetBlockTime() + params.nPowTargetSpacing * 2) {
+            return nProofOfWorkLimit;
+        }
+        const CBlockIndex* anchor = pindexLast->GetAncestor(*params.asert_activation_height - 1);
+        assert(anchor);
+        // The anchor's parent time; genesis has none, so pretend it came one spacing earlier.
+        const int64_t anchor_parent_time = anchor->pprev ? anchor->pprev->GetBlockTime()
+                                                         : anchor->GetBlockTime() - params.nPowTargetSpacing;
+        arith_uint256 ref_target;
+        ref_target.SetCompact(anchor->nBits);
+        return CalculateASERT(ref_target, params.nPowTargetSpacing,
+                              pindexLast->GetBlockTime() - anchor_parent_time,
+                              pindexLast->nHeight - anchor->nHeight,
+                              UintToArith256(params.powLimit), params.asert_half_life).GetCompact();
+    }
 
     // Only change once per difficulty adjustment interval
     if ((pindexLast->nHeight+1) % params.DifficultyAdjustmentInterval() != 0)
@@ -84,11 +104,54 @@ unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, int64_t nF
     return bnNew.GetCompact();
 }
 
+bool IsASERTActive(const Consensus::Params& params, int height)
+{
+    return !params.fPowNoRetargeting && params.asert_activation_height && height >= *params.asert_activation_height;
+}
+
+// aserti3-2d, as specified for Bitcoin Cash (Nov 2020) with a 2^-16 fixed-point exponent
+// and a cubic approximation of 2^x. Deterministic integer math only.
+arith_uint256 CalculateASERT(const arith_uint256& ref_target, int64_t spacing, int64_t time_diff, int64_t height_diff,
+                             const arith_uint256& pow_limit, int64_t half_life)
+{
+    assert(half_life > 0 && height_diff >= 0 && ref_target > 0 && ref_target <= pow_limit);
+    // Clamp absurd inputs so the fixed-point math cannot overflow int64.
+    const int64_t drift = std::clamp<int64_t>(time_diff - spacing * (height_diff + 1), -(int64_t{1} << 40), int64_t{1} << 40);
+    const int64_t exponent = (drift * 65536) / half_life;
+    int64_t shifts = exponent >> 16; // arithmetic shift (floor)
+    const uint64_t frac = uint64_t(uint16_t(exponent));
+    // factor = 2^16 * 2^(frac/2^16), approximated to within 0.013%
+    const uint32_t factor = 65536 + uint32_t((uint64_t{195766423245049} * frac +
+                                              uint64_t{971821376} * frac * frac +
+                                              uint64_t{5127} * frac * frac * frac +
+                                              (uint64_t{1} << 47)) >> 48);
+    arith_uint256 next = ref_target;
+    // ref_target * factor needs bits(ref)+17 bits; pre-shift big targets so it fits in 256.
+    if (next.bits() > 238) {
+        next >>= 16;
+        next *= factor;
+    } else {
+        next *= factor;
+        shifts -= 16;
+    }
+    if (shifts < 0) {
+        next = shifts <= -256 ? arith_uint256{0} : (next >> int(-shifts));
+    } else if (shifts > 0) {
+        if (shifts >= 256 || int64_t(next.bits()) + shifts > 256) return pow_limit;
+        next <<= int(shifts);
+    }
+    if (next == 0) return arith_uint256{1};
+    if (next > pow_limit) return pow_limit;
+    return next;
+}
+
 // Check that on difficulty adjustments, the new difficulty does not increase
 // or decrease beyond the permitted limits.
 bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t height, uint32_t old_nbits, uint32_t new_nbits)
 {
     if (params.fPowAllowMinDifficultyBlocks) return true;
+    // ASERT can move the target every block; headers are still checked against the real rule on connect.
+    if (IsASERTActive(params, height)) return true;
 
     if (height % params.DifficultyAdjustmentInterval() == 0) {
         int64_t smallest_timespan = params.nPowTargetTimespan/4;

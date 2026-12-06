@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace Consensus {
@@ -121,6 +122,13 @@ struct Params {
       */
     bool enforce_BIP94;
     bool fPowNoRetargeting;
+    /**
+     * Shbeeb: per-block ASERT difficulty (aserti3-2d). Blocks at or above this height
+     * use ASERT anchored on the block just before it; unset keeps the old retarget.
+     */
+    std::optional<int> asert_activation_height;
+    /** ASERT half-life in seconds: the target doubles/halves per half-life of drift. */
+    int64_t asert_half_life{0};
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
     std::chrono::seconds PowTargetSpacing() const

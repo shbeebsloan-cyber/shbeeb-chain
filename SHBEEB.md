@@ -12,7 +12,7 @@ so graphics cards do the mining. Later the same work becomes real training of th
 | | Shbeeb Chain | Bitcoin |
 |---|---|---|
 | Block time | 2 minutes | 10 minutes |
-| Difficulty adjustment | daily (every 720 blocks), with timewarp fix (BIP94) | every 2016 blocks |
+| Difficulty adjustment | every block (ASERT, 2-hour half-life) | every 2016 blocks |
 | Block reward | 10 SHBC, halving every 1,050,000 blocks (~4 years) | 50 BTC, halving every 210,000 |
 | Total supply | 21,000,000 SHBC | 21,000,000 BTC |
 | Soft forks | all active from block 1 (P2SH, SegWit, Taproot, CSV, CLTV) | activated over the years |
@@ -34,6 +34,14 @@ Bitcoin's old testnet3 and signet slots are still in the code but have no seeds 
 Genesis blocks were built with `contrib/shbeeb/mine_genesis.py` (checks itself against Bitcoin's genesis block)
 and their nonces mined with `contrib/shbeeb/mine_genesis_shbeebhash.py`. On startup the node checks that its own
 ShbeebHash of each genesis block matches the Python reference.
+
+### Difficulty (ASERT)
+
+Each block's target is `genesis_target × 2^((time_since_genesis_parent − 120 s × (height + 1)) / 7200 s)`,
+computed with the integer aserti3-2d formula (16-bit fixed point, cubic 2^x approximation) and capped at
+`powLimit`. Because it is anchored on genesis rather than the last block, errors never add up, and no
+single bad timestamp can swing the target much: timestamps must still beat the median of the last 11 blocks
+and be at most 2 hours ahead.
 
 ## Run a node on your devices
 
@@ -147,8 +155,12 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
 2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
 3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
    Still to do: a public node and seed list so others can join, one-step installers. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
-4. **Per-block difficulty (ASERT)**. Today difficulty changes once a day and by at most 4× each time, so when GPU
-   miners join a new network, blocks come far too fast for several days.
+4. **Per-block difficulty (ASERT)** ✅ aserti3-2d (the Bitcoin Cash algorithm), every block, anchored on genesis,
+   2-hour half-life: for every hour the chain runs ahead of (or behind) its 2-minute schedule, the target gets
+   ~1.41× harder (or easier). When GPUs join or leave, block times settle within a few hours instead of days.
+   The testnet keeps a rule allowing a min-difficulty block after 4 minutes with no block.
+   Checked by `contrib/shbeeb/asert.py` (reference) and `contrib/shbeeb/asert_test.sh` (node vs reference on a
+   regtest chain started with `-test=asert`).
 5. **Training layer (proof of training)** written into consensus:
    - each epoch (60 blocks, ~2 h) the block hash picks the model version, data chunks and seeds;
    - GPU trainers lock a deposit, train, and commit fingerprints of their update and checkpoints;
