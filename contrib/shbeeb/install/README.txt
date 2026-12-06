@@ -1,6 +1,7 @@
 Shbeeb Chain node + GPU miner
 ==============================
 macOS:   open Terminal in this folder and run   ./install-mac.sh
+Linux:   ./install-linux.sh   (add --low-memory on 1 GB servers)
 Windows: right-click install-windows.ps1 > Run with PowerShell
          (or: powershell -ExecutionPolicy Bypass -File install-windows.ps1)
 

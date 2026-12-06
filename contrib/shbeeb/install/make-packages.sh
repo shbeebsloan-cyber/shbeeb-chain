@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds dist/shbeeb-<version>-{macos,windows}.zip. Mac binaries come from build/bin; Windows binaries from
-# $WIN_BIN (a folder with shbeebd.exe and shbeeb-cli.exe), if set.
+# $WIN_BIN (a folder with shbeebd.exe and shbeeb-cli.exe) and $LINUX_BIN, if set.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd); SH="$ROOT/contrib/shbeeb"
 VER=${VER:-$(cd "$ROOT" && git describe --always --dirty)}
@@ -14,5 +14,6 @@ pack() { # name installer binaries...
   echo "$OUT/shbeeb-$VER-$name.zip"
 }
 pack macos install-mac.sh "$ROOT/build/bin/shbeebd" "$ROOT/build/bin/shbeeb-cli"
+[ -n "${LINUX_BIN:-}" ] && pack linux-x86_64 install-linux.sh "$LINUX_BIN/shbeebd" "$LINUX_BIN/shbeeb-cli"
 [ -n "${WIN_BIN:-}" ] && pack windows install-windows.ps1 "$WIN_BIN/shbeebd.exe" "$WIN_BIN/shbeeb-cli.exe"
 rm -rf "$STAGE"

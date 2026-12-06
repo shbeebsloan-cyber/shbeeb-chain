@@ -335,7 +335,9 @@ public:
         assert(genesis.GetPoWHash() == uint256{"00071a7dcf32b4cd48fc96ec33630167b2023285f4553983ca6820bc51154179"});
         assert(genesis.hashMerkleRoot == uint256{"c3b3548869a9206a0f555b7bab95b637e7c14071264d102f0ac2898f39a8a376"});
 
-        vFixedSeeds.clear();
+        // Seed nodes are ordinary miner nodes that accept connections (contrib/seeds/nodes_testnet4.txt). A new node
+        // asks them for other peers' addresses, then finds the rest of the network itself.
+        vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_testnet4), std::end(chainparams_seed_testnet4));
         vSeeds.clear();
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,111);
@@ -345,8 +347,6 @@ public:
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x35, 0x83, 0x94};
 
         bech32_hrp = "tshb";
-
-        vFixedSeeds.clear();
 
         fDefaultConsistencyChecks = false;
         m_is_mockable_chain = false;

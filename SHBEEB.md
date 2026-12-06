@@ -156,8 +156,11 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
 2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
 3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
    One-step installers ✅ (`contrib/shbeeb/install/`: `make-packages.sh` builds Mac and Windows zips; the installer
-   runs the node as a login service, makes a wallet and prints the miner command). Still to do: a public node and
-   seed list so others can join. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
+   runs the node as a login service, makes a wallet and prints the miner command). Linux installer ✅ (`install-linux.sh`, systemd,
+   `--low-memory` for 1 GB servers). Seed node ✅: a miner-style node on a 1 GB Lightsail box at `3.144.30.100:80`
+   (public port 80 forwarded to 19733, the only port open there), listed in `contrib/seeds/nodes_testnet4.txt` and
+   built in as a fixed seed. A new node with no settings finds the network within about a minute, then learns other
+   peers' addresses from it. More seeds = add reachable miners to that file and run `contrib/seeds/generate-seeds.py`. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
 4. **Per-block difficulty (ASERT)** ✅ aserti3-2d (the Bitcoin Cash algorithm), every block, anchored on genesis,
    2-hour half-life: for every hour the chain runs ahead of (or behind) its 2-minute schedule, the target gets
    ~1.41× harder (or easier). When GPUs join or leave, block times settle within a few hours instead of days.
