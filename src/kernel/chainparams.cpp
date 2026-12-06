@@ -130,7 +130,7 @@ public:
         consensus.SegwitHeight = 1;
         consensus.MinBIP9WarningHeight = 0;
         // Low minimum difficulty so a brand-new network can start with a few miners.
-        consensus.powLimit = uint256{"00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        consensus.powLimit = uint256{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // retarget daily (720 blocks)
         consensus.nPowTargetSpacing = 2 * 60;        // 2-minute blocks
         consensus.fPowAllowMinDifficultyBlocks = false;
@@ -158,9 +158,11 @@ public:
         m_assumed_blockchain_size = 1;
         m_assumed_chain_state_size = 1;
 
-        genesis = CreateShbeebGenesisBlock(1796515200, 954425, 0x1e0fffff);
+        genesis = CreateShbeebGenesisBlock(1796515200, 3261, 0x1f0fffff);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"00000a087cc8c3d1a24b6b2dc63fd9c35a69e7c11e10c2d98a8014dc3d006b36"});
+        assert(consensus.hashGenesisBlock == uint256{"abda39dffb1c3e56557ffee005833cc0ce0ef83079c7e4cb6a7771ba48b553f9"});
+        // ShbeebHash of genesis, from contrib/shbeeb/shbeebhash.py: checks the node and the reference agree.
+        assert(genesis.GetPoWHash() == uint256{"0006ee4cb964dbc357f2345cd763700a996bdfe00be56d0b5c18424a0d59d780"});
         assert(genesis.hashMerkleRoot == uint256{"c3b3548869a9206a0f555b7bab95b637e7c14071264d102f0ac2898f39a8a376"});
 
         // No public seed nodes yet: connect with -addnode / -connect.
@@ -313,7 +315,7 @@ public:
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
         consensus.MinBIP9WarningHeight = 0;
-        consensus.powLimit = uint256{"00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        consensus.powLimit = uint256{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // retarget daily
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
@@ -341,9 +343,11 @@ public:
         m_assumed_blockchain_size = 1;
         m_assumed_chain_state_size = 1;
 
-        genesis = CreateShbeebGenesisBlock(1796515201, 117734, 0x1e0fffff);
+        genesis = CreateShbeebGenesisBlock(1796515201, 5730, 0x1f0fffff);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"0000065aac3f1aa89daa0ebf22c10d4e6072482de15574fb144da9083bba4a63"});
+        assert(consensus.hashGenesisBlock == uint256{"d5f87895d14c05c71dc5367a1d1bc2d846305cda255d8737878bb64bf9d77dc9"});
+        // ShbeebHash of genesis, from contrib/shbeeb/shbeebhash.py: checks the node and the reference agree.
+        assert(genesis.GetPoWHash() == uint256{"00071a7dcf32b4cd48fc96ec33630167b2023285f4553983ca6820bc51154179"});
         assert(genesis.hashMerkleRoot == uint256{"c3b3548869a9206a0f555b7bab95b637e7c14071264d102f0ac2898f39a8a376"});
 
         vFixedSeeds.clear();
@@ -552,6 +556,8 @@ public:
         genesis = CreateShbeebGenesisBlock(1796515202, 1, 0x207fffff);
         consensus.hashGenesisBlock = genesis.GetHash();
         assert(consensus.hashGenesisBlock == uint256{"15b937aa670672eb3fba3ef0377908627ffe99124b57f14baed8bbe13ff7138d"});
+        // ShbeebHash of genesis, from contrib/shbeeb/shbeebhash.py: checks the node and the reference agree.
+        assert(genesis.GetPoWHash() == uint256{"6b79f15a6a5cc6c8c7059f3cde5e9e9fff3e3ba7e16e936bf8be790fea15ea3b"});
         assert(genesis.hashMerkleRoot == uint256{"c3b3548869a9206a0f555b7bab95b637e7c14071264d102f0ac2898f39a8a376"});
 
         vFixedSeeds.clear(); //!< Regtest mode doesn't have any fixed seeds.

@@ -6,6 +6,8 @@
 #include <primitives/block.h>
 
 #include <hash.h>
+#include <primitives/shbeebhash.h>
+#include <streams.h>
 #include <tinyformat.h>
 
 #include <memory>
@@ -14,6 +16,13 @@
 uint256 CBlockHeader::GetHash() const
 {
     return (HashWriter{} << *this).GetHash();
+}
+
+uint256 CBlockHeader::GetPoWHash() const
+{
+    std::vector<unsigned char> header;
+    VectorWriter{header, 0, *this};
+    return ShbeebPowHash(header);
 }
 
 std::string CBlock::ToString() const

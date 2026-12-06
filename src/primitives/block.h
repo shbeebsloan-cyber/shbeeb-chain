@@ -58,6 +58,9 @@ public:
 
     uint256 GetHash() const;
 
+    //! Proof-of-work hash (ShbeebHash). The block ID is still GetHash().
+    uint256 GetPoWHash() const;
+
     NodeSeconds Time() const
     {
         return NodeSeconds{std::chrono::seconds{nTime}};

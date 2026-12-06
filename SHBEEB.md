@@ -1,11 +1,11 @@
 # Shbeeb Chain
 
-Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose long-term goal is
-**mining that trains AI**: SHA-256 proof of work secures the chain exactly like Bitcoin, and a second kind of
-mining (GPU training of the Shbeeb 3B model) is paid by the chain's own rules. The coin is **SHBC**.
+Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose goal is
+**mining that trains AI**. It has its own proof of work, **ShbeebHash**, built on the matrix math AI models run on,
+so graphics cards do the mining. Later the same work becomes real training of the Shbeeb AI model. The coin is **SHBC**.
 
-> Status: **experimental test network.** Step 1 (the base chain) is done. Merge-mining and the training layer
-> are not built yet. Don't treat SHBC as having value.
+> Status: **experimental test network.** The base chain, ShbeebHash and a GPU miner are done. The training layer
+> is not built yet. Don't treat SHBC as having value.
 
 ## Chain settings
 
@@ -16,7 +16,8 @@ mining (GPU training of the Shbeeb 3B model) is paid by the chain's own rules. T
 | Block reward | 10 SHBC, halving every 1,050,000 blocks (~4 years) | 50 BTC, halving every 210,000 |
 | Total supply | 21,000,000 SHBC | 21,000,000 BTC |
 | Soft forks | all active from block 1 (P2SH, SegWit, Taproot, CSV, CLTV) | activated over the years |
-| Minimum difficulty | 1/4096 of Bitcoin's (so a new network can start with a few miners) | 1 |
+| Proof of work | ShbeebHash (matrix multiply, GPU) | SHA-256 (ASICs) |
+| Minimum difficulty | about 4,096 guesses per block (`powLimit` 000fffff…, nBits 0x1f0fffff) | about 4.3 billion |
 | Genesis message | `Shbeeb Chain 06/Dec/2026 Bitcoin-style mining that trains AI` | The Times 03/Jan/2009… |
 
 | Network | Flag | P2P port | RPC port | Address prefix | Network ID bytes |
@@ -30,8 +31,33 @@ the Bitcoin network or confuse its blocks. Data lives in `~/Library/Application 
 `~/.shbeeb` (Linux) or `%LOCALAPPDATA%\Shbeeb` (Windows), with config file `shbeeb.conf`.
 Bitcoin's old testnet3 and signet slots are still in the code but have no seeds and are not used.
 
-Genesis blocks were mined with `contrib/shbeeb/mine_genesis.py`, which checks itself against Bitcoin's own
-genesis block before mining.
+Genesis blocks were built with `contrib/shbeeb/mine_genesis.py` (checks itself against Bitcoin's genesis block)
+and their nonces mined with `contrib/shbeeb/mine_genesis_shbeebhash.py`. On startup the node checks that its own
+ShbeebHash of each genesis block matches the Python reference.
+
+## ShbeebHash (proof of work)
+
+Specification and reference code: [`contrib/shbeeb/shbeebhash.py`](contrib/shbeeb/shbeebhash.py). C++:
+`src/primitives/shbeebhash.cpp`.
+
+1. Two seeds from the 80-byte header: `seedA = SHA256d(header)` (changes with every nonce) and
+   `seedB = SHA256d(header[0:76])` (fixed while mining one block).
+2. Each seed is stretched (SplitMix64) into numbers from −64 to 63: **A** is 32×512 (like a layer's inputs),
+   **B** is 512×512 (like a layer's weights).
+3. **C = A × B**, exact integers. Values stay under 2²², so float32 GPU math is exact too.
+4. `digest = SHA256(low byte of every C value)`, `pow hash = SHA256d(header ‖ digest)`, compared to the target.
+
+Each guess is one 32×512×512 matrix multiply (8.4 million multiply-adds). Graphics cards and AI chips are built
+for this. SHA-256 chips (Bitaxe, Bitcoin ASICs) can't run it, and ESP32 boards are far too weak. Checking a block
+takes a node about 0.3 ms. The block ID is still `SHA256d(header)`; `getblockheader` also shows `powhash`.
+
+Measured on a MacBook Air: GPU miner ≈ 35,000 guesses/s, CPU ≈ 27,000, node's built-in miner (C++, one thread)
+≈ 3,500. Apple CPUs have built-in matrix units, so the gap is small on Macs; desktop NVIDIA/AMD cards have far
+more matrix power than desktop CPUs (not yet measured).
+
+Later step: replace the random A and B with real Shbeeb AI model weights and training data, so the same
+multiplies train the model.
+
 
 ## Build (macOS)
 
@@ -52,25 +78,40 @@ contrib/shbeeb/local-testnet.sh
 
 Starts two nodes on this machine, mines 110 test blocks, sends 5 SHBC between wallets and checks both nodes agree.
 
+### GPU mining
+
+```bash
+pip install numpy torch
+contrib/shbeeb/gpu_miner.py --testnet4 --address <your tshb1… address>
+```
+
+Uses the Mac GPU (`mps`), an NVIDIA card (`cuda`) or the CPU (`--device cpu`). It checks itself against the
+reference before mining, gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the
+node's `.cookie` from the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
+
 ## Roadmap
 
 1. **Base chain** ✅ new parameters, genesis blocks, branding, local test network.
-2. **Merge-mining with Bitcoin (AuxPoW)** so Shbeeb Pool miners (Bitaxe, StarMiner, any SHA-256 ASIC) mine SHBC
-   alongside BTC at no extra cost, making the chain far harder to attack. Port Namecoin's `auxpow` module.
-   Until this lands, the chain must stay a test network: a small SHA-256 chain on its own can be taken over by
-   renting hashpower.
-3. **Per-block difficulty (ASERT)** so block times stay steady when miners come and go.
-4. **Training layer (proof of training)** written into consensus:
+2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
+3. **Nodes on your devices**: builds for Linux (Raspberry Pi) and Windows, a starting list of nodes so devices
+   find each other, one-step install.
+4. **Per-block difficulty (ASERT)**. Today difficulty changes once a day and by at most 4× each time, so when GPU
+   miners join a new network, blocks come far too fast for several days.
+5. **Training layer (proof of training)** written into consensus:
    - each epoch (60 blocks, ~2 h) the block hash picks the model version, data chunks and seeds;
    - GPU trainers lock a deposit, train, and commit fingerprints of their update and checkpoints;
    - checkers chosen by a later block hash replay random sections and test the model improved; anyone can
      challenge a wrong verdict and win the cheater's deposit;
-   - accepted updates are merged with exact integer math so every training node gets the same model, and its
-     fingerprint must match in the next epoch's first block;
+   - accepted updates are merged with exact integer math so every training node gets the same model;
    - the block reward is split by rule between block miners, trainers and checkers.
-5. **Peer-to-peer model sharing** (BitTorrent-style, fingerprints on chain) — no central file server.
-6. **Shbeeb 3B** (~3B parameters, from scratch, ~60B tokens first target) trained by the network.
-7. **Wallets in the Shbeeb AI apps** and **buying Shbeeb AI credits with SHBC**.
-8. Security review before any public launch.
+6. **Peer-to-peer model sharing** (BitTorrent-style, fingerprints on chain) — no central file server.
+7. **Shbeeb 3B** trained by the network.
+8. **Wallets in the Shbeeb AI apps** and **buying Shbeeb AI credits with SHBC**.
+9. Security review before any public launch. Known launch item: a brand-new main network's genesis is more than a
+   day old, so nodes think they're still syncing and refuse to give out mining work; the first miners need
+   `-maxtipage` raised until the first blocks exist.
+
+Merge-mining with Bitcoin (AuxPoW) was built and then removed, because it brings in SHA-256 ASICs. It's in the git
+history (commit ea9609e).
 
 Bitcoin Core's original README, license (MIT) and documentation are kept unchanged.
