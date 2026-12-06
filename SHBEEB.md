@@ -170,7 +170,9 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
    The testnet keeps a rule allowing a min-difficulty block after 4 minutes with no block.
    Checked by `contrib/shbeeb/asert.py` (reference) and `contrib/shbeeb/asert_test.sh` (node vs reference on a
    regtest chain started with `-test=asert`).
-5. **Training layer (proof of training)** written into consensus:
+5. **Training layer (proof of training)**. Step 1 ✅ exact, replayable training (`contrib/shbeeb/training/ptrain.py`):
+   bit-identical results on Apple M4 CPU/GPU, Ryzen CPU and RX 580; slice replay catches skipped work. Full plan
+   in `contrib/shbeeb/training/DESIGN.md`. Still to build, into consensus:
    - each epoch (60 blocks, ~2 h) the block hash picks the model version, data chunks and seeds;
    - GPU trainers lock a deposit, train, and commit fingerprints of their update and checkpoints;
    - checkers chosen by a later block hash replay random sections and test the model improved; anyone can
