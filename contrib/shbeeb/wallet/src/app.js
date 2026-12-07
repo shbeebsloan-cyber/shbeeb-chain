@@ -300,6 +300,13 @@ function walletView() {
   const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Wallet'),
     h('button', { class: 'btn', onclick: e => busy(e.target, refreshBalances) }, 'Refresh')));
   if (S.panel) wrap.append(S.panel);
+  else if (globalThis.shbeebDesktop?.nodeWalletKey && S.shbcSource !== 'node' && !settings().hideNodeOffer) {
+    const go = h('button', { class: 'btn primary' }, 'Use my node wallet');
+    go.onclick = () => busy(go, startNodeImport);
+    wrap.append(card(h('h3', {}, 'Have Shbeeb Coin in a node on this computer?'),
+      h('p', { class: 'muted small' }, 'Your SHBC here comes from your recovery phrase, so coins you mined or trained into your node wallet don\u2019t show up. Use the node wallet\u2019s keys instead: its very first address becomes your SHBC address and all its coins appear. Your other coins don\u2019t change.'),
+      h('div', { class: 'row' }, go, h('button', { class: 'btn', onclick: () => { store.set('settings', { ...(store.get('settings') || {}), hideNodeOffer: true }); render(); } }, 'Not now'))));
+  }
   const grid = h('div', { class: 'coins' });
   for (const c of COINS) {
     const bal = S.balances[c], err = S.errors[c];
@@ -580,15 +587,7 @@ async function saveSecret(next, password) {
 function shbcSourceCard() {
   const w = S.wallets.shbc, node = S.shbcSource === 'node';
   const useNode = h('button', { class: 'btn primary' }, node ? 'Re-import from my node' : 'Use my Shbeeb Coin node wallet');
-  useNode.onclick = () => busy(useNode, async () => {
-    let desc = null;
-    if (globalThis.shbeebDesktop?.nodeWalletKey) {
-      const r = await globalThis.shbeebDesktop.nodeWalletKey();
-      if (r.error) throw new Error(r.error);
-      desc = r.desc;
-      confirmNodeImport(desc, r.wallet);
-    } else pasteNodeKey();
-  });
+  useNode.onclick = () => busy(useNode, startNodeImport);
   const back = node ? h('button', { class: 'btn', onclick: () => {
     const pw = prompt('Type your password to switch SHBC back to your recovery-phrase address');
     if (pw != null) saveSecret({ phrase: unpack(S.secret).phrase }, pw).then(() => toast('Using your recovery-phrase address')).catch(() => toast('Wrong password', true));
@@ -599,6 +598,34 @@ function shbcSourceCard() {
       ? `This is the very first address of your node wallet (${w.account.path || 'm/84h/0h/0h/0/0'}). The wallet also holds the coins on the next ${NODE_KEYS} receive and change addresses of that wallet, and new coins and change come here.`
       : 'Made from your recovery phrase. If you already have SHBC in a Shbeeb Coin node wallet (from mining or training), you can use that wallet’s keys instead: its very first address becomes yours here and all its coins show up.'),
     h('div', { class: 'row' }, useNode, back));
+}
+
+/** Desktop: read the key chain from the node on this computer (asking for the node wallet's password if it has one).
+ *  Browser: paste the output of listdescriptors. */
+async function startNodeImport() {
+  if (!globalThis.shbeebDesktop?.nodeWalletKey) return pasteNodeKey();
+  const r = await globalThis.shbeebDesktop.nodeWalletKey();
+  if (r.locked) return askNodePassword(r.wallet);
+  if (r.error) throw new Error(r.error);
+  confirmNodeImport(r.desc, r.wallet);
+}
+
+function askNodePassword(walletName, msg = '') {
+  const pw = h('input', { class: 'inp', type: 'password', placeholder: `Password of the node wallet “${walletName}”` });
+  const err = h('div', { class: 'err' }, msg);
+  const go = h('button', { class: 'btn primary' }, 'Unlock and continue');
+  go.onclick = () => busy(go, async () => {
+    const r = await globalThis.shbeebDesktop.nodeWalletKey(pw.value);
+    pw.value = '';
+    if (r.locked) return askNodePassword(walletName, r.error || 'That is not the password of your node wallet.');
+    if (r.error) throw new Error(r.error);
+    confirmNodeImport(r.desc, r.wallet);
+  });
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
+  setPanel(card(h('h2', {}, 'Unlock your node wallet'),
+    h('p', { class: 'muted' }, `Your node wallet “${walletName}” is protected with a password. Type it to let this app read its keys once; the node locks the wallet again right after, and this app doesn't keep the password. (This is the node wallet's password, not this app's.)`),
+    pw, err, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Cancel'), go)));
+  setTimeout(() => pw.focus());
 }
 
 function confirmNodeImport(desc, walletName) {
@@ -624,7 +651,9 @@ function pasteNodeKey() {
   const err = h('div', { class: 'err' });
   setPanel(card(h('h2', {}, 'Use your node wallet'),
     h('p', { class: 'muted' }, 'In a terminal on the computer running your Shbeeb Coin node, run the command below and paste its output here. It contains your private keys: paste it only into this wallet, never anywhere else. (The desktop app does this for you.)'),
-    h('div', { class: 'addr' }, 'shbeeb-cli -rpcwallet=<your wallet> listdescriptors true'),
+    h('p', { class: 'muted small' }, 'First list your node wallets, then use the name of the one with your coins (for example mac). Type the name as it is, without brackets or quotes.'),
+    h('div', { class: 'addr' }, 'shbeeb-cli listwallets'),
+    h('div', { class: 'addr' }, 'shbeeb-cli -rpcwallet=mac listdescriptors true'),
     ta, err,
     h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Cancel'),
       h('button', { class: 'btn primary', onclick: () => {

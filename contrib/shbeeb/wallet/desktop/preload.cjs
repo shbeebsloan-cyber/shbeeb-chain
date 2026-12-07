@@ -2,5 +2,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('shbeebDesktop', {
   platform: process.platform, version: '0.1.0',
-  nodeWalletKey: () => ipcRenderer.invoke('node-wallet-key'),
+  nodeWalletKey: (passphrase = null) => ipcRenderer.invoke('node-wallet-key', passphrase),
 });
