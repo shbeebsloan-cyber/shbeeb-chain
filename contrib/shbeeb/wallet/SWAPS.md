@@ -70,3 +70,14 @@ watching that address.
 the secret), `refund(id)` (after `timelock`, pays the sender); `id = sha256(hash, sender, recipient, amount, timelock)`.
 
 **SOL**: `programs/shbeeb-swap`, the same three instructions on a program-derived account.
+
+## Wallet app and deployment
+
+- `npm run build` bundles `src/app.js` into `web/wallet.js`. The coin site serves `web/` at `/wallet/` (shbeeb-front
+  `--wallet <dir>`) and this API at `/api/w/`. `desktop/` wraps the same page in Electron for Mac and Windows
+  (`npm run build:mac`, `npm run build:win` in `desktop/`).
+- `dev/devserver.mjs` runs two private regtest chains, a market bot and the page, for trying swaps without real coins:
+  open `http://127.0.0.1:4610/?network=regtest&shbcApi=http://127.0.0.1:29903&btcApi=http://127.0.0.1:29913`.
+- ETH, BNB and TRX markets open once ShbeebSwap is deployed on that chain (`scripts_deploy.mjs`, run by whoever pays
+  the gas; the contract has no owner) and its address is set in `DEFAULTS.contracts` (src/app.js) or in Settings.
+- SOL swaps need a Solana program (not written yet); SOL balances and sends work.

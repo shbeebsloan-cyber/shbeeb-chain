@@ -247,14 +247,19 @@ class Api:
                 if not self.rpc("validateaddress", a).get("isvalid"):
                     return 400, {"error": "not a Shbeeb address"}
                 res = self.rpc("scantxoutset", "start", [f"addr({a})"])
-                spent_in_mempool = set()
+                spent_in_mempool, pending = set(), []
                 for txid in self.rpc("getrawmempool"):
-                    for vin in self.rpc("getrawtransaction", txid, True)["vin"]:
+                    tx = self.rpc("getrawtransaction", txid, True)
+                    for vin in tx["vin"]:
                         spent_in_mempool.add(f'{vin.get("txid")}:{vin.get("vout")}')
+                    for o in tx["vout"]:          # unconfirmed outputs to this address (change, incoming): height 0
+                        if o["scriptPubKey"].get("address") == a:
+                            pending.append({"txid": txid, "vout": o["n"], "amount": sats(o["value"]),
+                                            "script": o["scriptPubKey"]["hex"], "height": 0, "coinbase": False})
+                confirmed = [{"txid": u["txid"], "vout": u["vout"], "amount": sats(u["amount"]), "script": u["scriptPubKey"],
+                              "height": u["height"], "coinbase": bool(u.get("coinbase"))} for u in res["unspents"]]
                 return 200, {"height": res["height"], "utxos": [
-                    {"txid": u["txid"], "vout": u["vout"], "amount": sats(u["amount"]), "script": u["scriptPubKey"],
-                     "height": u["height"], "coinbase": bool(u.get("coinbase"))}
-                    for u in res["unspents"] if f'{u["txid"]}:{u["vout"]}' not in spent_in_mempool]}
+                    u for u in confirmed + pending if f'{u["txid"]}:{u["vout"]}' not in spent_in_mempool]}
             m = re.fullmatch(r"tx/([0-9a-f]{64})", p)
             if m:
                 try:

@@ -1,0 +1,18 @@
+{
+  "name": "shbeeb-wallet-desktop",
+  "productName": "Shbeeb Wallet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shbeeb Wallet for Mac and Windows: SHBC, BTC, ETH, BNB, TRX and SOL with peer-to-peer swaps",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "npm run web && electron .",
+    "web": "cd .. && npm run build && rm -rf desktop/app && mkdir desktop/app && cp web/index.html web/wallet.js web/wallet.css desktop/app/",
+    "build:mac": "npm run web && electron-packager . \"Shbeeb Wallet\" --platform=darwin --arch=arm64,x64 --out=dist --overwrite --icon=assets/icon.icns --app-bundle-id=com.shbeeb.wallet --ignore='^/dist' --ignore='^/assets/make-icon' --ignore='^/scripts' && for a in arm64 x64; do bash scripts/sign-mac.sh \"dist/Shbeeb Wallet-darwin-$a/Shbeeb Wallet.app\" || true; done",
+    "build:win": "npm run web && electron-packager . \"Shbeeb Wallet\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --ignore='^/dist' --ignore='^/assets/make-icon' --ignore='^/scripts'"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.4.4",
+    "electron": "^45.6.1"
+  }
+}

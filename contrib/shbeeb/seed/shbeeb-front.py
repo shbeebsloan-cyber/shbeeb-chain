@@ -270,7 +270,7 @@ def page():
 {CSS}</style></head><body>
 <div class=wrap>
 <header><span class=brand>{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</span>
-<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="/explorer">Explorer</a></nav></header>
+<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="/explorer">Explorer</a><a href="/wallet/">Wallet</a></nav></header>
 
 <div class=hero><div>
 <h1>Mining that <em>teaches</em>.</h1>
@@ -347,6 +347,37 @@ nodes contact first. Numbers refresh every minute. <a href="/api/status">JSON</a
 COIN = 100_000_000
 EXPLORER_PER_MIN = 90                 # requests per IP per minute
 explorer_hits = {}                    # ip -> [timestamps]
+WALLET_PER_MIN = 240                  # wallet API requests per IP per minute (an open wallet polls)
+wallet_hits = {}
+WALLET_BODY_LIMIT = 400_000           # raw transaction hex
+WALLET_FILES = {"index.html": "text/html; charset=utf-8", "wallet.js": "text/javascript; charset=utf-8",
+                "wallet.css": "text/css; charset=utf-8"}
+# The wallet page runs its own code (keys never leave the browser) and talks to public RPC servers of other chains.
+WALLET_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src *; "
+              "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+_wallet_api = None
+
+
+def wallet_api():
+    """The /api/w/ handler (wallet_api.py next to this file), reading the main network node."""
+    global _wallet_api
+    if _wallet_api is None:
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import wallet_api as w
+        _wallet_api = w.Api(w.Node(9732, ARGS.datadir, ""))
+    return _wallet_api
+
+
+def limited(hits, ip, per_min):
+    now = time.time()
+    recent = [t for t in hits.get(ip, []) if now - t < 60]
+    if len(recent) >= per_min:
+        return True
+    hits[ip] = recent + [now]
+    if len(hits) > 5000:
+        hits.clear()
+    return False
 block_cache = {}                      # block hash -> verbose block (blocks deep enough not to change)
 scan_lock = threading.Lock()          # scantxoutset runs one at a time
 scan_cache = {}                       # address -> (time, result)
@@ -376,7 +407,7 @@ def shell(title, body, crumbs=""):
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Shbeeb Coin</title>
 <style>{CSS}</style></head><body><div class=wrap>
 <header><a class=brand href="/" style="color:inherit;text-decoration:none">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a>
-<nav><a href="/">Home</a><a href="/explorer">Explorer</a><a href="/#mine">Mine</a></nav></header>
+<nav><a href="/">Home</a><a href="/explorer">Explorer</a><a href="/wallet/">Wallet</a><a href="/#mine">Mine</a></nav></header>
 <p class=crumbs><a href="/explorer">Explorer</a>{crumbs}</p>
 {body}
 <footer>Main network explorer, read straight from this seed's own node. <a href="/api/status">JSON</a></footer>
@@ -740,14 +771,17 @@ BASE = contextvars.ContextVar("BASE", default="")
 LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 
 
-def respond(status, body, ctype="text/html; charset=utf-8", extra=""):
+DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+
+
+def respond(status, body, ctype="text/html; charset=utf-8", extra="", csp=None):
     base = BASE.get()
     if base:
         if ctype.startswith("text/html"):
             body = LINK.sub(lambda m: m.group(1) + base.encode() + b"/", body)
         extra = re.sub(r"(?m)^Location: /(?!/)", f"Location: {base}/", extra)
     head = (f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n"
-            "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'\r\n"
+            f"X-Content-Type-Options: nosniff\r\nContent-Security-Policy: {csp or DEFAULT_CSP}\r\n"
             f"Referrer-Policy: no-referrer\r\n{extra}\r\n")
     return head.encode() + body
 
@@ -760,7 +794,7 @@ async def serve_http(first, reader, writer):
             break
         data += chunk
     line = data.split(b"\r\n", 1)[0].decode("latin-1")
-    m = re.fullmatch(r"(GET|HEAD|POST) (\S+) HTTP/1\.[01]", line)
+    m = re.fullmatch(r"(GET|HEAD|POST|OPTIONS) (\S+) HTTP/1\.[01]", line)
     if not m:
         writer.write(respond("400 Bad Request", b"bad request\n", "text/plain"))
         return
@@ -770,6 +804,21 @@ async def serve_http(first, reader, writer):
         if path == base or path.startswith(base + "/"):
             BASE.set(base)
             path = path[len(base):] or "/"
+    if path.startswith("/api/w/"):
+        await serve_wallet_api(method, path, data, reader, writer)
+        return
+    if path in ("/wallet", "/wallet/") or path[8:] in WALLET_FILES and path.startswith("/wallet/"):
+        if path == "/wallet":
+            writer.write(respond("301 Moved Permanently", b"", "text/plain", "Location: /wallet/\r\n"))
+            return
+        name = path[8:] or "index.html"
+        fpath = os.path.join(ARGS.wallet, name)
+        if method not in ("GET", "HEAD") or not os.path.isfile(fpath):
+            writer.write(respond("404 Not Found", b"not found\n", "text/plain"))
+            return
+        out = respond("200 OK", open(fpath, "rb").read(), WALLET_FILES[name], "Cache-Control: no-cache\r\n", WALLET_CSP)
+        writer.write(out if method == "GET" else out.split(b"\r\n\r\n", 1)[0] + b"\r\n\r\n")
+        return
     ck = re.fullmatch(r"/model/([0-9a-f]{64})\.bin", path)
     if method == "POST" or path.startswith("/ckpt/"):   # the old upload mirror: models travel between nodes now
         writer.write(respond("410 Gone", b"models are shared between nodes now; update your trainer\n", "text/plain"))
@@ -826,6 +875,39 @@ async def serve_http(first, reader, writer):
     writer.write(out if method == "GET" else out.split(b"\r\n\r\n", 1)[0] + b"\r\n\r\n")
 
 
+async def serve_wallet_api(method, path, data, reader, writer):
+    cors = "Access-Control-Allow-Origin: *\r\n"
+    if method == "OPTIONS":
+        writer.write(respond("204 No Content", b"", "text/plain", cors + "Access-Control-Allow-Methods: GET, POST\r\n"
+                             "Access-Control-Allow-Headers: Content-Type\r\nAccess-Control-Max-Age: 86400\r\n"))
+        return
+    if limited(wallet_hits, writer.get_extra_info("peername")[0], WALLET_PER_MIN):
+        writer.write(respond("429 Too Many Requests", b'{"error": "slow down"}', "application/json", cors))
+        return
+    body = b""
+    if method == "POST":
+        head, _, body = data.partition(b"\r\n\r\n")
+        n = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+        n = int(n.group(1)) if n else 0
+        if n > WALLET_BODY_LIMIT:
+            writer.write(respond("413 Payload Too Large", b'{"error": "too large"}', "application/json", cors))
+            return
+        while len(body) < n:
+            chunk = await asyncio.wait_for(reader.read(65536), 15)
+            if not chunk:
+                break
+            body += chunk
+        body = body[:n]
+    try:
+        res = await asyncio.to_thread(wallet_api().handle, "GET" if method == "HEAD" else method, path, body)
+    except Exception as e:                  # node down or not synced yet
+        res = (503, {"error": f"node unavailable: {e}"})
+    st, obj = res if res else (404, {"error": "not found"})
+    reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 503: "Service Unavailable"}.get(st, "Error")
+    out = respond(f"{st} {reason}", json.dumps(obj).encode(), "application/json", cors)
+    writer.write(out if method != "HEAD" else out.split(b"\r\n\r\n", 1)[0] + b"\r\n\r\n")
+
+
 async def pipe(src, dst):
     try:
         while chunk := await src.read(65536):
@@ -872,6 +954,7 @@ async def main():
     host, port = ARGS.listen.rsplit(":", 1)
     server = await asyncio.start_server(handle, host, int(port))
     asyncio.create_task(refresher())
+    asyncio.create_task(asyncio.to_thread(lambda: wallet_api()._fresh()))   # index swap offers before the first visitor
     async with server:
         await server.serve_forever()
 
@@ -881,6 +964,7 @@ if __name__ == "__main__":
     ap.add_argument("--listen", default="0.0.0.0:8090")
     ap.add_argument("--datadir", default=os.path.expanduser("~/.shbeeb"))
     ap.add_argument("--downloads", default=os.path.expanduser("~/shbeeb-downloads"))
+    ap.add_argument("--wallet", default=os.path.expanduser("~/shbeeb-wallet-web"), help="built wallet page (wallet/web)")
     ap.add_argument("--checkpoints", help=argparse.SUPPRESS)   # old upload mirror; unused
     ARGS = ap.parse_args()
     asyncio.run(main())
