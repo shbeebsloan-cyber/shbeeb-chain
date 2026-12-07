@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Start mining — Shbeeb Coin Pool</title><meta name="description" content="How to mine Shbeeb Coin in the Shbeeb Coin Pool.">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="stylesheet" href="/coin/coin.css?v=1"></head>
+<body data-page="start">
+<header class="bar"><div class="bar-in">
+<a class="logo" href="/coin/"><span class="logo-mark"></span><b>Shbeeb Coin Pool</b><span>by Shbeeb Pool</span></a>
+<nav><a href="/coin/">Pool</a><a href="/coin/start" class=on>Start mining</a><a href="/coin/miner">My miner</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">About the coin</a><a class="btc" href="/">&larr; Bitcoin pool</a></nav>
+</div></header>
+<main>
+<h1>Start mining Shbeeb Coin</h1>
+<p class=lede>You need a Shbeeb Coin address and the miner. Any graphics card works (NVIDIA, AMD, Apple, Intel), and
+CPUs work too, slowly.</p>
+<ol class=steps>
+<li><b>Get the Shbeeb Coin download</b> for your computer from the <a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/#mine">Shbeeb Coin website</a>.
+It includes the node, the wallet and the miner.</li>
+<li><b>Get an address.</b> After installing, run <code>shbeeb-cli getnewaddress</code>. It starts with <code>shb1</code>.</li>
+<li><b>Point the miner at the pool</b>, from the <code>miner</code> folder of the download:
+<div class=cmd>python gpu_miner.py --pool https://shbeebpool.com/coin --mode public --address YOUR_SHB1_ADDRESS</div>
+Use <code>--mode solo</code> for solo. Add <code>--worker rig1</code> to name each machine. The miner picks your
+graphics card; <code>--device opencl</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code> chooses one.</li>
+<li><b>Check it</b> on <a href="/coin/miner">My miner</a> with your address. Shares show up within a minute.</li>
+</ol>
+<h2>Pool vs. your own node</h2>
+<p>The same miner can also mine on your own node with no pool and no fee (leave out <code>--pool</code>). That&rsquo;s
+solo mining with full control. The pool&rsquo;s solo mode is the same idea without running a node.</p>
+<h2>Fine print</h2>
+<ul class=note><li>Pool fee: 2% of each block the pool finds, paid in the block.</li>
+<li>Mined coins can be spent 100 blocks (about 3 hours and 20 minutes) after the block that made them.</li>
+<li>Public mode pays addresses whose share is at least 0.0001 SHBC; smaller shares roll into the others.</li>
+<li>The pool is new. Shbeeb Coin is an experimental coin with no market price.</li></ul>
+</main>
+<footer><div><span>Shbeeb Coin Pool &middot; a pool for Shbeeb Coin (SHBC), mined on graphics cards</span>
+<a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">Shbeeb Coin website</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/explorer">Block explorer</a><a href="/">Shbeeb Pool (Bitcoin)</a><a href="/terms">Terms</a></div></footer>
+<script src="/coin/coin.js?v=1"></script></body></html>

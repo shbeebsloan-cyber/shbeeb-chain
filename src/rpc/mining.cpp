@@ -782,6 +782,25 @@ static UniValue FileObj(const uint256& h)
     return o;
 }
 
+static RPCMethod getpowhash()
+{
+    return RPCMethod{
+        "getpowhash",
+        "ShbeebHash proof-of-work hash of an 80-byte block header (for pools checking miners' shares).",
+        {{"header", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "80-byte block header, hex"}},
+        RPCResult{RPCResult::Type::STR_HEX, "", "the proof-of-work hash (same byte order as block hashes)"},
+        RPCExamples{HelpExampleCli("getpowhash", "\"00000020...\"")},
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    const std::vector<unsigned char> raw = ParseHex(request.params[0].get_str());
+    if (raw.size() != 80) throw JSONRPCError(RPC_INVALID_PARAMETER, "header must be 80 bytes");
+    CBlockHeader h;
+    SpanReader{raw} >> h;
+    return h.GetPoWHash().GetHex();
+},
+    };
+}
+
 static RPCMethod importtrainingfile()
 {
     return RPCMethod{
@@ -1426,6 +1445,7 @@ void RegisterMiningRPCCommands(CRPCTable& t)
         {"mining", &getmininginfo},
         {"mining", &gettraininginfo},
         {"mining", &importtrainingfile},
+        {"mining", &getpowhash},
         {"mining", &gettrainingfile},
         {"mining", &listtrainingfiles},
         {"mining", &prioritisetransaction},

@@ -21,6 +21,7 @@ import base64
 import hashlib
 import json
 import os
+import socket
 import struct
 import sys
 import time
@@ -454,6 +455,65 @@ def default_device():
 
 
 
+def pool_post(url, obj):
+    """POST JSON to the pool, retrying while it's unreachable."""
+    delay = 2
+    while True:
+        try:
+            req = urllib.request.Request(url, json.dumps(obj).encode(), {"Content-Type": "application/json",
+                                                                       "User-Agent": "shbeeb-gpu-miner"})
+            return json.load(urllib.request.urlopen(req, timeout=30))
+        except urllib.error.HTTPError as e:
+            try:
+                body = json.load(e)
+            except ValueError:
+                body = {"error": f"HTTP {e.code}"}
+            if e.code == 400:
+                raise SystemExit(f"pool refused: {body.get('error')}")
+            err = body.get("error")
+        except (OSError, ValueError) as e:
+            err = e
+        print(f"pool unreachable ({err}); retrying in {delay}s", flush=True)
+        time.sleep(delay)
+        delay = min(delay * 2, 60)
+
+
+def pool_loop(a, hasher, label):
+    """Pool mining: get work, look for shares (and blocks), send them back."""
+    base = a.pool.rstrip("/")
+    found, shares, hashes, t0, last_report = 0, 0, 0, time.time(), time.time()
+    print(f"mining in the pool {base} ({a.mode} mode) as {a.address}.{a.worker} on {label}", flush=True)
+    while not a.blocks or found < a.blocks:
+        w = pool_post(base + "/api/work", {"address": a.address, "worker": a.worker, "mode": a.mode})
+        prefix, target = bytes.fromhex(w["prefix"]), int(w["share_target"], 16)
+        hasher.set_template(prefix)
+        started, start = time.time(), 0
+        while start < 2**32 and time.time() - started < 15:
+            count = min(a.batch, 2**32 - start)
+            solved = hasher.search(prefix, start, count, target)
+            if solved:
+                nonce = struct.unpack("<I", solved[76:80])[0]
+                hashes += nonce + 1 - start
+                start = nonce + 1
+                r = pool_post(base + "/api/submit", {"job": w["job"], "nonce": nonce})
+                if r.get("block"):
+                    found += 1
+                    print(f"BLOCK {w['height']} found by this miner: {r['block'][:16]}…", flush=True)
+                elif r.get("ok"):
+                    shares += 1
+                elif "stale" in str(r.get("error")):
+                    break
+                else:
+                    print(f"share rejected: {r.get('error') or r.get('block_rejected')}", flush=True)
+            else:
+                hashes += count
+                start += count
+        if time.time() - last_report > 60:
+            last_report = time.time()
+            print(f"{hashes / (time.time() - t0):,.0f} hashes/s on {label}; {shares} shares accepted, "
+                  f"{found} blocks", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--address", required=True)
@@ -471,6 +531,10 @@ def main():
     ap.add_argument("--platform", help="OpenCL platform name to use, e.g. AMD (default: first with a GPU)")
     ap.add_argument("--batch", type=int, help="nonces per GPU call (default 16384 on CUDA, 4096 otherwise)")
     ap.add_argument("--blocks", type=int, default=0, help="stop after this many blocks (0 = forever)")
+    ap.add_argument("--pool", help="mine in a pool instead of with your own node, e.g. https://shbeebpool.com/coin")
+    ap.add_argument("--mode", choices=("solo", "public"), default="solo",
+                    help="pool mode: solo (a block you find pays you) or public (every block pays everyone's shares)")
+    ap.add_argument("--worker", default=socket.gethostname().split(".")[0][:32], help="worker name shown on the pool")
     a = ap.parse_args()
 
     port = a.rpcport or (19743 if a.regtest else 19732 if a.testnet4 else 9732)
@@ -485,8 +549,9 @@ def main():
                 return "Basic " + base64.b64encode(open(cookie).read().strip().encode()).decode()
             except OSError:
                 return ""
-    node = Node(f"http://{a.rpchost}:{port}/", auth)
-    payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
+    if not a.pool:
+        node = Node(f"http://{a.rpchost}:{port}/", auth)
+        payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
     if a.batch is None:
         a.batch = 16384 if a.device == "cuda" and not a.torch else 4096  # NVIDIA L4: 263k/s at 16384 vs 158k at 4096
@@ -507,6 +572,8 @@ def main():
         print(f"device {a.device}: self-test passed (matches the ShbeebHash reference; tables made {where})", flush=True)
         label = a.device
 
+    if a.pool:
+        return pool_loop(a, hasher, label)
     found, extranonce, hashes, t0 = 0, 0, 0, time.time()
     while not a.blocks or found < a.blocks:
         tpl = node.call("getblocktemplate", {"rules": ["segwit"]})

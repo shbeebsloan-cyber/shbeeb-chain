@@ -9,6 +9,7 @@ the installer downloads. Standard library only.
 """
 import argparse
 import asyncio
+import contextvars
 import base64
 import hashlib
 import html
@@ -646,7 +647,19 @@ def explore(path, query):
         return "404", shell("Not found", f'<h1 class=page>Not found</h1>{search_form()}<p>{html.escape(msg)}</p>', " / Not found")
 
 
+# The same site is also served under a path prefix (e.g. /coin on the Sloan Shbeeb site, through Tailscale Funnel):
+# requests under it are handled as if at the root, and every site-relative link in the page gets the prefix back.
+BASES = ("/coin",)
+BASE = contextvars.ContextVar("BASE", default="")
+LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
+
+
 def respond(status, body, ctype="text/html; charset=utf-8", extra=""):
+    base = BASE.get()
+    if base:
+        if ctype.startswith("text/html"):
+            body = LINK.sub(lambda m: m.group(1) + base.encode() + b"/", body)
+        extra = re.sub(r"(?m)^Location: /(?!/)", f"Location: {base}/", extra)
     head = (f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n"
             "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'\r\n"
             f"Referrer-Policy: no-referrer\r\n{extra}\r\n")
@@ -667,6 +680,10 @@ async def serve_http(first, reader, writer):
         return
     method, path = m.groups()
     path, _, query = path.partition("?")
+    for base in BASES:
+        if path == base or path.startswith(base + "/"):
+            BASE.set(base)
+            path = path[len(base):] or "/"
     ck = re.fullmatch(r"/model/([0-9a-f]{64})\.bin", path)
     if method == "POST" or path.startswith("/ckpt/"):   # the old upload mirror: models travel between nodes now
         writer.write(respond("410 Gone", b"models are shared between nodes now; update your trainer\n", "text/plain"))

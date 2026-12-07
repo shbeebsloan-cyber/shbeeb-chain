@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shbeeb Coin Pool — solo and public mining for SHBC</title><meta name="description" content="Mine Shbeeb Coin (SHBC) on your graphics card: solo or public (PPLNS) mode, paid straight from each block.">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="stylesheet" href="/coin/coin.css?v=1"></head>
+<body data-page="/coin/">
+<header class="bar"><div class="bar-in">
+<a class="logo" href="/coin/"><span class="logo-mark"></span><b>Shbeeb Coin Pool</b><span>by Shbeeb Pool</span></a>
+<nav><a href="/coin/" class=on>Pool</a><a href="/coin/start">Start mining</a><a href="/coin/miner">My miner</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">About the coin</a><a class="btc" href="/">&larr; Bitcoin pool</a></nav>
+</div></header>
+<main>
+<p class=note>Shbeeb Coin &middot; SHBC</p>
+<h1>Mine Shbeeb Coin together, or alone.</h1>
+<p class=lede>A pool for Shbeeb Coin, the coin mined on graphics cards whose block reward also pays for AI training.
+Choose solo to keep every block you find, or public to share every block the pool finds. Rewards are paid in the
+block itself, so the pool never holds your coins.</p>
+<div class=stats>
+<div class=stat><small>Pool speed</small><b id=s-pool>&ndash;</b></div>
+<div class=stat><small>Miners online</small><b id=s-miners>&ndash;</b></div>
+<div class=stat><small>Network height</small><b id=s-height>&ndash;</b></div>
+<div class=stat><small>Network speed</small><b id=s-net>&ndash;</b></div>
+<div class=stat><small>Block reward</small><b id=s-reward>&ndash;</b></div>
+<div class=stat><small>Pool fee</small><b id=s-fee>2%</b></div>
+</div>
+<div class=modes>
+<div class=mode><span class=tag id=t-solo>&ndash;</span><h3>Solo</h3>
+<p>Any block your machine finds pays you the whole reward, minus the pool fee. Nothing in between, so it suits steady,
+strong graphics cards.</p><ul><li>Paid straight from the block to your address</li><li>Your shares show your speed, nothing more</li></ul></div>
+<div class=mode><span class=tag id=t-public>&ndash;</span><h3>Public</h3>
+<p>Every block the pool finds is split across everyone&rsquo;s recent shares (PPLNS: the last two blocks&rsquo; worth of
+work), so small cards earn a little, often.</p><ul><li>Paid straight from the block, to up to 100 miners</li><li>No pool wallet, no withdrawal step</li></ul></div>
+</div>
+<h2>Blocks found by the pool</h2>
+<table><thead><tr><th>Height</th><th>Mode</th><th>Found by</th><th class=n>Reward</th><th>Status</th><th>When</th></tr></thead>
+<tbody id=blocks><tr><td colspan=6 class=empty>Loading&hellip;</td></tr></tbody></table>
+<h2>Who a public block pays right now</h2>
+<p class=note>The share of the next public block each address would get, from its recent shares.</p>
+<table><thead><tr><th>Address</th><th class=n>Share of the next block</th></tr></thead>
+<tbody id=window><tr><td colspan=2 class=empty>Loading&hellip;</td></tr></tbody></table>
+<p class=note>Part of every block reward on Shbeeb Coin pays trainers for proof of training; the pool includes those
+payments, as every block must. <a href="/coin/start">Start mining &rarr;</a></p>
+</main>
+<footer><div><span>Shbeeb Coin Pool &middot; a pool for Shbeeb Coin (SHBC), mined on graphics cards</span>
+<a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">Shbeeb Coin website</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/explorer">Block explorer</a><a href="/">Shbeeb Pool (Bitcoin)</a><a href="/terms">Terms</a></div></footer>
+<script src="/coin/coin.js?v=1"></script></body></html>
