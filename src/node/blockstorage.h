@@ -314,6 +314,8 @@ protected:
     std::set<int> m_dirty_fileinfo;
 
 public:
+    //! Shbeeb: where this network's block files live (the training ledger keeps its round summaries here).
+    const fs::path& GetBlocksDir() const { return m_opts.blocks_dir; }
     using Options = kernel::BlockManagerOpts;
     using ReadRawBlockResult = util::Expected<std::vector<std::byte>, ReadRawError>;
 

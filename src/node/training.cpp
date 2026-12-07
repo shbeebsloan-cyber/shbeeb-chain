@@ -13,7 +13,11 @@
 #include <util/strencodings.h>
 #include <validation.h>
 
+#include <logging.h>
+#include <util/fs.h>
+
 #include <algorithm>
+#include <fstream>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -23,6 +27,35 @@ namespace {
 
 Mutex g_training_mutex;
 std::map<uint256, TrainingRound> g_rounds GUARDED_BY(g_training_mutex); // finished rounds, by last block hash
+// Finished rounds' resulting models, by last block hash, kept on disk in the blocks folder so a restart rolls
+// forward from the newest one instead of re-reading the chain from genesis. Only a starting point: rounds are
+// still recomputed from blocks when their details are needed, so a stale or edited file can't change results
+// beyond the model a round trained from (which a commit must match, so a wrong one only makes us see no commits).
+std::map<uint256, uint256> g_saved GUARDED_BY(g_training_mutex);
+bool g_saved_loaded GUARDED_BY(g_training_mutex){false};
+
+fs::path SavedPath(BlockManager& blockman) { return blockman.GetBlocksDir() / "training_rounds.txt"; }
+
+void LoadSaved(BlockManager& blockman) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex)
+{
+    if (g_saved_loaded) return;
+    g_saved_loaded = true;
+    std::ifstream f{SavedPath(blockman).std_path()};
+    std::string end, model;
+    while (f >> end >> model) {
+        auto e = uint256::FromHex(end);
+        auto m = uint256::FromHex(model);
+        if (e && m) g_saved[*e] = *m;
+    }
+    if (!g_saved.empty()) LogInfo("Proof of training: loaded %d saved round results\n", g_saved.size());
+}
+
+void Save(BlockManager& blockman, const uint256& end, const uint256& canonical) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex)
+{
+    if (!g_saved.emplace(end, canonical).second) return;
+    std::ofstream f{SavedPath(blockman).std_path(), std::ios::app};
+    f << end.GetHex() << ' ' << canonical.GetHex() << '\n';
+}
 
 // Display (RPC) byte order <-> uint256.
 std::vector<unsigned char> Display(const uint256& h) { return {std::make_reverse_iterator(h.end()), std::make_reverse_iterator(h.begin())}; }
@@ -300,28 +333,33 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
     if (p.training_epoch <= 0 || epoch < 0 || !tip || epoch > tip->nHeight / p.training_epoch) return {};
     const int L = p.training_epoch;
     LOCK(g_training_mutex);
-    // Find the newest finished round at or before `epoch - 1` that is cached on this chain, then roll forward.
+    LoadSaved(blockman);
+    // Find the newest finished round before `epoch` whose result we know on this chain (in memory, else saved on
+    // disk), then roll forward from there.
     auto end_of = [&](int e) { return tip->GetAncestor((e + 1) * L - 1); };
     int k = epoch - 1;
     uint256 base = GenesisModel(p);
     for (; k >= 0; --k) {
-        auto it = g_rounds.find(end_of(k)->GetBlockHash());
-        if (it != g_rounds.end()) {
+        const uint256 end = end_of(k)->GetBlockHash();
+        if (auto it = g_rounds.find(end); it != g_rounds.end()) {
             base = it->second.canonical;
             break;
         }
+        if (auto it = g_saved.find(end); it != g_saved.end()) {
+            base = it->second;
+            break;
+        }
     }
-    for (++k; k < epoch; ++k) {
-        TrainingRound r = Compute(tip, k, base, blockman, p);
-        base = r.canonical;
-        g_rounds.emplace(end_of(k)->GetBlockHash(), std::move(r));
-    }
+    auto finish = [&](int e, TrainingRound r) {
+        const uint256 end = end_of(e)->GetBlockHash();
+        Save(blockman, end, r.canonical);
+        return g_rounds.emplace(end, std::move(r)).first->second;
+    };
+    for (++k; k < epoch; ++k) base = finish(k, Compute(tip, k, base, blockman, p)).canonical;
     if (tip->nHeight >= (epoch + 1) * L - 1) {
         auto it = g_rounds.find(end_of(epoch)->GetBlockHash());
         if (it != g_rounds.end()) return it->second;
-        TrainingRound r = Compute(tip, epoch, base, blockman, p);
-        g_rounds.emplace(end_of(epoch)->GetBlockHash(), r);
-        return r;
+        return finish(epoch, Compute(tip, epoch, base, blockman, p));
     }
     return Compute(tip, epoch, base, blockman, p);
 }
