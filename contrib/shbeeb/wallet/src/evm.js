@@ -1,0 +1,69 @@
+// Ethereum and BNB Smart Chain: balances, sends, and swaps through ShbeebSwap (contracts/ShbeebSwap.sol).
+// Swap amounts are in gwei (SWAPS.md); the contract works in wei.
+import { JsonRpcProvider, Wallet, Contract, getAddress, hexlify, parseEther, formatEther } from 'ethers';
+import { hex } from '@scure/base';
+import { ABI } from './swapContract.js';
+
+const GWEI = 1_000_000_000n;
+
+export class EvmWallet {
+  /** provider: ethers provider (or an RPC URL). account: { priv, address }. */
+  constructor(name, provider, account, contractAddress) {
+    this.name = name;
+    this.provider = typeof provider === 'string' ? new JsonRpcProvider(provider) : provider;
+    this.signer = new Wallet(hexlify(account.priv), this.provider);
+    this.address = this.signer.address;
+    this.contractAddress = contractAddress || null;
+    this.contract = contractAddress ? new Contract(contractAddress, ABI, this.signer) : null;
+  }
+  async balance() { return BigInt(await this.provider.send('eth_getBalance', [this.address, 'latest'])); }            // wei
+  async send(to, amountEther) {
+    const tx = await this.signer.sendTransaction({ to: getAddress(to), value: parseEther(String(amountEther)) });
+    return tx.hash;
+  }
+  static format(wei) { return formatEther(wei); }
+}
+
+/** Swap adapter for an EvmWallet. Identity = 20-byte address. */
+export function evmAdapter(w, { confirmations = 1 } = {}) {
+  const need = () => { if (!w.contract) throw new Error(`Swaps on ${w.name.toUpperCase()} need the swap contract address in Settings`); return w.contract; };
+  const addr = b => getAddress('0x' + hex.encode(b));
+  return {
+    name: w.name,
+    id: () => hex.decode(w.address.slice(2).toLowerCase()),
+    async lock({ hash, claimer, locktime, amount }) {
+      const c = need();
+      const value = BigInt(amount) * GWEI;
+      const tx = await c.lock('0x' + hex.encode(hash), addr(claimer), locktime, { value });
+      await tx.wait(confirmations);
+      const id = await c.lockId('0x' + hex.encode(hash), w.address, addr(claimer), value, locktime);
+      return { ref: hex.decode(id.slice(2)), txid: tx.hash };
+    },
+    /** ref: lock id; without it the id is computed from the expected `amount` (gwei). */
+    async find({ hash, claimer, refunder, locktime, ref, amount }) {
+      const c = need();
+      let id;
+      if (ref && ref.length === 32) id = '0x' + hex.encode(ref);
+      else if (amount != null) id = await c.lockId('0x' + hex.encode(hash), addr(refunder), addr(claimer), BigInt(amount) * GWEI, locktime);
+      else return null;
+      const l = await c.locks(id);
+      if (Number(l.state) === 0) return null;
+      if (l.hash.toLowerCase() !== '0x' + hex.encode(hash) || l.recipient.toLowerCase() !== addr(claimer).toLowerCase()
+          || l.sender.toLowerCase() !== addr(refunder).toLowerCase() || Number(l.timelock) !== Number(locktime)) return null;
+      const spent = Number(l.state) !== 1;
+      let secret = null;
+      if (Number(l.state) === 2) secret = hex.decode((await c.secrets(id)).slice(2));
+      return { id, amount: l.amount / GWEI, confirmed: true, spent, secret, locktime };
+    },
+    async claim(lock, secret) {
+      const tx = await need().claim(lock.id, '0x' + hex.encode(secret));
+      await tx.wait(confirmations);
+      return tx.hash;
+    },
+    async refund(lock) {
+      const tx = await need().refund(lock.id);
+      await tx.wait(confirmations);
+      return tx.hash;
+    },
+  };
+}

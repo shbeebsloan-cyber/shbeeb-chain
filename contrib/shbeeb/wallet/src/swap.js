@@ -102,7 +102,7 @@ export class SwapEngine {
         const hash = hex.decode(take.hash);
         const lock = r.takerPays === 'shbc'
           ? await this.shbcAdapter.find({ hash, claimer: this.shbc.account.pub, refunder: hex.decode(take.taker_pub), locktime: take.locktime, ref: hex.decode(take.txid) })
-          : await this.adapter(o.chain).find({ hash, claimer: this.adapter(o.chain).id(), refunder: hex.decode(take.taker_other), locktime: take.locktime, ref: hex.decode(take.lock_ref) });
+          : await this.adapter(o.chain).find({ hash, claimer: this.adapter(o.chain).id(), refunder: hex.decode(take.taker_other), locktime: take.locktime, ref: hex.decode(take.lock_ref), amount: o.other });
         const want = BigInt(r.takerPays === 'shbc' ? o.shbc : o.other);
         if (!lock || lock.spent || lock.amount < want || (this.timing.confirmations > 0 && !lock.confirmed)) continue;
         // the taker's coins are locked for us: lock ours, shorter
@@ -127,12 +127,12 @@ export class SwapEngine {
       const mineAd = this.adapter(r.makerPays);
       const myLock = r.makerPays === 'shbc'
         ? await mineAd.find({ hash, claimer: hex.decode(take.taker_pub), refunder: this.shbc.account.pub, locktime: s.T2 })
-        : await mineAd.find({ hash, claimer: hex.decode(take.taker_other), refunder: mineAd.id(), locktime: s.T2 });
+        : await mineAd.find({ hash, claimer: hex.decode(take.taker_other), refunder: mineAd.id(), locktime: s.T2, amount: o.other, ref: s.lockRef ? hex.decode(s.lockRef) : undefined });
       if (myLock?.secret) {
         const theirAd = this.adapter(r.takerPays);
         const theirs = r.takerPays === 'shbc'
           ? await theirAd.find({ hash, claimer: this.shbc.account.pub, refunder: hex.decode(take.taker_pub), locktime: take.locktime, ref: hex.decode(take.txid) })
-          : await theirAd.find({ hash, claimer: theirAd.id(), refunder: hex.decode(take.taker_other), locktime: take.locktime, ref: hex.decode(take.lock_ref) });
+          : await theirAd.find({ hash, claimer: theirAd.id(), refunder: hex.decode(take.taker_other), locktime: take.locktime, ref: hex.decode(take.lock_ref), amount: o.other });
         if (theirs && !theirs.spent) {
           const txid = await theirAd.claim(theirs, myLock.secret);
           this.log(`Swap ${o.txid.slice(0, 12)}… complete: claimed ${r.makerGets.toUpperCase()} (${String(txid).slice(0, 12)}…)`);
@@ -163,16 +163,17 @@ export class SwapEngine {
     const T1 = now + this.timing.takerLock;
     const other = this.adapter(offer.chain);
     const base = { offer: offer.txid, hash, locktime: T1, takerPub: this.shbc.account.pub, takerOther: other.id() };
-    let takeTxid;
+    let takeTxid, lockRef = null;
     if (r.takerPays === 'shbc') {
       const lk = await this.shbcAdapter.lock({ hash, claimer: hex.decode(offer.maker_pub), locktime: T1, amount: BigInt(offer.shbc), message: encodeTake(base) });
       takeTxid = lk.txid;
     } else {
       const lk = await other.lock({ hash, claimer: hex.decode(offer.maker_other), locktime: T1, amount: BigInt(offer.other) });
+      lockRef = hex.encode(lk.ref);
       const t = await this.shbc.build([{ script: opReturn(encodeTake({ ...base, lockRef: lk.ref })), amount: 0n }]);
       takeTxid = await this.api.broadcast(t.hex);
     }
-    const rec = { id: offer.txid, role: 'taker', status: 'taken', offer, take: takeTxid, secret: hex.encode(secret),
+    const rec = { id: offer.txid, role: 'taker', status: 'taken', offer, take: takeTxid, lockRef, secret: hex.encode(secret),
       hash: hex.encode(hash), T1, created: now };
     this._save([...this.swaps().filter(x => x.id !== offer.txid), rec]);
     this.log(`Took offer ${offer.txid.slice(0, 12)}…: our ${r.takerPays.toUpperCase()} is locked until the maker answers`);
@@ -188,7 +189,7 @@ export class SwapEngine {
       const ad = this.adapter(r.makerPays);
       const lock = r.makerPays === 'shbc'
         ? await ad.find({ hash, claimer: this.shbc.account.pub, refunder: hex.decode(o.maker_pub), locktime: fill.locktime, ref: hex.decode(fill.txid) })
-        : await ad.find({ hash, claimer: ad.id(), refunder: hex.decode(o.maker_other), locktime: fill.locktime });
+        : await ad.find({ hash, claimer: ad.id(), refunder: hex.decode(o.maker_other), locktime: fill.locktime, amount: o.other });
       const want = BigInt(r.makerPays === 'shbc' ? o.shbc : o.other);
       if (lock && !lock.spent && lock.amount >= want && (this.timing.confirmations === 0 || lock.confirmed)) {
         const txid = await ad.claim(lock, hex.decode(s.secret));
@@ -201,7 +202,7 @@ export class SwapEngine {
       const ad = this.adapter(r.takerPays);
       const mine = r.takerPays === 'shbc'
         ? await ad.find({ hash, claimer: hex.decode(o.maker_pub), refunder: this.shbc.account.pub, locktime: s.T1, ref: hex.decode(s.take) })
-        : await ad.find({ hash, claimer: hex.decode(o.maker_other), refunder: ad.id(), locktime: s.T1 });
+        : await ad.find({ hash, claimer: hex.decode(o.maker_other), refunder: ad.id(), locktime: s.T1, amount: o.other, ref: s.lockRef ? hex.decode(s.lockRef) : undefined });
       if (mine && !mine.spent) {
         try {
           const txid = await ad.refund(mine);
