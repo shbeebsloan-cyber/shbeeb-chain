@@ -65,7 +65,8 @@ def refresh():
                 t = rpc(net, "gettraininginfo")
                 stats[net[0]]["training"] = {"round": t["epoch"], "first_height": t["first_height"],
                                              "length": t["length"], "commits": len(t["commits"]),
-                                             "accepted": len(t["accepted"]), "model": t["base_model"]}
+                                             "accepted": len(t["accepted"]), "model": t["base_model"],
+                                             "schedule": t.get("schedule"), "rule": t.get("schedule_rule")}
             except Exception:
                 pass
         except Exception:
@@ -254,6 +255,15 @@ def download_links():
     return "".join(out)
 
 
+def schedule_text(t):
+    sc, rule = t["schedule"], t.get("rule") or {}
+    if sc["name"] == "complete":
+        return "complete &middot; waiting for the next model"
+    return (f'{html.escape(sc["name"])} &middot; {sc["scored_rounds"]} scored round{"s" if sc["scored_rounds"] != 1 else ""}, '
+            f'{sc["rounds_without_progress"]} without progress (moves on after {rule.get("min_rounds", "?")}+ rounds and '
+            f'{rule.get("patience", "?")} in a row without progress)')
+
+
 def network_block(name, s):
     t = s.get("training")
     train = ""
@@ -262,7 +272,8 @@ def network_block(name, s):
         phase = "trainers committing" if into <= t["length"] // 2 else "checkers verifying"
         train = (f"<tr><th>Training round</th><td>{t['round']:,} &middot; block {min(into, t['length'])} of "
                  f"{t['length']}, {phase}</td></tr>"
-                 f"<tr><th>Commits this round</th><td>{t['commits']}</td></tr>"
+                 + (f"<tr><th>Training phase</th><td>{schedule_text(t)}</td></tr>" if t.get("schedule") else "")
+                 + f"<tr><th>Commits this round</th><td>{t['commits']}</td></tr>"
                  f"<tr><th>Current model</th><td class=mono>{t['model'][:16]}&hellip;</td></tr>")
     return (f"<table class=net><caption>{'Main network' if name == 'main' else 'Test network'}</caption>"
             f"<tr><th>Height</th><td>{s['height']:,}</td></tr>"
@@ -330,6 +341,10 @@ paired to re-run a slice of that work and check it.</p></div><div>
 <p>Trainers whose work checks out split 25% of the next round's block rewards, and the best-scoring model
 becomes the starting point for the next round. Because training is done in integers, a Mac, a Windows
 PC and a Linux server produce bit-for-bit identical results.</p>
+<p><b>It moves on by itself.</b> Every node measures each round&rsquo;s verified score. When the model stops
+improving, the network switches from pretraining to fine-tuning (same weights, a focused text set, half the
+learning rate), and when that levels off it moves on to the next model in the schedule. No vote or developer
+key is involved: every node reaches the same answer from the chain.</p>
 <p class=note>Rules v2: a checker must reveal a value it can only get by redoing the training, each trainer
 gets up to three checkers, and checkers who fake or grief go unpaid. Not yet: deposits that can be lost, and
 storage beyond this seed node.</p></div></div>{model_box()}</section>
@@ -605,6 +620,10 @@ def page_round(e):
             f'<table class=net><tr><th>Blocks</th><td><a href="/block/{t["first_height"]}">{t["first_height"]:,}</a>–'
             f'{t["first_height"] + L - 1:,}</td></tr><tr><th>Status</th><td>{phase}</td></tr>'
             f'<tr><th>Rules</th><td>v{t.get("version", 1)}</td></tr>'
+            + (f'<tr><th>Phase</th><td>{html.escape(t["schedule"]["name"])}'
+               + (f' &rarr; next round: {html.escape(t["schedule_after"]["name"])}'
+                  if t["complete"] and t["schedule_after"]["phase"] != t["schedule"]["phase"] else "")
+               + '</td></tr>' if t.get("schedule") else "") +
             f'<tr><th>Trained from</th><td class=mono>{t["base_model"]}</td></tr>'
             f'<tr><th>Model after</th><td class=mono>{t["next_model"]}<br>{model_download(t["next_model"])}</td></tr>'
             f'<tr><th>Trainers paid</th><td>{len(accepted)} of {len(t["commits"])}'

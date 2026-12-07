@@ -120,8 +120,8 @@ def batch(data, seed, step):
     return win[:, :CTX], win[:, CTX]
 
 
-def step(model, backend, data, seed, n):
-    """One exact training step. Returns the (float, display-only) loss."""
+def step(model, backend, data, seed, n, lr_extra=0):
+    """One exact training step (learning rate divided by 2^lr_extra). Returns the (float, display-only) loss."""
     ctx, target = batch(data, seed, n)
     E, W1, W2 = model.w("E"), model.w("W1"), model.w("W2")
     x = E[ctx].reshape(BATCH, IN)                                   # int8 range
@@ -143,7 +143,7 @@ def step(model, backend, data, seed, n):
     np.add.at(dE, ctx.reshape(-1), dx)
     for name, grad in (("W1", dW1), ("W2", dW2), ("E", dE)):
         mw = model.m[name]
-        mw = mw - rshift(grad, LR_SHIFT[name]) - (rshift(mw, WD_SHIFT) if WD_SHIFT else 0)
+        mw = mw - rshift(grad, LR_SHIFT[name] + lr_extra) - (rshift(mw, WD_SHIFT) if WD_SHIFT else 0)
         model.m[name] = np.clip(mw, -(127 << MASTER), 127 << MASTER)
     # display only: cross-entropy in bits from the integer softmax
     pt = p[np.arange(BATCH), target]
@@ -181,11 +181,11 @@ def load(path):
     return m
 
 
-def train(model, backend, data, seed, start, steps, every=0, log=None):
+def train(model, backend, data, seed, start, steps, every=0, log=None, lr_extra=0):
     """Runs steps [start, start+steps). Returns fingerprints after every `every` steps (for commitments)."""
     marks = []
     for n in range(start, start + steps):
-        loss = step(model, backend, data, seed, n)
+        loss = step(model, backend, data, seed, n, lr_extra)
         if log and (n + 1) % log == 0:
             print(f"  step {n + 1:5d}  loss {loss:.3f} bits/byte", flush=True)
         if every and (n + 1) % every == 0:
@@ -204,15 +204,29 @@ def merkle(leaves):
 
 CORPUS_FILE = "corpus-v1.txt"   # frozen training text (Bitcoin Core docs, MIT); every trainer must have the same bytes
 CORPUS_SHA256 = "b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a98"
+CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly these bytes
+    "v1": (CORPUS_FILE, CORPUS_SHA256),
+    "ft-v1": ("corpus-ft-v1.txt", "14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d"),   # fine-tune text: Shbeeb Chain's own docs (MIT)
+}
+# The automatic schedule (protocol.STAGES): phase -> (corpus, extra learning-rate shift).
+PHASES = [("v1", 0), ("ft-v1", 1)]       # pretrain; then fine-tune at half the learning rate
 
 
-def load_corpus():
+def load_corpus(name="v1"):
     import os
+    fname, sha = CORPORA[name]
     here = os.path.dirname(os.path.abspath(__file__))
-    data = open(os.path.join(here, CORPUS_FILE), "rb").read()
-    if hashlib.sha256(data).hexdigest() != CORPUS_SHA256:
-        raise SystemExit(f"{CORPUS_FILE} is not the v1 training text (wrong download?)")
+    data = open(os.path.join(here, fname), "rb").read()
+    if hashlib.sha256(data).hexdigest() != sha:
+        raise SystemExit(f"{fname} is not the frozen {name} training text (wrong download?)")
     return np.frombuffer(data, dtype=np.uint8).astype(np.int64)
+
+
+def phase_data(phase):
+    """(train data, held-out data, extra learning-rate shift) for a schedule phase."""
+    name, lr_extra = PHASES[phase]
+    train, held = split_corpus(load_corpus(name))
+    return train, held, lr_extra
 
 
 def gpu_backend():

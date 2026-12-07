@@ -136,6 +136,11 @@ struct Params {
     uint256 training_genesis_model{};
     /** First height whose round uses proof-of-training v2 (rounds starting at or after it). */
     int training_v2_height{0};
+    /** Automatic schedule (node/training.h): a phase ends after at least plateau_min scored rounds with
+     *  plateau_patience in a row that didn't beat the phase's best score by more than 1/plateau_gain. */
+    int training_plateau_min{24};
+    int training_plateau_patience{12};
+    int training_plateau_gain{200};
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
     std::chrono::seconds PowTargetSpacing() const

@@ -91,8 +91,14 @@ class Participant:
         self.name, self.rpc, self.store, self.cheat, self.check_mode = name, rpc, store, cheat, check_mode
         self.backend = backend or ptrain.CPU()
         self.ledger = P.Ledger(rpc)
-        self.train_data, self.held_data = ptrain.split_corpus(ptrain.load_corpus())
+        self._data = {}
         self.commits = {}            # epoch -> our commit txid
+
+    def data(self, phase):
+        """(train, held-out, extra lr shift) for a schedule phase; loaded once."""
+        if phase not in self._data:
+            self._data[phase] = ptrain.phase_data(phase)
+        return self._data[phase]
 
     def _send(self, inputs, outputs, change_pos):
         raw = self.rpc("createrawtransaction", inputs, outputs)
@@ -102,19 +108,24 @@ class Participant:
         assert signed["complete"], signed
         return self.rpc("sendrawtransaction", signed["hex"])
 
-    def _replay(self, start_model, seed, s, v2):
+    def _replay(self, start_model, seed, s, v2, phase=0):
         """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint)."""
         sl = self.ledger.p["SLICE"]
+        data, _, lr = self.data(phase)
         if not v2:
-            ptrain.train(start_model, self.backend, self.train_data, seed, s * sl, sl)
+            ptrain.train(start_model, self.backend, data, seed, s * sl, sl, lr_extra=lr)
             return None, start_model.fingerprint()
-        ptrain.train(start_model, self.backend, self.train_data, seed, s * sl, sl - 1)
+        ptrain.train(start_model, self.backend, data, seed, s * sl, sl - 1, lr_extra=lr)
         reveal = start_model.fingerprint()
-        ptrain.train(start_model, self.backend, self.train_data, seed, (s + 1) * sl - 1, 1)
+        ptrain.train(start_model, self.backend, data, seed, (s + 1) * sl - 1, 1, lr_extra=lr)
         return reveal, start_model.fingerprint()
 
     def train_and_commit(self, e, peers_urls=()):
+        """Train round e and post the commit. Returns its txid, or None once the schedule is complete."""
         p = self.ledger.p
+        phase = self.ledger.state_for(e)["phase"]
+        if phase >= P.COMPLETE:
+            return None
         v2 = P.version_for(e, p) == 2
         base_fp = self.ledger.model_for(e)
         if e > 0:   # the shared model came from one of last round's commits; any of their copies will do
@@ -127,10 +138,11 @@ class Participant:
         fps, wits = [], []
         for s in range(p["STEPS"] // p["SLICE"]):
             if self.cheat:                                  # skips half of every slice
-                ptrain.train(model, self.backend, self.train_data, seed, s * p["SLICE"], p["SLICE"] // 2)
+                data, _, lr = self.data(phase)
+                ptrain.train(model, self.backend, data, seed, s * p["SLICE"], p["SLICE"] // 2, lr_extra=lr)
                 reveal = model.fingerprint()
             else:
-                reveal, _ = self._replay(model, seed, s, True)
+                reveal, _ = self._replay(model, seed, s, True, phase)
             fps.append(self.store.put(model, publish=True))
             wits.append(P.witness(reveal))                  # the reveal itself is never published
         payload = P.encode_commit(e, base_fp, fps, self.store.url, wits if v2 else None)
@@ -152,12 +164,12 @@ class Participant:
             model = self.store.get(start_fp, [c["url"]])
         except LookupError:
             return False, 0, None                           # checkpoints withheld: fail
-        reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2)
+        reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"])
         ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
         score = 0
         if ok:
             final = self.store.get(c["fps"][-1], [c["url"]])
-            score = ptrain.score(final, self.backend, self.held_data, f"{info['mid_hash']}:heldout",
+            score = ptrain.score(final, self.backend, self.data(info["phase"])[1], f"{info['mid_hash']}:heldout",
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 

@@ -21,6 +21,8 @@
 #include <iterator>
 #include <optional>
 #include <set>
+#include <sstream>
+#include <tuple>
 
 namespace node {
 namespace {
@@ -31,7 +33,7 @@ std::map<uint256, TrainingRound> g_rounds GUARDED_BY(g_training_mutex); // finis
 // forward from the newest one instead of re-reading the chain from genesis. Only a starting point: rounds are
 // still recomputed from blocks when their details are needed, so a stale or edited file can't change results
 // beyond the model a round trained from (which a commit must match, so a wrong one only makes us see no commits).
-std::map<uint256, uint256> g_saved GUARDED_BY(g_training_mutex);
+std::map<uint256, std::pair<uint256, TrainingState>> g_saved GUARDED_BY(g_training_mutex);
 bool g_saved_loaded GUARDED_BY(g_training_mutex){false};
 
 fs::path SavedPath(BlockManager& blockman) { return blockman.GetBlocksDir() / "training_rounds.txt"; }
@@ -41,20 +43,43 @@ void LoadSaved(BlockManager& blockman) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex
     if (g_saved_loaded) return;
     g_saved_loaded = true;
     std::ifstream f{SavedPath(blockman).std_path()};
-    std::string end, model;
-    while (f >> end >> model) {
+    std::string line;
+    while (std::getline(f, line)) {
+        // "end_hash model phase nscored best since"; older two-field lines are ignored (recomputed).
+        std::istringstream in{line};
+        std::string end, model;
+        TrainingState st;
+        if (!(in >> end >> model >> st.phase >> st.nscored >> st.best >> st.since)) continue;
         auto e = uint256::FromHex(end);
         auto m = uint256::FromHex(model);
-        if (e && m) g_saved[*e] = *m;
+        if (e && m && st.phase >= 0 && st.phase <= TRAINING_STAGES) g_saved[*e] = {*m, st};
     }
     if (!g_saved.empty()) LogInfo("Proof of training: loaded %d saved round results\n", g_saved.size());
 }
 
-void Save(BlockManager& blockman, const uint256& end, const uint256& canonical) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex)
+void Save(BlockManager& blockman, const uint256& end, const uint256& canonical, const TrainingState& st) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex)
 {
-    if (!g_saved.emplace(end, canonical).second) return;
+    if (!g_saved.emplace(end, std::pair{canonical, st}).second) return;
     std::ofstream f{SavedPath(blockman).std_path(), std::ios::app};
-    f << end.GetHex() << ' ' << canonical.GetHex() << '\n';
+    f << end.GetHex() << ' ' << canonical.GetHex() << ' ' << st.phase << ' ' << st.nscored << ' ' << st.best << ' ' << st.since << '\n';
+}
+
+/** Mirrors advance(). round_score is nullopt when nothing was accepted. */
+TrainingState Advance(const TrainingState& in, std::optional<uint64_t> round_score, const Consensus::Params& p)
+{
+    if (in.phase >= TRAINING_STAGES || !round_score) return in;
+    const uint64_t s = std::min(*round_score, TRAINING_SCORE_CAP);
+    TrainingState st = in;
+    ++st.nscored;
+    // s and best are <= 2^40 and gain is small, so neither product overflows.
+    if (s * uint64_t(p.training_plateau_gain) > st.best * uint64_t(p.training_plateau_gain + 1)) {
+        st.best = s;
+        st.since = 0;
+    } else {
+        ++st.since;
+    }
+    if (st.nscored >= p.training_plateau_min && st.since >= p.training_plateau_patience) st = TrainingState{in.phase + 1};
+    return st;
 }
 
 // Display (RPC) byte order <-> uint256.
@@ -194,13 +219,18 @@ uint64_t ModBE(const std::vector<unsigned char>& bytes, uint64_t m)
 
 uint256 GenesisModel(const Consensus::Params& p) { return p.training_genesis_model; }
 
-TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockManager& blockman, const Consensus::Params& p)
+TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const TrainingState& start, BlockManager& blockman, const Consensus::Params& p)
 {
     const int L = p.training_epoch, half = L / 2, nslices = p.training_slices;
     TrainingRound r;
     r.epoch = e;
     r.version = e * L >= p.training_v2_height ? 2 : 1;
     r.base = base;
+    r.start = start;
+    r.state = start;
+    r.canonical = base;
+    r.complete = tip->nHeight >= (e + 1) * L - 1;
+    if (start.phase >= TRAINING_STAGES) return r; // schedule complete: no commits count, nothing is paid
     std::map<std::pair<std::string, uint32_t>, std::vector<Msg>> verdicts; // by input 0 outpoint
     for (int h = e * L; h < (e + 1) * L && h <= tip->nHeight; ++h) {
         const CBlockIndex* idx = tip->GetAncestor(h);
@@ -322,11 +352,20 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
         std::sort(r.accepted.begin(), r.accepted.end());
     }
     r.canonical = best ? r.commits[*best].fps.back() : base;
-    r.complete = tip->nHeight >= (e + 1) * L - 1;
+    r.state = Advance(start, best ? std::optional{best_score} : std::nullopt, p);
     return r;
 }
 
 } // namespace
+
+const char* TrainingPhaseName(int phase)
+{
+    switch (phase) {
+    case 0: return "byte-v1 pretrain";
+    case 1: return "byte-v1 finetune";
+    default: return "complete";
+    }
+}
 
 TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& blockman, const Consensus::Params& p)
 {
@@ -339,29 +378,35 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
     auto end_of = [&](int e) { return tip->GetAncestor((e + 1) * L - 1); };
     int k = epoch - 1;
     uint256 base = GenesisModel(p);
+    TrainingState state;
     for (; k >= 0; --k) {
         const uint256 end = end_of(k)->GetBlockHash();
         if (auto it = g_rounds.find(end); it != g_rounds.end()) {
             base = it->second.canonical;
+            state = it->second.state;
             break;
         }
         if (auto it = g_saved.find(end); it != g_saved.end()) {
-            base = it->second;
+            std::tie(base, state) = it->second;
             break;
         }
     }
-    auto finish = [&](int e, TrainingRound r) {
+    auto finish = [&](int e, TrainingRound r) -> const TrainingRound& {
         const uint256 end = end_of(e)->GetBlockHash();
-        Save(blockman, end, r.canonical);
+        Save(blockman, end, r.canonical, r.state);
         return g_rounds.emplace(end, std::move(r)).first->second;
     };
-    for (++k; k < epoch; ++k) base = finish(k, Compute(tip, k, base, blockman, p)).canonical;
+    for (++k; k < epoch; ++k) {
+        const TrainingRound& r = finish(k, Compute(tip, k, base, state, blockman, p));
+        base = r.canonical;
+        state = r.state;
+    }
     if (tip->nHeight >= (epoch + 1) * L - 1) {
         auto it = g_rounds.find(end_of(epoch)->GetBlockHash());
         if (it != g_rounds.end()) return it->second;
-        return finish(epoch, Compute(tip, epoch, base, blockman, p));
+        return finish(epoch, Compute(tip, epoch, base, state, blockman, p));
     }
-    return Compute(tip, epoch, base, blockman, p);
+    return Compute(tip, epoch, base, state, blockman, p);
 }
 
 std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& p)

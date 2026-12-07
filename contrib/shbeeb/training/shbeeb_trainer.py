@@ -121,7 +121,7 @@ def main():
     log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints -> "
         f"{', '.join(mirrors) or store.url}")
     log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round")
-    last = None
+    last, last_phase = None, None
     while True:
         try:
             h = rpc("getblockcount")
@@ -130,6 +130,13 @@ def main():
                 last = h
                 phase = "commit" if off < half else "check"
                 log(f"block {h}: round {e}, {phase} window ({off + 1}/{L})")
+                st = me.ledger.state_for(e)
+                if st["phase"] != last_phase:
+                    last_phase = st["phase"]
+                    log(f"round {e}: network schedule is at phase {st['phase']} ({P.phase_name(st['phase'])})"
+                        + (" - nothing to train until a next model is added" if st["phase"] >= P.COMPLETE else
+                           f"; {st['nscored']} scored rounds, best {st['best']:,}, {st['since']} without progress"
+                           f" (switches after {p['MIN']}+ rounds and {p['PATIENCE']} in a row without progress)"))
             # report finished rounds we took part in
             for k in sorted(me.commits):
                 if k < e and k not in state["reported"]:
@@ -152,7 +159,7 @@ def main():
                         state["reported"].append(k)
                         save()
             # commit early in the round (leave 2 blocks of margin so it confirms inside the window)
-            if e not in me.commits and off <= half - 3:
+            if e not in me.commits and off <= half - 3 and last_phase is not None and last_phase < P.COMPLETE:
                 bal = wrpc("getbalance")
                 if bal < 0.002:
                     log(f"wallet balance {bal} SHBC is too low for a ticket (0.001) and fees; mine or receive some")

@@ -682,6 +682,25 @@ static RPCMethod gettraininginfo()
                 }},
             }},
             {RPCResult::Type::ARR, "accepted", "commit txids paid next round", {{RPCResult::Type::STR_HEX, "", ""}}},
+            {RPCResult::Type::OBJ, "schedule", "automatic schedule state this round runs in", {
+                {RPCResult::Type::NUM, "phase", "0 = byte-v1 pretrain, 1 = byte-v1 finetune, 2 = complete"},
+                {RPCResult::Type::STR, "name", "phase name"},
+                {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
+                {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
+                {RPCResult::Type::NUM, "rounds_without_progress", "scored rounds in a row that didn't beat it by more than 1/gain"},
+            }},
+            {RPCResult::Type::OBJ, "schedule_after", "the same after this round (what the next round runs in)", {
+                {RPCResult::Type::NUM, "phase", "0 = byte-v1 pretrain, 1 = byte-v1 finetune, 2 = complete"},
+                {RPCResult::Type::STR, "name", "phase name"},
+                {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
+                {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
+                {RPCResult::Type::NUM, "rounds_without_progress", "scored rounds in a row that didn't beat it by more than 1/gain"},
+            }},
+            {RPCResult::Type::OBJ, "schedule_rule", "when a phase counts as finished", {
+                {RPCResult::Type::NUM, "min_rounds", "at least this many scored rounds"},
+                {RPCResult::Type::NUM, "patience", "and this many in a row without progress"},
+                {RPCResult::Type::NUM, "gain", "progress = beating the best by more than 1/gain"},
+            }},
         }},
         RPCExamples{HelpExampleCli("gettraininginfo", "") + HelpExampleRpc("gettraininginfo", "3")},
         [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
@@ -700,6 +719,22 @@ static RPCMethod gettraininginfo()
     out.pushKV("length", p.training_epoch);
     out.pushKV("version", epoch * p.training_epoch >= p.training_v2_height ? 2 : 1);
     out.pushKV("complete", r.complete);
+    auto state_obj = [](const node::TrainingState& st) {
+        UniValue o(UniValue::VOBJ);
+        o.pushKV("phase", st.phase);
+        o.pushKV("name", node::TrainingPhaseName(st.phase));
+        o.pushKV("scored_rounds", st.nscored);
+        o.pushKV("best_score", st.best);
+        o.pushKV("rounds_without_progress", st.since);
+        return o;
+    };
+    out.pushKV("schedule", state_obj(r.start));
+    out.pushKV("schedule_after", state_obj(r.state));
+    UniValue rule(UniValue::VOBJ);
+    rule.pushKV("min_rounds", p.training_plateau_min);
+    rule.pushKV("patience", p.training_plateau_patience);
+    rule.pushKV("gain", p.training_plateau_gain);
+    out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());
     UniValue commits(UniValue::VARR);

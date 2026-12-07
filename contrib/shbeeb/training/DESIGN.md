@@ -12,11 +12,35 @@ checked way to earn.
 | **v1 rules in consensus** | ✅ built: rounds, commit and verdict transactions, block-hash checker/slice assignment, ticket-signed verdicts, shared-model chain, coinbase payouts. Reference `protocol.py`; node `src/node/training.{h,cpp}`, enforced in block validation (`bad-cb-training`), paid by the built-in miner and `getblocktemplate` (`trainingpayouts`), inspected with `gettraininginfo`. |
 | Participants (train, share, check, post) | ✅ `participant.py`: checkpoints served over HTTP by fingerprint, verified on download from any source |
 | **v2 rules** (proof of replay, 3 checkers, checker accountability) | ✅ built, active on main from genesis, testnet from height 360, regtest from 0 |
-| End-to-end test | ✅ `e2e_test.py`: 4 trainers over 3 v2 rounds on regtest: a training cheater is caught; a griefing checker (fails everyone without checking) and a lazy checker (forged passes) go unpaid; honest trainers are paid every block of the next round; node ledger = reference every round; a block that skips trainers is rejected |
+| End-to-end test | ✅ `e2e_test.py`: 4 trainers on regtest until the schedule completes (pretrain, fine-tune, complete); first 3 rounds: a training cheater is caught; a griefing checker (fails everyone without checking) and a lazy checker (forged passes) go unpaid; honest trainers are paid every block of the next round; node ledger = reference every round; a block that skips trainers is rejected |
 | Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
 | Checkpoint mirror | ✅ the seed's port 80 accepts `POST /ckpt/<fingerprint>.npz` (checked, ≤ 4 MB, 600/hour per IP, kept 24 h, 3 GB cap) and serves `GET` |
+| **Automatic schedule** (pretrain → fine-tune → next model) | ✅ built: nodes measure each round's verified score and switch phases on their own (no vote, no developer key); state saved with round results; `gettraininginfo` shows `schedule` |
 | Deposits and slashing, disputes of verdicts | not built (v3); v2 covers lazy and griefing checkers but not collusion |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
+
+## Automatic schedule
+
+Nobody decides when a model is "done": every node measures it from chain data and reaches the same answer.
+
+- **Round score** = the score of the commit that becomes the next model (lowest of its valid checker scores).
+  Rounds with nothing accepted don't count. Scores above 2^40 count as 2^40 (keeps the math in 64 bits).
+- **Progress** = a round score above `best × (1 + 1/GAIN)`; it becomes the new `best`. Anything else adds one to
+  `since`. A phase ends once it has at least `MIN` scored rounds and `since ≥ PATIENCE`; the next round starts the
+  next phase from the last model, with `best`, `since` and the count reset.
+- **Main and testnet**: MIN 24 (≥ 2 days), PATIENCE 12 (a day without a 0.5% gain), GAIN 200. Regtest: 2, 1, 1.
+- **Phases** (`protocol.STAGES`, `ptrain.PHASES`, `TRAINING_STAGES` in the node):
+  0. `byte-v1 pretrain`: corpus-v1 (Bitcoin Core docs), normal learning rate, held-out score on corpus-v1.
+  1. `byte-v1 finetune`: same weights, corpus-ft-v1 (Shbeeb Chain's own docs, frozen copy, sha256 pinned in
+     `ptrain.CORPORA`), half the learning rate, held-out score on corpus-ft-v1.
+  2. `complete`: commits are ignored and no training rewards are paid (the whole subsidy goes to the miner) until
+     a next model is added to the schedule. Adding one is a coordinated upgrade (new training code), activated at
+     a height like v2 was.
+- **State** (`phase, scored rounds, best, since`) is part of each finished round; the node saves it next to the
+  round's model in `blocks/training_rounds.txt` so restarts don't re-read the chain.
+- **Caveat**: scores come from checkers. A trainer with a majority of colluding checkers could inflate scores to
+  hold a phase open, or report flat scores to end it early. Same collusion limit as v2; v3 (deposits, disputes)
+  addresses it.
 
 ## v2 as built
 

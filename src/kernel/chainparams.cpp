@@ -511,6 +511,9 @@ public:
         consensus.training_slices = 6;
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.training_v2_height = 0;
+        consensus.training_plateau_min = 2;             // tests run through every phase in a few rounds
+        consensus.training_plateau_patience = 1;
+        consensus.training_plateau_gain = 1;
         if (opts.asert) {
             consensus.fPowNoRetargeting = false;
             consensus.nPowTargetSpacing = 2 * 60;

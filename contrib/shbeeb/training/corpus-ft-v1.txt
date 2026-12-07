@@ -1,0 +1,319 @@
+# Shbeeb Chain
+
+Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose goal is
+**mining that trains AI**. It has its own proof of work, **ShbeebHash**, built on the matrix math AI models run on,
+so graphics cards do the mining. Later the same work becomes real training of the Shbeeb AI model. The coin is **SHBC**.
+
+> Status: **main network live since 7 Dec 2026** (genesis `994dc3af…a104`), with a test network alongside it.
+> ShbeebHash, the GPU miner and proof of training v2 are working (checkers must prove they replayed the work;
+> lazy and griefing checkers go unpaid). Still missing: deposits and on-chain disputes against collusion, and
+> checkpoints are hosted on the seed node. Not security-reviewed.
+
+## Chain settings
+
+| | Shbeeb Chain | Bitcoin |
+|---|---|---|
+| Block time | 2 minutes | 10 minutes |
+| Difficulty adjustment | every block (ASERT, 2-hour half-life) | every 2016 blocks |
+| Block reward | 10 SHBC, halving every 1,050,000 blocks (~4 years) | 50 BTC, halving every 210,000 |
+| Total supply | 21,000,000 SHBC | 21,000,000 BTC |
+| Soft forks | all active from block 1 (P2SH, SegWit, Taproot, CSV, CLTV) | activated over the years |
+| Proof of work | ShbeebHash (matrix multiply, GPU) | SHA-256 (ASICs) |
+| Minimum difficulty | about 4,096 guesses per block (`powLimit` 000fffff…, nBits 0x1f0fffff) | about 4.3 billion |
+| Starting difficulty (main) | about 8.4 million guesses per block (genesis nBits 0x1e020000) | — |
+| Genesis message | `Shbeeb Chain 06/Dec/2026 Bitcoin-style mining that trains AI` | The Times 03/Jan/2009… |
+
+| Network | Flag | P2P port | RPC port | Address prefix | Network ID bytes |
+|---|---|---|---|---|---|
+| Main | (none) | 9733 | 9732 | `shb1…` / `S…` | d3 c8 c2 b1 |
+| Test | `-testnet4` | 19733 | 19732 | `tshb1…` | d3 c8 c2 f4 |
+| Regtest | `-regtest` | 19744 | 19743 | `shbrt1…` | d3 c8 c2 e2 |
+
+The network ID bytes, ports and genesis blocks all differ from Bitcoin's, so Shbeeb nodes can never connect to
+the Bitcoin network or confuse its blocks. Data lives in `~/Library/Application Support/Shbeeb` (macOS),
+`~/.shbeeb` (Linux) or `%LOCALAPPDATA%\Shbeeb` (Windows), with config file `shbeeb.conf`.
+Bitcoin's old testnet3 and signet slots are still in the code but have no seeds and are not used.
+
+Genesis blocks were built with `contrib/shbeeb/mine_genesis.py` (checks itself against Bitcoin's genesis block)
+and their nonces mined with `contrib/shbeeb/mine_genesis_shbeebhash.py`. On startup the node checks that its own
+ShbeebHash of each genesis block matches the Python reference.
+
+### Difficulty (ASERT)
+
+Each block's target is `genesis_target × 2^((time_since_genesis_parent − 120 s × (height + 1)) / 7200 s)`,
+computed with the integer aserti3-2d formula (16-bit fixed point, cubic 2^x approximation) and capped at
+`powLimit`. Because it is anchored on genesis rather than the last block, errors never add up, and no
+single bad timestamp can swing the target much: timestamps must still beat the median of the last 11 blocks
+and be at most 2 hours ahead.
+
+## Run a node on your devices
+
+There is no central server: every device running `shbeebd` keeps its own copy of the chain and talks to the others
+directly. Graphics-card mining (below) works on any device running a node.
+
+**macOS** (built with the steps under *Build*): copy `shbeebd` and `shbeeb-cli` to `~/shbeeb-node/bin`, put this in
+`~/Library/Application Support/Shbeeb/shbeeb.conf`, and run it at login with a LaunchAgent
+(`~/Library/LaunchAgents/com.shbeeb.chain-node.plist`, `RunAtLoad` + `KeepAlive`):
+
+```ini
+testnet4=1
+server=1
+
+[testnet4]
+listen=1
+addnode=<another node's address>:19733
+```
+
+**Windows** (VS 2022 Build Tools with the C++ workload, which includes CMake and vcpkg). In a shell set up by
+`vcvars64.bat`, with `VCPKG_ROOT` pointing at `...\BuildTools\VC\vcpkg`:
+
+```bat
+set VSCMD_SKIP_SENDTELEMETRY=1
+cmake -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON -DVCPKG_MANIFEST_FEATURES=wallet ^
+  -DBUILD_GUI=OFF -DWITH_ZMQ=OFF -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DENABLE_IPC=OFF -DBUILD_FUZZ_BINARY=OFF ^
+  -DBUILD_UTIL=OFF -DBUILD_TX=OFF -DBUILD_KERNEL_LIB=OFF
+cmake --build build --config Release -j 8 --target bitcoind bitcoin-cli -- /nodeReuse:false
+```
+
+Programs land in `build\bin\Release` (`shbeebd.exe`, `shbeeb-cli.exe`); the config goes in
+`%LOCALAPPDATA%\Shbeeb\shbeeb.conf`. A logon scheduled task can start it hidden. (VS 2022 needs the snapshot lists
+removed from chainparams, already done here; the `vs2026` CMake preset is for Visual Studio 2026.)
+
+**Finding each other:** there are no public seed nodes yet, so each node lists the others with `addnode`. Over
+Tailscale this works between your own devices. For other people to join, at least one node needs a public address
+with port 19733 open.
+
+## ShbeebHash (proof of work)
+
+Specification and reference code: [`contrib/shbeeb/shbeebhash.py`](contrib/shbeeb/shbeebhash.py). C++:
+`src/primitives/shbeebhash.cpp`.
+
+1. Two seeds from the 80-byte header: `seedA = SHA256d(header)` (changes with every nonce) and
+   `seedB = SHA256d(header[0:76])` (fixed while mining one block).
+2. Each seed is stretched (SplitMix64) into numbers from −64 to 63: **A** is 32×512 (like a layer's inputs),
+   **B** is 512×512 (like a layer's weights).
+3. **C = A × B**, exact integers. Values stay under 2²², so float32 GPU math is exact too.
+4. `digest = SHA256(low byte of every C value)`, `pow hash = SHA256d(header ‖ digest)`, compared to the target.
+
+Each guess is one 32×512×512 matrix multiply (8.4 million multiply-adds). Graphics cards and AI chips are built
+for this. SHA-256 chips (Bitaxe, Bitcoin ASICs) can't run it, and ESP32 boards are far too weak. Checking a block
+takes a node about 0.3 ms. The block ID is still `SHA256d(header)`; `getblockheader` also shows `powhash`.
+
+Measured: NVIDIA L4 ≈ 263,000 guesses/s with the CUDA engine; RX 580 ≈ 65,000 guesses/s and Apple M4 GPU ≈ 70,000 with the OpenCL miner; Apple M4 CPU ≈ 27,000
+(Apple CPUs have built-in matrix units), Ryzen 5 5500 CPU ≈ 8,000; node's built-in miner (C++, one thread) ≈ 3,500.
+
+Later step: replace the random A and B with real Shbeeb AI model weights and training data, so the same
+multiplies train the model.
+
+
+## Build (macOS)
+
+```bash
+brew install cmake boost libevent pkgconf sqlite
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DBUILD_GUI=OFF \
+  -DENABLE_IPC=OFF -DWITH_ZMQ=OFF -DBUILD_FUZZ_BINARY=OFF -DBUILD_UTIL=OFF -DBUILD_TX=OFF -DBUILD_KERNEL_LIB=OFF
+cmake --build build -j10
+```
+
+Programs: `build/bin/shbeebd` (node), `build/bin/shbeeb-cli` (commands), `build/bin/shbeeb-wallet`.
+
+## Try it
+
+```bash
+contrib/shbeeb/local-testnet.sh
+```
+
+Starts two nodes on this machine, mines 110 test blocks, sends 5 SHBC between wallets and checks both nodes agree.
+
+### GPU mining
+
+```bash
+pip install numpy torch pyopencl        # Windows with an AMD card: numpy pyopencl (torch optional)
+contrib/shbeeb/gpu_miner.py --testnet4 --address <your tshb1… address>
+```
+
+Two engines, chosen automatically:
+
+- **OpenCL** (`--device opencl`, the default when `pyopencl` finds a GPU): the whole of ShbeebHash runs on the card
+  (`contrib/shbeeb/shbeebhash.cl`: seeds, tables, tiled matrix multiply, final SHA-256). Works on AMD, NVIDIA,
+  Intel and Apple GPUs.
+- **PyTorch** (`--device mps|cuda|dml|cpu`): the multiply runs on the card; on Windows DirectML (`dml`) the tables
+  are made on the CPU because DirectML lacks 64-bit integer operations.
+
+Either way the miner checks itself against the Python reference before mining (including nonces that wrap past
+2³²), gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the node's `.cookie` from
+the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
+
+| Device | OpenCL / CUDA | PyTorch |
+|---|---|---|
+| NVIDIA L4 (Google Cloud) | ≈ 263,000 guesses/s (CUDA, batch 16384) | — |
+| AMD Radeon RX 580 (Windows) | ≈ 65,000 guesses/s | ≈ 9,000 (DirectML) |
+| Apple M4 GPU (MacBook Air) | ≈ 70,000 | ≈ 35,000 (`mps`) |
+
+The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel could go further.
+
+## Roadmap
+
+1. **Base chain** ✅ new parameters, genesis blocks, branding, local test network.
+2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
+3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
+   One-step installers ✅ (`contrib/shbeeb/install/`: `make-packages.sh` builds Mac and Windows zips; the installer
+   runs the node as a login service, makes a wallet and prints the miner command). Linux installer ✅ (`install-linux.sh`, systemd,
+   `--low-memory` for 1 GB servers). Seed node ✅: a miner-style node on a 1 GB Lightsail box at `3.144.30.100:80`
+   (public port 80 forwarded to 19733, the only port open there), listed in `contrib/seeds/nodes_testnet4.txt` and
+   built in as a fixed seed. A new node with no settings finds the network within about a minute, then learns other
+   peers' addresses from it. More seeds = add reachable miners to that file and run `contrib/seeds/generate-seeds.py`.
+   Port 80 there is shared: `contrib/shbeeb/seed/shbeeb-front.py` reads the first 4 bytes of each connection; the
+   network ID goes to the node, anything else gets a status page (http://3.144.30.100/) with the installer
+   downloads. Side effect: the node sees peers arriving through it as 127.0.0.1. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
+4. **Per-block difficulty (ASERT)** ✅ aserti3-2d (the Bitcoin Cash algorithm), every block, anchored on genesis,
+   2-hour half-life: for every hour the chain runs ahead of (or behind) its 2-minute schedule, the target gets
+   ~1.41× harder (or easier). When GPUs join or leave, block times settle within a few hours instead of days.
+   The testnet keeps a rule allowing a min-difficulty block after 4 minutes with no block.
+   Checked by `contrib/shbeeb/asert.py` (reference) and `contrib/shbeeb/asert_test.sh` (node vs reference on a
+   regtest chain started with `-test=asert`).
+5. **Training layer (proof of training)**. Step 1 ✅ exact, replayable training (`contrib/shbeeb/training/ptrain.py`):
+   bit-identical results on Apple M4 CPU/GPU, Ryzen CPU and RX 580; slice replay catches skipped work. Step 2 ✅ v1 rules
+   in consensus: training rounds, commit/verdict transactions, checks assigned by block hash, verified trainers paid
+   25% of the subsidy in the next round's coinbases (`gettraininginfo`; `contrib/shbeeb/training/e2e_test.py`).
+   Step 3 ✅ trainer app: `python trainer/shbeeb_trainer.py --testnet4` next to a node (in every installer package);
+   checkpoints are shared through the seed node by fingerprint.
+   Details in `contrib/shbeeb/training/DESIGN.md`. Still to build:
+   - each epoch (60 blocks, ~2 h) the block hash picks the model version, data chunks and seeds;
+   - GPU trainers lock a deposit, train, and commit fingerprints of their update and checkpoints;
+   - checkers chosen by a later block hash replay random sections and test the model improved; anyone can
+     challenge a wrong verdict and win the cheater's deposit;
+   - accepted updates are merged with exact integer math so every training node gets the same model;
+   - the block reward is split by rule between block miners, trainers and checkers.
+6. **Peer-to-peer model sharing** (BitTorrent-style, fingerprints on chain) — no central file server.
+7. **Shbeeb 3B** trained by the network.
+8. **Wallets in the Shbeeb AI apps** and **buying Shbeeb AI credits with SHBC**.
+9. **Main network launch** ✅ 7 Dec 2026. The genesis block was re-mined at launch time (nTime 1796603400,
+   nonce 15450220) so nodes don't think they're still syncing, and at a starting difficulty of ~8.4M guesses
+   per block (nBits 0x1e020000) instead of `powLimit`: ASERT is anchored on genesis, and starting at the floor
+   would have let the first GPUs mine hundreds of blocks in minutes. ASERT lowers it from there if the network
+   is slower. Seed node `3.144.30.100:80` is built in (`contrib/seeds/nodes_main.txt`); installers now join
+   the main network by default (`--testnet` / `-Testnet` for the test network). Still to do: a security review.
+
+Merge-mining with Bitcoin (AuxPoW) was built and then removed, because it brings in SHA-256 ASICs. It's in the git
+history (commit ea9609e).
+
+Bitcoin Core's original README, license (MIT) and documentation are kept unchanged.
+
+# Shbeeb proof of training
+
+Goal: part of every block reward pays for useful AI training, and nobody can get paid for training they didn't
+do. Block proof of work stays ShbeebHash, so the chain is secure even if training is quiet. Training adds a second,
+checked way to earn.
+
+## Status
+
+| Piece | State |
+|---|---|
+| Exact, replayable training (`ptrain.py`) | ✅ built. Integer training; matrix multiplies on any GPU in float32, exact because partial sums stay below 2²⁴. Same fingerprints on Apple M4 CPU and GPU, Ryzen CPU and RX 580 (DirectML). A checker replays a slice and matches; skipping work is caught. Small byte-level model learns (8 → ~2.2 bits/byte in 8,000 steps). |
+| **v1 rules in consensus** | ✅ built: rounds, commit and verdict transactions, block-hash checker/slice assignment, ticket-signed verdicts, shared-model chain, coinbase payouts. Reference `protocol.py`; node `src/node/training.{h,cpp}`, enforced in block validation (`bad-cb-training`), paid by the built-in miner and `getblocktemplate` (`trainingpayouts`), inspected with `gettraininginfo`. |
+| Participants (train, share, check, post) | ✅ `participant.py`: checkpoints served over HTTP by fingerprint, verified on download from any source |
+| **v2 rules** (proof of replay, 3 checkers, checker accountability) | ✅ built, active on main from genesis, testnet from height 360, regtest from 0 |
+| End-to-end test | ✅ `e2e_test.py`: 4 trainers over 3 v2 rounds on regtest: a training cheater is caught; a griefing checker (fails everyone without checking) and a lazy checker (forged passes) go unpaid; honest trainers are paid every block of the next round; node ledger = reference every round; a block that skips trainers is rejected |
+| Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
+| Checkpoint mirror | ✅ the seed's port 80 accepts `POST /ckpt/<fingerprint>.npz` (checked, ≤ 4 MB, 600/hour per IP, kept 24 h, 3 GB cap) and serves `GET` |
+| Deposits and slashing, disputes of verdicts | not built (v3); v2 covers lazy and griefing checkers but not collusion |
+| Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
+
+## v2 as built
+
+v1 trusted the verdict: a lazy checker could post "pass" without replaying, and a "fail" cost nothing. v2:
+
+- **Proof of replay.** A commit carries, for each slice, `wit = SHA256(fingerprint one step before the slice ends)`.
+  The trainer never publishes that fingerprint. A pass must reveal it; a pass whose reveal doesn't hash to `wit` is
+  "forged" and doesn't count. So passing without replaying is impossible unless the trainer hands over the answer
+  (collusion).
+- **Several checkers.** Each commit gets k = min(3, n − 1) different checkers on k different slices (from the same
+  mid-round block hash), so each trainer also checks k commits. One verdict transaction carries all of a checker's
+  entries and spends its ticket, so only one verdict per checker can ever count.
+- **Acceptance.** A commit passes on a strict majority of valid passes (2 × passes > k).
+- **Accountability.** A trainer is paid only if it passed and it did its own duty: an entry for every job, no forged
+  pass, and no fail on a commit that the majority proved honest (a griefing fail).
+- **Score.** The score of an accepted commit is the lowest score among its valid passes, so one friendly checker
+  can't inflate it. Highest score (ties: lowest txid) becomes the next shared model.
+- **Size limits** (all versions): at most 1,000 trainers are paid per round (highest scores, ties to the lowest
+  txid) and a ticket's scriptPubKey is at most 34 bytes, so the coinbase every block must carry stays under ~43 KB.
+  Without them, enough colluding commits could require a coinbase bigger than a block, halting the chain.
+- Limits: with 2 trainers (k = 1) a fail can't be outvoted, and with 3 (k = 2) one griefer blocks a commit; it
+  gets robust at 4+. Collusion between a trainer and a majority of its checkers still needs v3 (deposits and
+  on-chain disputes).
+
+## Why exact training
+
+Normal GPU training differs slightly between cards (float rounding order), so a checker can't tell honest noise
+from cheating. Here every stored number is an integer; requantization uses integer shifts; softmax uses an
+integer 2^x table built from an exact constant; only matrix multiplies run on the GPU, and they're exact. So
+"replay steps 350–400 from checkpoint 7 and you must get fingerprint F" is a yes/no check.
+
+## v1 as built
+
+| | main / test | regtest |
+|---|---|---|
+| Round length L | 60 blocks (~2 h) | 12 |
+| Steps per commit / slice | 600 / 60 (10 slices) | 60 / 10 (6 slices) |
+| Trainer share | 25% of the subsidy, equal split; fees stay with the miner | same |
+| Ticket (commit output 1) | ≥ 0.001 SHBC; spent by that trainer's verdict | same |
+
+- Commit window: first L/2 blocks of the round; check window: the rest. A commit must build on the current shared
+  model (`base`), carry one fingerprint per slice, and a URL for its checkpoints.
+- The hash of the last commit-window block orders and pairs trainers: commits sorted by txid, checker of commit i is
+  commit (i + 1 + H mod (n−1)) mod n, slice = SHA256(H ‖ txid) mod slices. At least two trainers are needed.
+- A trainer is paid if its checker posted a pass **and** it posted its own assigned verdict. The best held-out
+  score among them (ties: lowest txid) becomes the next round's shared model.
+- Known v1 gaps (fixed for lazy/griefing checkers in v2, above): a lazy or colluding checker can post a pass
+  without replaying; checkpoint availability isn't enforced; payouts don't yet scale with improvement.
+
+## Protocol (full plan)
+
+1. **Epochs.** Every 60 blocks (~2 h). The hash of the block that opens the epoch seeds everything for it: which
+   data shards, batch order, and which model version (the last accepted one) everyone starts from.
+2. **Joining.** A trainer locks a deposit in a special output. Deposits make cheating cost more than it can earn.
+3. **Training.** Each trainer trains N steps from the agreed model on its assigned shards, saving a fingerprint
+   every K steps. It publishes one transaction: the Merkle root of its fingerprints, its final fingerprint, and
+   its exact held-out loss (computable by anyone, because evaluation is exact too).
+4. **Checking.** A later block hash picks, for each trainer, a few random slices and a few checkers (who also
+   staked). Checkers download the checkpoint before each slice (peer to peer, by fingerprint), replay it, and post
+   pass/fail with Merkle proofs. Replaying 2 of 40 slices costs a checker ~5% of the trainer's work, while a
+   trainer who skipped a fraction f of slices is caught with probability 1 − (1 − f)².
+5. **Challenges.** Anyone can dispute a verdict by posting the slice replay; the consensus rule is just "do the
+   fingerprints match", and the loser's deposit pays the winner. Nodes never retrain anything themselves except
+   inside a challenge, and then only one slice.
+6. **Merging.** Accepted updates are combined with integer math (weighted average of master weights, fixed
+   order by fingerprint), so every node derives the same next model version.
+7. **Rewards.** The coinbase is split by rule: block miner / accepted trainers (by verified work, scaled by
+   held-out improvement) / checkers. Unclaimed training share goes to the block miner, so the chain works with
+   zero trainers.
+
+## Open problems (to settle before consensus code)
+
+- **Useful vs. busywork.** Fingerprints prove the steps ran, not that they helped; payouts must lean on exact
+  held-out loss improvement, and the held-out set must be chosen after commitments (from a later block hash).
+- **Data availability.** Checkers need checkpoints; a trainer who withholds them must lose its deposit by
+  default after a timeout.
+- **Checker collusion / Sybils.** Checkers chosen by block hash from stake; more stake = more chances, as with
+  deposits.
+- **Model size.** 3B parameters in this exact form needs blockwise int8 transformer layers with the same
+  partial-sum bound (split long sums into ≤ 2²⁴ chunks, add chunk results in int64).
+
+Shbeeb Chain node + GPU miner
+==============================
+macOS:   open Terminal in this folder and run   ./install-mac.sh
+Linux:   ./install-linux.sh   (add --low-memory on 1 GB servers)
+Windows: right-click install-windows.ps1 > Run with PowerShell
+         (or: powershell -ExecutionPolicy Bypass -File install-windows.ps1)
+
+The installer runs the node in the background (it restarts at login), creates a wallet, and prints your
+mining address and the exact command to start the GPU miner. It joins the Shbeeb main network (launched 7 Dec 2026); add --testnet (Mac/Linux) or -Testnet (Windows)
+for the test network. It finds the network by itself through the seed node at 3.144.30.100.
+Add a node to connect to with  --peer HOST:9733  (Mac/Linux)  or  -Peer HOST:9733  (Windows).
+Remove the background service with --uninstall / -Uninstall; your wallet and blocks are kept.
+
+Trainer: trainer/shbeeb_trainer.py earns SHBC by training the network's shared AI model (proof of training).
+GPU miner engines: NVIDIA (CuPy + cuBLAS), any OpenCL GPU (AMD, Intel, Apple), or PyTorch.
+More: SHBEEB.md in the source.

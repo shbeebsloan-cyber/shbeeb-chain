@@ -179,6 +179,8 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
    25% of the subsidy in the next round's coinbases (`gettraininginfo`; `contrib/shbeeb/training/e2e_test.py`).
    Step 3 ✅ trainer app: `python trainer/shbeeb_trainer.py --testnet4` next to a node (in every installer package);
    checkpoints are shared through the seed node by fingerprint.
+   The schedule runs itself: nodes measure each round's verified score, and when the model stops improving the
+   network moves from pretraining to fine-tuning, then on to the next model (no vote, no developer key).
    Details in `contrib/shbeeb/training/DESIGN.md`. Still to build:
    - each epoch (60 blocks, ~2 h) the block hash picks the model version, data chunks and seeds;
    - GPU trainers lock a deposit, train, and commit fingerprints of their update and checkpoints;

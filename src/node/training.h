@@ -42,6 +42,25 @@ static constexpr int TRAINING_MAX_CHECKERS{3}; // v2
 static constexpr size_t TRAINING_MAX_PAYOUTS{1000};
 static constexpr size_t TRAINING_MAX_TICKET_SCRIPT{34};
 
+/**
+ * Automatic schedule (mirrors protocol.py STAGES/advance): nodes measure training from chain data alone. A round's
+ * score is the next model's score (rounds with nothing accepted don't count). A phase ends once it has at least
+ * training_plateau_min scored rounds and training_plateau_patience in a row that didn't beat the phase's best by
+ * more than 1/training_plateau_gain; the next round starts the next phase from the last model.
+ * Phases: 0 byte-v1 pretrain, 1 byte-v1 finetune, 2 complete (commits ignored, no training rewards).
+ */
+static constexpr int TRAINING_STAGES{2};
+static constexpr uint64_t TRAINING_SCORE_CAP{uint64_t{1} << 40};
+const char* TrainingPhaseName(int phase);
+
+struct TrainingState {
+    int phase{0};
+    int nscored{0};
+    uint64_t best{0};
+    int since{0};
+    bool operator==(const TrainingState&) const = default;
+};
+
 struct TrainingCommit {
     std::vector<uint256> fps; // checkpoint fingerprints (display byte order)
     std::vector<uint256> wits; // v2: SHA256 of the fingerprint one step before each slice ends
@@ -54,6 +73,8 @@ struct TrainingRound {
     int epoch{0};
     int version{1};
     bool complete{false};
+    TrainingState start; // schedule state this round runs in
+    TrainingState state; // after this round (what the next round runs in)
     uint256 base;      // model fingerprint this round trains from
     uint256 canonical; // model the next round trains from
     std::map<std::string, TrainingCommit> commits; // by txid hex (sorted, as the rules order them)
