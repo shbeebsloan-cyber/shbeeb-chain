@@ -42,6 +42,25 @@ Nobody decides when a model is "done": every node measures it from chain data an
   hold a phase open, or report flat scores to end it early. Same collusion limit as v2; v3 (deposits, disputes)
   addresses it.
 
+## After the last model: serving (planned, not built)
+
+When the final model in the schedule (the 1T model) completes, the schedule's last phase becomes **serve**
+instead of parking: the network's GPUs hold the model and answer inference, and the training share of the block
+reward pays them.
+
+- **Sharding.** 1T parameters is ~1 TB at 8 bits (~500 GB at 4 bits), far more than one GPU. The model is cut into
+  layer shards; each GPU holds one or more shards, every shard is held by several GPUs, and a request runs through a
+  chain of GPUs that together hold every layer (pipeline-parallel, like Petals). A 24 GB card holds ~20 GB of
+  shards, so one full copy needs ~25–50 such cards; the network keeps many copies.
+- **Proof of storage.** Each round a block hash picks random byte ranges of random shards; holders must answer with
+  data that matches the shard's fingerprint (already on chain from training). No answer, no pay.
+- **Proof of inference.** Because the model's math is exact integers, a checker can recompute any one layer of any
+  request bit-for-bit and compare. Random spot checks, same pattern as training checks.
+- **Pay.** Serving GPUs split the 25% share by shards held and requests answered and checked.
+- **Expect.** Across home internet each pipeline hop adds latency, so a 1T model would answer at a few tokens per
+  second per request; many requests run in parallel.
+- Needs first: the real large models in exact integer form, peer-to-peer shard storage (step 6 of SHBEEB.md).
+
 ## v2 as built
 
 v1 trusted the verdict: a lazy checker could post "pass" without replaying, and a "fail" cost nothing. v2:
