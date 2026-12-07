@@ -134,6 +134,8 @@ struct Params {
     int training_epoch{0};
     int training_slices{0};
     uint256 training_genesis_model{};
+    /** First height whose round uses proof-of-training v2 (rounds starting at or after it). */
+    int training_v2_height{0};
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
     std::chrono::seconds PowTargetSpacing() const

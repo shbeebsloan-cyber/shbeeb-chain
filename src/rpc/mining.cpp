@@ -657,6 +657,7 @@ static RPCMethod gettraininginfo()
             {RPCResult::Type::NUM, "epoch", "round number"},
             {RPCResult::Type::NUM, "first_height", "first block of the round"},
             {RPCResult::Type::NUM, "length", "blocks per round"},
+            {RPCResult::Type::NUM, "version", "proof-of-training rules version for this round"},
             {RPCResult::Type::BOOL, "complete", "the round has ended on the active chain"},
             {RPCResult::Type::STR_HEX, "base_model", "fingerprint of the model this round trains from"},
             {RPCResult::Type::STR_HEX, "next_model", "fingerprint of the model the next round trains from"},
@@ -667,10 +668,17 @@ static RPCMethod gettraininginfo()
                     {RPCResult::Type::STR_HEX, "txid", ""},
                     {RPCResult::Type::STR_HEX, "script", "ticket scriptPubKey (where rewards go)"},
                     {RPCResult::Type::STR, "url", "where its checkpoints are served"},
-                    {RPCResult::Type::STR_HEX, "checker", /*optional=*/true, "commit txid of the assigned checker"},
-                    {RPCResult::Type::NUM, "slice", /*optional=*/true, "slice to be replayed"},
-                    {RPCResult::Type::BOOL, "pass", /*optional=*/true, "the checker's verdict"},
-                    {RPCResult::Type::NUM, "score", /*optional=*/true, "held-out score from the verdict"},
+                    {RPCResult::Type::ARR, "checks", /*optional=*/true, "assigned checkers (v2: up to 3)",
+                    {
+                        {RPCResult::Type::OBJ, "", "",
+                        {
+                            {RPCResult::Type::STR_HEX, "checker", "commit txid of the checker"},
+                            {RPCResult::Type::NUM, "slice", "slice to be replayed"},
+                            {RPCResult::Type::STR, "status", "pass, fail, forged (pass with a wrong reveal) or none"},
+                        }},
+                    }},
+                    {RPCResult::Type::BOOL, "pass", /*optional=*/true, "passed its checks"},
+                    {RPCResult::Type::NUM, "score", /*optional=*/true, "held-out score counted for it (accepted only)"},
                 }},
             }},
             {RPCResult::Type::ARR, "accepted", "commit txids paid next round", {{RPCResult::Type::STR_HEX, "", ""}}},
@@ -690,6 +698,7 @@ static RPCMethod gettraininginfo()
     out.pushKV("epoch", epoch);
     out.pushKV("first_height", epoch * p.training_epoch);
     out.pushKV("length", p.training_epoch);
+    out.pushKV("version", epoch * p.training_epoch >= p.training_v2_height ? 2 : 1);
     out.pushKV("complete", r.complete);
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());
@@ -700,8 +709,16 @@ static RPCMethod gettraininginfo()
         o.pushKV("script", HexStr(c.script));
         o.pushKV("url", c.url);
         if (auto a = r.assign.find(txid); a != r.assign.end()) {
-            o.pushKV("checker", a->second.first);
-            o.pushKV("slice", a->second.second);
+            UniValue checks(UniValue::VARR);
+            const auto& st = r.jobs.at(txid);
+            for (size_t j = 0; j < a->second.size(); ++j) {
+                UniValue c(UniValue::VOBJ);
+                c.pushKV("checker", a->second[j].first);
+                c.pushKV("slice", a->second[j].second);
+                c.pushKV("status", st[j].empty() ? "none" : st[j]);
+                checks.push_back(std::move(c));
+            }
+            o.pushKV("checks", std::move(checks));
         }
         if (auto v = r.result.find(txid); v != r.result.end()) {
             o.pushKV("pass", v->second.first);

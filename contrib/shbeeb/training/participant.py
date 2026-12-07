@@ -84,8 +84,11 @@ class Store:
 
 
 class Participant:
-    def __init__(self, name, rpc, store, backend=None, cheat=False):
-        self.name, self.rpc, self.store, self.cheat = name, rpc, store, cheat
+    """cheat=True skips half of every slice. check_mode (tests only): "honest", "fail_all" (griefs without
+    replaying) or "forge_pass" (passes everything without replaying, with made-up reveals)."""
+
+    def __init__(self, name, rpc, store, backend=None, cheat=False, check_mode="honest"):
+        self.name, self.rpc, self.store, self.cheat, self.check_mode = name, rpc, store, cheat, check_mode
         self.backend = backend or ptrain.CPU()
         self.ledger = P.Ledger(rpc)
         self.train_data, self.held_data = ptrain.split_corpus(ptrain.load_corpus())
@@ -99,8 +102,20 @@ class Participant:
         assert signed["complete"], signed
         return self.rpc("sendrawtransaction", signed["hex"])
 
+    def _replay(self, start_model, seed, s, v2):
+        """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint)."""
+        sl = self.ledger.p["SLICE"]
+        if not v2:
+            ptrain.train(start_model, self.backend, self.train_data, seed, s * sl, sl)
+            return None, start_model.fingerprint()
+        ptrain.train(start_model, self.backend, self.train_data, seed, s * sl, sl - 1)
+        reveal = start_model.fingerprint()
+        ptrain.train(start_model, self.backend, self.train_data, seed, (s + 1) * sl - 1, 1)
+        return reveal, start_model.fingerprint()
+
     def train_and_commit(self, e, peers_urls=()):
         p = self.ledger.p
+        v2 = P.version_for(e, p) == 2
         base_fp = self.ledger.model_for(e)
         if e > 0:   # the shared model came from one of last round's commits; any of their copies will do
             peers_urls = list(peers_urls) + [c["url"] for c in self.ledger.round(e - 1)["commits"].values()]
@@ -109,38 +124,57 @@ class Participant:
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
         seed = f"{self.ledger.epoch_seed(e)}:{script}"
-        fps = []
+        fps, wits = [], []
         for s in range(p["STEPS"] // p["SLICE"]):
-            steps = p["SLICE"] // 2 if self.cheat else p["SLICE"]    # the cheater skips half of every slice
-            ptrain.train(model, self.backend, self.train_data, seed, s * p["SLICE"], steps)
+            if self.cheat:                                  # skips half of every slice
+                ptrain.train(model, self.backend, self.train_data, seed, s * p["SLICE"], p["SLICE"] // 2)
+                reveal = model.fingerprint()
+            else:
+                reveal, _ = self._replay(model, seed, s, True)
             fps.append(self.store.put(model, publish=True))
-        payload = P.encode_commit(e, base_fp, fps, self.store.url)
+            wits.append(P.witness(reveal))                  # the reveal itself is never published
+        payload = P.encode_commit(e, base_fp, fps, self.store.url, wits if v2 else None)
         txid = self._send([], [{"data": payload.hex()}, {ticket_addr: P.MIN_TICKET / P.COIN}], 2)
         # keep the ticket for our verdict: the wallet must not spend it on anything else
         self.rpc("lockunspent", False, [{"txid": txid, "vout": 1}], True)
         self.commits[e] = txid
         return txid
 
-    def check(self, e):
-        """Do our assigned check for round e (call during its check window). Returns (target, ok, score) or None."""
-        mine = self.commits.get(e)
-        info = self.ledger.round(e)
-        job = [(t, s) for t, (c, s) in info["assign"].items() if c == mine]
-        if not job:
-            return None
-        target, s = job[0]
+    def _check_one(self, e, info, target, s, v2):
+        """(ok, score, reveal) for one job."""
         c = info["commits"][target]
-        p = self.ledger.p
+        if self.check_mode == "fail_all":
+            return False, 0, None
+        if self.check_mode == "forge_pass":
+            return True, 1, os.urandom(32).hex()
         start_fp = info["base"] if s == 0 else c["fps"][s - 1]
-        model = self.store.get(start_fp, [c["url"]])
-        seed = f"{self.ledger.epoch_seed(e)}:{c['script']}"
-        ptrain.train(model, self.backend, self.train_data, seed, s * p["SLICE"], p["SLICE"])
-        ok = model.fingerprint() == c["fps"][s]
+        try:
+            model = self.store.get(start_fp, [c["url"]])
+        except LookupError:
+            return False, 0, None                           # checkpoints withheld: fail
+        reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2)
+        ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
         score = 0
         if ok:
             final = self.store.get(c["fps"][-1], [c["url"]])
-            score = ptrain.score(final, self.backend, self.held_data, f"{info['mid_hash']}:heldout", p["HELDOUT"])
-        payload = P.encode_verdict(e, target, s, ok, score)
+            score = ptrain.score(final, self.backend, self.held_data, f"{info['mid_hash']}:heldout",
+                                 self.ledger.p["HELDOUT"])
+        return ok, score, reveal if ok else None
+
+    def check(self, e):
+        """Do our assigned checks for round e (call during its check window). Returns [(target, slice, ok, score)]."""
+        mine = self.commits.get(e)
+        info = self.ledger.round(e)
+        jobs = [(t, s) for t, js in info["assign"].items() for c, s in js if c == mine]
+        if not jobs:
+            return []
+        v2 = info["version"] == 2
+        done = [(t, s) + self._check_one(e, info, t, s, v2) for t, s in jobs]
+        if v2:
+            payload = P.encode_verdicts(e, [(t, s, ok, score, rv) for t, s, ok, score, rv in done])
+        else:
+            t, s, ok, score, _ = done[0]
+            payload = P.encode_verdict(e, t, s, ok, score)
         self.rpc("lockunspent", True, [{"txid": mine, "vout": 1}], True)
         self._send([{"txid": mine, "vout": 1}], [{"data": payload.hex()}], 1)
-        return target, ok, score
+        return [(t, s, ok, score) for t, s, ok, score, _ in done]

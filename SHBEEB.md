@@ -5,8 +5,9 @@ Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose g
 so graphics cards do the mining. Later the same work becomes real training of the Shbeeb AI model. The coin is **SHBC**.
 
 > Status: **main network live since 7 Dec 2026** (genesis `994dc3af…a104`), with a test network alongside it.
-> ShbeebHash, the GPU miner and proof of training v1 are working; v1 still has known gaps (no deposits or
-> slashing, no dispute of a checker's verdict, checkpoints are hosted on the seed node). Not security-reviewed.
+> ShbeebHash, the GPU miner and proof of training v2 are working (checkers must prove they replayed the work;
+> lazy and griefing checkers go unpaid). Still missing: deposits and on-chain disputes against collusion, and
+> checkpoints are hosted on the seed node. Not security-reviewed.
 
 ## Chain settings
 

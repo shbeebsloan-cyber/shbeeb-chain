@@ -1,4 +1,4 @@
-"""Shbeeb proof of training, v1: the consensus rules as a reference implementation.
+"""Shbeeb proof of training (v1 and v2): the consensus rules as a reference implementation.
 
 Everything here is computed from chain data only (plus, for trainers and checkers, the exact trainer in
 ptrain.py). The node's C++ ledger must give the same answers; tests compare the two.
@@ -14,18 +14,31 @@ Transactions (output 0 is OP_RETURN with the payload):
   verdict: "SHBT" 01 'V' epoch:u32 target_txid:32 slice:u16 result:u8 score:u64
            input 0 must spend the checker's own ticket (checker_commit_txid:1), proving who checks.
 Integers are little-endian; txids are in display (RPC) byte order.
+
+v2 (rounds starting at or after PARAMS[...]["V2"]; payload version byte 2) closes v1's lazy-checker hole:
+  commit:  "SHBT" 02 'C' epoch:u32 base_fp:32 nslices:u16 fps:32*nslices wits:32*nslices url_len:u8 url
+           wits[s] = SHA256(fingerprint of the model one step before the end of slice s). The trainer keeps that
+           fingerprint to itself, so only someone who replayed the slice can reveal it.
+  verdict: "SHBT" 02 'V' epoch:u32 count:u8 then count entries of
+           target_txid:32 slice:u16 result:u8 score:u64 [reveal:32 if result is pass]
+           one transaction covers all of a checker's jobs; input 0 spends its ticket (so only one ever counts).
+  Each commit gets k = min(3, n-1) checkers on k different slices. A pass counts only if SHA256(reveal) matches
+  the commit's wit for that slice. A commit is accepted when 2 * valid passes > k. A trainer is paid if it is
+  accepted and did its own duty: an entry for every job, no forged pass, and no fail on a commit that was
+  accepted (a griefing fail). The score of an accepted commit is the lowest score among its valid passes.
 """
 import hashlib
 import struct
 
 MAGIC, VERSION = b"SHBT", 1
+MAX_CHECKERS = 3                # v2
 MIN_TICKET = 100_000            # sats; also the cost of spamming commits
 SHARE_PCT = 25                  # of the block subsidy (fees always go to the miner)
 COIN = 100_000_000
 PARAMS = {
-    "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000),
-    "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000),
-    "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150),
+    "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0),
+    "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360),
+    "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0),
 }
 GENESIS_MODEL_SEED = "shbeeb-model-v1"
 
@@ -35,10 +48,22 @@ def subsidy(height, p):
     return 0 if halvings >= 64 else (10 * COIN) >> halvings
 
 
-def encode_commit(epoch, base_fp, fps, url):
+def version_for(e, p):
+    return 2 if e * p["L"] >= p["V2"] else 1
+
+
+def witness(reveal_fp):
+    """v2: what a commit publishes for the fingerprint one step before a slice's end."""
+    return hashlib.sha256(bytes.fromhex(reveal_fp)).hexdigest()
+
+
+def encode_commit(epoch, base_fp, fps, url, wits=None):
+    """v1 if wits is None, else v2."""
     u = url.encode()
-    return (MAGIC + bytes([VERSION]) + b"C" + struct.pack("<I", epoch) + bytes.fromhex(base_fp)
-            + struct.pack("<H", len(fps)) + b"".join(bytes.fromhex(f) for f in fps) + bytes([len(u)]) + u)
+    ver = 1 if wits is None else 2
+    return (MAGIC + bytes([ver]) + b"C" + struct.pack("<I", epoch) + bytes.fromhex(base_fp)
+            + struct.pack("<H", len(fps)) + b"".join(bytes.fromhex(f) for f in fps)
+            + (b"".join(bytes.fromhex(w) for w in wits) if wits is not None else b"") + bytes([len(u)]) + u)
 
 
 def encode_verdict(epoch, target_txid, slice_, ok, score):
@@ -46,30 +71,62 @@ def encode_verdict(epoch, target_txid, slice_, ok, score):
             + struct.pack("<HBQ", slice_, 1 if ok else 0, score))
 
 
+def encode_verdicts(epoch, entries):
+    """v2: entries = [(target_txid, slice, ok, score, reveal_fp or None)]."""
+    out = MAGIC + bytes([2]) + b"V" + struct.pack("<IB", epoch, len(entries))
+    for target, slice_, ok, score, reveal in entries:
+        out += bytes.fromhex(target) + struct.pack("<HBQ", slice_, 1 if ok else 0, score)
+        if ok:
+            out += bytes.fromhex(reveal)
+    return out
+
+
 def decode(data):
     """Payload bytes -> dict, or None if it isn't a well-formed v1 payload."""
     try:
-        if data[:5] != MAGIC + bytes([VERSION]):
+        if data[:4] != MAGIC or len(data) < 6 or data[4] not in (1, 2):
             return None
-        kind, body = data[5:6], data[6:]
+        ver, kind, body = data[4], data[5:6], data[6:]
         if kind == b"C":
             epoch, = struct.unpack_from("<I", body, 0)
             base = body[4:36].hex()
             n, = struct.unpack_from("<H", body, 36)
+            per = 64 if ver == 2 else 32
             fps = [body[38 + 32 * i:70 + 32 * i].hex() for i in range(n)]
-            off = 38 + 32 * n
+            wits = [body[38 + 32 * (n + i):70 + 32 * (n + i)].hex() for i in range(n)] if ver == 2 else None
+            off = 38 + per * n
             ulen = body[off]
             url = body[off + 1:off + 1 + ulen]
-            if len(url) != ulen or len(body) != off + 1 + ulen or len(body) < 38 + 32 * n:
+            if len(url) != ulen or len(body) != off + 1 + ulen:
                 return None
-            return {"kind": "C", "epoch": epoch, "base": base, "fps": fps, "url": url.decode("utf-8", "replace")}
-        if kind == b"V" and len(body) == 4 + 32 + 2 + 1 + 8:
+            return {"kind": "C", "ver": ver, "epoch": epoch, "base": base, "fps": fps, "wits": wits,
+                    "url": url.decode("utf-8", "replace")}
+        if kind == b"V" and ver == 2:
+            epoch, count = struct.unpack_from("<IB", body, 0)
+            off, entries = 5, []
+            for _ in range(count):
+                target = body[off:off + 32].hex()
+                slice_, ok, score = struct.unpack_from("<HBQ", body, off + 32)
+                off += 43
+                if ok > 1 or len(target) != 64:
+                    return None
+                reveal = None
+                if ok:
+                    if len(body) < off + 32:
+                        return None
+                    reveal = body[off:off + 32].hex()
+                    off += 32
+                entries.append({"target": target, "slice": slice_, "ok": bool(ok), "score": score, "reveal": reveal})
+            if off != len(body):
+                return None
+            return {"kind": "V", "ver": 2, "epoch": epoch, "entries": entries}
+        if kind == b"V" and ver == 1 and len(body) == 4 + 32 + 2 + 1 + 8:
             epoch, = struct.unpack_from("<I", body, 0)
             slice_, ok, score = struct.unpack_from("<HBQ", body, 36)
             if ok > 1:
                 return None
-            return {"kind": "V", "epoch": epoch, "target": body[4:36].hex(), "slice": slice_, "ok": bool(ok),
-                    "score": score}
+            return {"kind": "V", "ver": 1, "epoch": epoch, "target": body[4:36].hex(), "slice": slice_,
+                    "ok": bool(ok), "score": score}
     except (struct.error, IndexError):
         return None
     return None
@@ -102,6 +159,20 @@ def assignment(commit_txids, h_hex, nslices):
     for i, t in enumerate(commit_txids):
         s = int.from_bytes(hashlib.sha256(bytes.fromhex(h_hex) + bytes.fromhex(t)).digest(), "big") % nslices
         out[t] = (commit_txids[(i + 1 + r) % n], s)
+    return out
+
+
+def assignment_v2(commit_txids, h_hex, nslices):
+    """{target_txid: [(checker_txid, slice), ...]}: k = min(MAX_CHECKERS, n-1) distinct checkers on distinct slices."""
+    n = len(commit_txids)
+    if n < 2:
+        return {}
+    k = min(MAX_CHECKERS, n - 1)
+    r = int(h_hex, 16) % (n - 1)
+    out = {}
+    for i, t in enumerate(commit_txids):
+        b = int.from_bytes(hashlib.sha256(bytes.fromhex(h_hex) + bytes.fromhex(t)).digest(), "big") % nslices
+        out[t] = [(commit_txids[(i + 1 + (r + j) % (n - 1)) % n], (b + j) % nslices) for j in range(k)]
     return out
 
 
@@ -140,6 +211,7 @@ class Ledger:
             return self.rounds[e]
         base = self.model_for(e)
         nslices = self.p["STEPS"] // self.p["SLICE"]
+        ver = version_for(e, self.p)
         commits, verdicts = {}, {}
         for h in range(e * L, min((e + 1) * L, tip + 1)):
             in_commit = h < e * L + half
@@ -148,31 +220,69 @@ class Ledger:
                     continue
                 data = op_return_data(tx["vout"][0]["scriptPubKey"]["hex"])
                 msg = decode(data) if data is not None else None
-                if not msg or msg["epoch"] != e:
+                if not msg or msg["epoch"] != e or msg["ver"] != ver:
                     continue
                 if msg["kind"] == "C" and in_commit:
                     if (msg["base"] != base or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
                             or round(tx["vout"][1]["value"] * COIN) < MIN_TICKET
                             or tx["vout"][1]["scriptPubKey"]["hex"].startswith("6a")):
                         continue
-                    commits[tx["txid"]] = {"fps": msg["fps"], "url": msg["url"],
+                    commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],
                                            "script": tx["vout"][1]["scriptPubKey"]["hex"], "height": h}
                 elif msg["kind"] == "V" and not in_commit:
                     vin = tx["vin"][0]
                     verdicts.setdefault((vin.get("txid"), vin.get("vout")), []).append(msg)
         order = sorted(commits)
         mid_hash = self.rpc("getblockhash", e * L + half - 1) if tip >= e * L + half - 1 else None
-        assign = assignment(order, mid_hash, nslices) if mid_hash else {}
-        result = {}                                      # target -> verdict that counts
-        for target, (checker, s) in assign.items():
-            for v in verdicts.get((checker, 1), []):     # input 0 spent the checker's ticket
-                if v["target"] == target and v["slice"] == s:
-                    result[target] = v
-                    break
-        checked_duty = {assign[t][0] for t in result}    # checkers who posted their verdict
-        accepted = [t for t in order if t in result and result[t]["ok"] and t in checked_duty]
-        best = max(accepted, key=lambda t: (result[t]["score"], [-ord(c) for c in t]), default=None)
-        info = {"epoch": e, "base": base, "commits": commits, "order": order, "assign": assign,
+        if ver == 1:
+            a1 = assignment(order, mid_hash, nslices) if mid_hash else {}
+            assign = {t: [job] for t, job in a1.items()}
+        else:
+            assign = assignment_v2(order, mid_hash, nslices) if mid_hash else {}
+        # status of every job: "pass" (with score), "fail", "forged" (pass with a bad reveal) or None (missing)
+        jobs = {t: [None] * len(js) for t, js in assign.items()}
+        scores = {t: [None] * len(js) for t, js in assign.items()}
+        for target, js in assign.items():
+            for j, (checker, s) in enumerate(js):
+                msgs = verdicts.get((checker, 1), [])        # input 0 spent the checker's ticket
+                if ver == 1:
+                    for v in msgs:
+                        if v["target"] == target and v["slice"] == s:
+                            jobs[target][j] = "pass" if v["ok"] else "fail"
+                            scores[target][j] = v["score"]
+                            break
+                    continue
+                if not msgs:
+                    continue
+                for ent in msgs[0]["entries"]:               # a ticket is spent once: only its first verdict
+                    if ent["target"] == target and ent["slice"] == s:
+                        if not ent["ok"]:
+                            jobs[target][j] = "fail"
+                        elif witness(ent["reveal"]) == commits[target]["wits"][s]:
+                            jobs[target][j] = "pass"
+                            scores[target][j] = ent["score"]
+                        else:
+                            jobs[target][j] = "forged"
+                        break
+        if ver == 1:
+            passed = {t for t in order if jobs.get(t) and jobs[t][0] == "pass"}
+            dutiful = {js[0][0] for t, js in assign.items() if jobs[t][0] is not None}
+        else:
+            passed = {t for t in order if t in jobs and 2 * jobs[t].count("pass") > len(jobs[t])}
+            dutiful = set(order)
+            for t, js in assign.items():
+                for j, (checker, _) in enumerate(js):
+                    st = jobs[t][j]
+                    if st is None or st == "forged" or (st == "fail" and t in passed):
+                        dutiful.discard(checker)
+        accepted = [t for t in order if t in passed and t in dutiful]
+        score = {t: min(x for x, st in zip(scores[t], jobs[t]) if st == "pass") for t in accepted}
+        best = None
+        for t in accepted:                                   # highest score; ties go to the lowest txid
+            if best is None or score[t] > score[best]:
+                best = t
+        result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
+        info = {"epoch": e, "version": ver, "base": base, "commits": commits, "order": order, "assign": assign,
                 "mid_hash": mid_hash, "result": result, "accepted": accepted,
                 "canonical": commits[best]["fps"][-1] if best else base, "end_hash": end_hash}
         if end_hash:

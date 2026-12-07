@@ -11,11 +11,32 @@ checked way to earn.
 | Exact, replayable training (`ptrain.py`) | ✅ built. Integer training; matrix multiplies on any GPU in float32, exact because partial sums stay below 2²⁴. Same fingerprints on Apple M4 CPU and GPU, Ryzen CPU and RX 580 (DirectML). A checker replays a slice and matches; skipping work is caught. Small byte-level model learns (8 → ~2.2 bits/byte in 8,000 steps). |
 | **v1 rules in consensus** | ✅ built: rounds, commit and verdict transactions, block-hash checker/slice assignment, ticket-signed verdicts, shared-model chain, coinbase payouts. Reference `protocol.py`; node `src/node/training.{h,cpp}`, enforced in block validation (`bad-cb-training`), paid by the built-in miner and `getblocktemplate` (`trainingpayouts`), inspected with `gettraininginfo`. |
 | Participants (train, share, check, post) | ✅ `participant.py`: checkpoints served over HTTP by fingerprint, verified on download from any source |
-| End-to-end test | ✅ `e2e_test.py`: 3 trainers (one skips half its work) over 3 rounds on regtest; the cheater is caught and unpaid, honest trainers are paid every block of the next round, node ledger = reference, a block that skips trainers is rejected |
+| **v2 rules** (proof of replay, 3 checkers, checker accountability) | ✅ built, active on main from genesis, testnet from height 360, regtest from 0 |
+| End-to-end test | ✅ `e2e_test.py`: 4 trainers over 3 v2 rounds on regtest: a training cheater is caught; a griefing checker (fails everyone without checking) and a lazy checker (forged passes) go unpaid; honest trainers are paid every block of the next round; node ledger = reference every round; a block that skips trainers is rejected |
 | Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
 | Checkpoint mirror | ✅ the seed's port 80 accepts `POST /ckpt/<fingerprint>.npz` (checked, ≤ 4 MB, 600/hour per IP, kept 24 h, 3 GB cap) and serves `GET` |
-| Deposits and slashing, disputes of verdicts | not built (v2) |
+| Deposits and slashing, disputes of verdicts | not built (v3); v2 covers lazy and griefing checkers but not collusion |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
+
+## v2 as built
+
+v1 trusted the verdict: a lazy checker could post "pass" without replaying, and a "fail" cost nothing. v2:
+
+- **Proof of replay.** A commit carries, for each slice, `wit = SHA256(fingerprint one step before the slice ends)`.
+  The trainer never publishes that fingerprint. A pass must reveal it; a pass whose reveal doesn't hash to `wit` is
+  "forged" and doesn't count. So passing without replaying is impossible unless the trainer hands over the answer
+  (collusion).
+- **Several checkers.** Each commit gets k = min(3, n − 1) different checkers on k different slices (from the same
+  mid-round block hash), so each trainer also checks k commits. One verdict transaction carries all of a checker's
+  entries and spends its ticket, so only one verdict per checker can ever count.
+- **Acceptance.** A commit passes on a strict majority of valid passes (2 × passes > k).
+- **Accountability.** A trainer is paid only if it passed and it did its own duty: an entry for every job, no forged
+  pass, and no fail on a commit that the majority proved honest (a griefing fail).
+- **Score.** The score of an accepted commit is the lowest score among its valid passes, so one friendly checker
+  can't inflate it. Highest score (ties: lowest txid) becomes the next shared model.
+- Limits: with 2 trainers (k = 1) a fail can't be outvoted, and with 3 (k = 2) one griefer blocks a commit; it
+  gets robust at 4+. Collusion between a trainer and a majority of its checkers still needs v3 (deposits and
+  on-chain disputes).
 
 ## Why exact training
 
@@ -39,8 +60,8 @@ integer 2^x table built from an exact constant; only matrix multiplies run on th
   commit (i + 1 + H mod (n−1)) mod n, slice = SHA256(H ‖ txid) mod slices. At least two trainers are needed.
 - A trainer is paid if its checker posted a pass **and** it posted its own assigned verdict. The best held-out
   score among them (ties: lowest txid) becomes the next round's shared model.
-- Known v1 gaps: a lazy or colluding checker can post a pass without replaying (needs v2 disputes and deposits);
-  checkpoint availability isn't enforced; payouts don't yet scale with improvement.
+- Known v1 gaps (fixed for lazy/griefing checkers in v2, above): a lazy or colluding checker can post a pass
+  without replaying; checkpoint availability isn't enforced; payouts don't yet scale with improvement.
 
 ## Protocol (full plan)
 

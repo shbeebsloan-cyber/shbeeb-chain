@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """End-to-end proof-of-training test on a private regtest chain.
 
-Three trainers (alice, bob honest; carol skips half her work) run three rounds: train, publish commits, share
-checkpoints over HTTP, check each other, publish verdicts. Blocks are mined with ShbeebHash by a miner whose
-coinbase pays the round's verified trainers. Checks: carol is caught and unpaid, alice and bob are paid in every
-block of the next round, the shared model improves, and the node's own ledger (if built in) agrees.
+Four trainers run three v2 rounds: train, publish commits, share checkpoints over HTTP, check each other (each
+commit gets 3 checkers on different slices), publish verdicts. Blocks are mined with ShbeebHash by a miner whose
+coinbase pays the round's verified trainers.
+  round 1: carol skips half her training; dave griefs (fails everyone without checking)
+           -> carol is caught; dave trained honestly but is unpaid for griefing; alice and bob are paid
+  round 2: carol trains honestly but is lazy: "passes" everyone with made-up reveals
+           -> her forged passes don't count and she is unpaid; alice, bob and dave are paid
+  round 3: everyone honest -> all four are paid
+Also: payouts in the next round's coinbases, the model improves, the node's ledger matches the reference in every
+round, a block that skips the trainers is rejected, and the node's own miner pays them.
 
   e2e_test.py [--bin build/bin] [--python-only]
 """
@@ -90,7 +96,7 @@ def main():
                 break
             except Exception:
                 time.sleep(0.5)
-        for w in ("miner", "alice", "bob", "carol"):
+        for w in ("miner", "alice", "bob", "carol", "dave"):
             rpc("createwallet", w)
         miner = rpc_for(d, "miner")
         miner_script = bytes.fromhex(miner("getaddressinfo", miner("getnewaddress"))["scriptPubKey"])
@@ -98,54 +104,69 @@ def main():
         L = ledger.p["L"]
         node_rules = not a.python_only
         mine(rpc, ledger, miner_script, 101, node_rules)
-        for w in ("alice", "bob", "carol"):
+        for w in ("alice", "bob", "carol", "dave"):
             miner("sendtoaddress", rpc_for(d, w)("getnewaddress"), 1)
         mine(rpc, ledger, miner_script, 1, node_rules)
         people = {}
-        for i, (w, cheat) in enumerate((("alice", False), ("bob", False), ("carol", True))):
-            people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), 29760 + i),
-                                         cheat=cheat)
+        for i, w in enumerate(("alice", "bob", "carol", "dave")):
+            people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), 29760 + i))
         urls = [p.store.url for p in people.values()]
         first = rpc("getblockcount") // L + 1
+        plan = [  # (who skips training, {who: check_mode}, expected paid)
+            ({"carol"}, {"dave": "fail_all"}, ["alice", "bob"]),
+            (set(), {"carol": "forge_pass"}, ["alice", "bob", "dave"]),
+            (set(), {}, ["alice", "bob", "carol", "dave"]),
+        ]
         scores = []
-        for e in range(first, first + 3):
+        for e, (cheats, modes, expect) in zip(range(first, first + 3), plan):
+            assert P.version_for(e, ledger.p) == 2
+            for w, p in people.items():
+                p.cheat, p.check_mode = w in cheats, modes.get(w, "honest")
             mine(rpc, ledger, miner_script, e * L - 1 - rpc("getblockcount"), node_rules)   # tip = last block before round e
             t = time.time()
             for p in people.values():
                 p.train_and_commit(e, urls)
-            print(f"round {e}: 3 trainers trained {ledger.p['STEPS']} steps each from model "
-                  f"{ledger.model_for(e)[:12]} and committed ({time.time() - t:.1f}s)")
+            print(f"round {e}: 4 trainers trained {ledger.p['STEPS']} steps each from model "
+                  f"{ledger.model_for(e)[:12]} and committed ({time.time() - t:.1f}s)"
+                  + (f"; {', '.join(sorted(cheats))} skipped half" if cheats else "")
+                  + "".join(f"; {w} checks as {m}" for w, m in modes.items()))
             mine(rpc, ledger, miner_script, L // 2, node_rules)          # commit window
-            verdicts = {w: p.check(e) for w, p in people.items()}
-            info = ledger.round(e)
             name = {p.commits[e]: w for w, p in people.items()}
-            for w, v in verdicts.items():
-                print(f"  {w} checked {name[v[0]]} slice {info['assign'][v[0]][1]}: "
-                      f"{'PASS' if v[1] else 'FAIL'} (held-out score {v[2]:,})")
+            for w, p in people.items():
+                for target, sl, ok, score in p.check(e):
+                    print(f"  {w} checked {name[target]} slice {sl}: {'PASS' if ok else 'FAIL'}"
+                          + (f" (held-out score {score:,})" if ok else ""))
             mine(rpc, ledger, miner_script, L // 2, node_rules)          # check window
             info = ledger.round(e)
+            for t in info["order"]:
+                print(f"  {name[t]}: checks {info['result'][t]['jobs']}")
             acc = sorted(name[t] for t in info["accepted"])
-            print(f"  accepted: {acc}; next shared model {info['canonical'][:12]}")
-            assert acc == ["alice", "bob"], acc
-            best = max(v[2] for v in verdicts.values())
-            scores.append(best)
+            print(f"  paid: {acc}; next shared model {info['canonical'][:12]}")
+            assert acc == expect, (acc, expect)
+            if node_rules:
+                nv = rpc("gettraininginfo", e)
+                assert nv["version"] == 2 and nv["accepted"] == info["accepted"], nv
+                for c in nv["commits"]:
+                    st = [x["status"] if x["status"] != "none" else None for x in c["checks"]]
+                    assert st == info["result"][c["txid"]]["jobs"], (st, info["result"][c["txid"]])
+                assert nv["next_model"] == info["canonical"]
+            scores.append(max(info["result"][t]["score"] for t in info["accepted"]))
+        if node_rules:
+            print("node's own ledger (gettraininginfo) agreed with the reference in every round")
         # payouts: every block of the round after a finished round pays alice and bob
         mine(rpc, ledger, miner_script, 2, node_rules)
         h = rpc("getblockcount")
         cb = rpc("getblock", rpc("getblockhash", h), 2)["tx"][0]
         info = ledger.round(h // L - 1)
-        expect = P.subsidy(h, ledger.p) * P.SHARE_PCT // 100 // 2
-        paid = {o["scriptPubKey"]["hex"]: round(o["value"] * P.COIN) for o in cb["vout"][1:3]}
+        expect = P.subsidy(h, ledger.p) * P.SHARE_PCT // 100 // len(info["accepted"])
+        paid = {o["scriptPubKey"]["hex"]: round(o["value"] * P.COIN) for o in cb["vout"][1:1 + len(info["accepted"])]}
         for t in info["accepted"]:
             assert paid[info["commits"][t]["script"]] == expect
-        print(f"block {h} coinbase pays alice and bob {expect / P.COIN} SHBC each "
-              f"({P.SHARE_PCT}% of the {P.subsidy(h, ledger.p) / P.COIN} SHBC subsidy); carol nothing")
+        print(f"block {h} coinbase pays the {len(info['accepted'])} accepted trainers {expect / P.COIN} SHBC each "
+              f"({P.SHARE_PCT}% of the {P.subsidy(h, ledger.p) / P.COIN} SHBC subsidy)")
         assert scores[-1] > scores[0], scores
         print(f"held-out score of the best model, first round vs last (held-out text changes each round): {scores}")
         if node_rules:
-            node_view = rpc("gettraininginfo", h // L - 1)
-            assert sorted(node_view["accepted"]) == sorted(info["accepted"]), node_view
-            print("node's own ledger (gettraininginfo) agrees with the reference")
             res = mine(rpc, ledger, miner_script, 1, node_rules, skip_trainers=True)
             assert res == "bad-cb-training", res
             print(f"block that skips paying the trainers: rejected by the node ({res})")

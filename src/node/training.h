@@ -25,14 +25,22 @@ namespace node { class BlockManager; }
  * verdict by spending its own commit's ticket. Trainers that pass and did their own check are paid
  * TRAINING_SHARE_PCT% of the subsidy, split equally, in every block of round e+1 (coinbase outputs 1..n).
  * Nodes never train: the rules only read these transactions.
+ *
+ * v2 (rounds starting at or after training_v2_height): each commit also carries, per slice, SHA256 of the model's
+ * fingerprint one step before the slice ends; a pass must reveal that fingerprint, so passing without replaying
+ * is impossible. Each commit gets min(3, n-1) checkers on distinct slices and is accepted on a strict majority of
+ * valid passes. A checker that leaves a job out, forges a pass, or fails a commit the majority accepted is not
+ * paid. One verdict transaction (spending the ticket) carries all of a checker's entries.
  */
 namespace node {
 
 static constexpr CAmount TRAINING_MIN_TICKET{100'000};
 static constexpr int TRAINING_SHARE_PCT{25};
+static constexpr int TRAINING_MAX_CHECKERS{3}; // v2
 
 struct TrainingCommit {
     std::vector<uint256> fps; // checkpoint fingerprints (display byte order)
+    std::vector<uint256> wits; // v2: SHA256 of the fingerprint one step before each slice ends
     std::string url;
     CScript script;           // ticket output = payout destination
     int height{0};
@@ -40,13 +48,15 @@ struct TrainingCommit {
 
 struct TrainingRound {
     int epoch{0};
+    int version{1};
     bool complete{false};
     uint256 base;      // model fingerprint this round trains from
     uint256 canonical; // model the next round trains from
     std::map<std::string, TrainingCommit> commits; // by txid hex (sorted, as the rules order them)
     std::vector<std::string> accepted;             // txid hex, sorted
-    std::map<std::string, std::pair<std::string, int>> assign; // target -> (checker, slice)
-    std::map<std::string, std::pair<bool, uint64_t>> result;   // target -> (pass, score)
+    std::map<std::string, std::vector<std::pair<std::string, int>>> assign; // target -> [(checker, slice)]
+    std::map<std::string, std::vector<std::string>> jobs; // target -> status per checker: pass/fail/forged/""
+    std::map<std::string, std::pair<bool, uint64_t>> result; // target -> (passed its checks, score if accepted)
 };
 
 struct TrainingPayout {

@@ -141,6 +141,7 @@ public:
         consensus.training_epoch = 60;                 // proof of training: 2-hour rounds
         consensus.training_slices = 10;
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
+        consensus.training_v2_height = 0;               // v2 from the start (no trainer could afford a ticket before block 101)
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -314,6 +315,7 @@ public:
         consensus.training_epoch = 60;                 // proof of training: 2-hour rounds
         consensus.training_slices = 10;
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
+        consensus.training_v2_height = 360;             // round 6; rounds 0-5 used v1
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
@@ -508,6 +510,7 @@ public:
         consensus.training_epoch = 12;                 // short proof-of-training rounds for tests
         consensus.training_slices = 6;
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
+        consensus.training_v2_height = 0;
         if (opts.asert) {
             consensus.fPowNoRetargeting = false;
             consensus.nPowTargetSpacing = 2 * 60;

@@ -54,48 +54,101 @@ std::optional<std::vector<unsigned char>> OpReturnData(const CScript& s)
     return std::vector<unsigned char>(s.begin() + i, s.end());
 }
 
-struct Msg {
-    char kind{0};
-    uint32_t epoch{0};
-    uint256 base, target;
-    std::vector<uint256> fps;
-    std::string url;
+struct Entry {
+    uint256 target;
     int slice{0};
     bool ok{false};
     uint64_t score{0};
+    uint256 reveal; // v2 pass only
 };
+
+struct Msg {
+    int ver{1};
+    char kind{0};
+    uint32_t epoch{0};
+    uint256 base;
+    std::vector<uint256> fps, wits;
+    std::string url;
+    std::vector<Entry> entries; // verdicts (v1: exactly one)
+};
+
+uint64_t ReadLE64(const std::vector<unsigned char>& b, size_t o)
+{
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = v << 8 | b[o + i];
+    return v;
+}
 
 /** Mirrors decode(). */
 std::optional<Msg> Decode(const std::vector<unsigned char>& d)
 {
-    static const unsigned char head[5]{'S', 'H', 'B', 'T', 1};
-    if (d.size() < 6 || !std::equal(head, head + 5, d.begin())) return std::nullopt;
+    static const unsigned char head[4]{'S', 'H', 'B', 'T'};
+    if (d.size() < 6 || !std::equal(head, head + 4, d.begin()) || (d[4] != 1 && d[4] != 2)) return std::nullopt;
     const std::vector<unsigned char> b(d.begin() + 6, d.end());
     Msg m;
+    m.ver = d[4];
     m.kind = d[5];
     if (m.kind == 'C') {
         if (b.size() < 38) return std::nullopt;
         m.epoch = ReadLE32(b, 0);
         m.base = FromDisplay(b.data() + 4);
         const size_t n = b[36] | b[37] << 8;
-        const size_t off = 38 + 32 * n;
+        const size_t per = m.ver == 2 ? 64 : 32;
+        const size_t off = 38 + per * n;
         if (b.size() < off + 1) return std::nullopt;
         for (size_t i = 0; i < n; ++i) m.fps.push_back(FromDisplay(b.data() + 38 + 32 * i));
+        if (m.ver == 2) {
+            for (size_t i = 0; i < n; ++i) m.wits.push_back(FromDisplay(b.data() + 38 + 32 * (n + i)));
+        }
         const size_t ulen = b[off];
         if (b.size() != off + 1 + ulen) return std::nullopt;
         m.url.assign(b.begin() + off + 1, b.end());
         return m;
     }
-    if (m.kind == 'V' && b.size() == 4 + 32 + 2 + 1 + 8) {
+    if (m.kind == 'V' && m.ver == 1 && b.size() == 4 + 32 + 2 + 1 + 8) {
         m.epoch = ReadLE32(b, 0);
-        m.target = FromDisplay(b.data() + 4);
-        m.slice = b[36] | b[37] << 8;
+        Entry e;
+        e.target = FromDisplay(b.data() + 4);
+        e.slice = b[36] | b[37] << 8;
         if (b[38] > 1) return std::nullopt;
-        m.ok = b[38] == 1;
-        for (int i = 7; i >= 0; --i) m.score = m.score << 8 | b[39 + i];
+        e.ok = b[38] == 1;
+        e.score = ReadLE64(b, 39);
+        m.entries.push_back(e);
+        return m;
+    }
+    if (m.kind == 'V' && m.ver == 2 && b.size() >= 5) {
+        m.epoch = ReadLE32(b, 0);
+        const int count = b[4];
+        size_t off = 5;
+        for (int i = 0; i < count; ++i) {
+            if (b.size() < off + 43) return std::nullopt;
+            Entry e;
+            e.target = FromDisplay(b.data() + off);
+            e.slice = b[off + 32] | b[off + 33] << 8;
+            if (b[off + 34] > 1) return std::nullopt;
+            e.ok = b[off + 34] == 1;
+            e.score = ReadLE64(b, off + 35);
+            off += 43;
+            if (e.ok) {
+                if (b.size() < off + 32) return std::nullopt;
+                e.reveal = FromDisplay(b.data() + off);
+                off += 32;
+            }
+            m.entries.push_back(e);
+        }
+        if (off != b.size()) return std::nullopt;
         return m;
     }
     return std::nullopt;
+}
+
+/** v2 witness: SHA256 of the revealed fingerprint's display bytes, as a display-order uint256. */
+uint256 Witness(const uint256& reveal)
+{
+    const std::vector<unsigned char> raw = Display(reveal);
+    unsigned char digest[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write(raw.data(), raw.size()).Finalize(digest);
+    return FromDisplay(digest);
 }
 
 /** Big-endian value of bytes, mod m. */
@@ -113,6 +166,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
     const int L = p.training_epoch, half = L / 2, nslices = p.training_slices;
     TrainingRound r;
     r.epoch = e;
+    r.version = e * L >= p.training_v2_height ? 2 : 1;
     r.base = base;
     std::map<std::pair<std::string, uint32_t>, std::vector<Msg>> verdicts; // by input 0 outpoint
     for (int h = e * L; h < (e + 1) * L && h <= tip->nHeight; ++h) {
@@ -126,12 +180,12 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
             auto data = OpReturnData(tx.vout[0].scriptPubKey);
             if (!data) continue;
             auto msg = Decode(*data);
-            if (!msg || msg->epoch != uint32_t(e)) continue;
+            if (!msg || msg->epoch != uint32_t(e) || msg->ver != r.version) continue;
             if (msg->kind == 'C' && in_commit) {
                 if (msg->base != base || int(msg->fps.size()) != nslices || tx.vout.size() < 2 ||
                     tx.vout[1].nValue < TRAINING_MIN_TICKET ||
                     (!tx.vout[1].scriptPubKey.empty() && tx.vout[1].scriptPubKey[0] == OP_RETURN)) continue;
-                r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->url, tx.vout[1].scriptPubKey, h};
+                r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h};
             } else if (msg->kind == 'V' && !in_commit) {
                 const COutPoint& in = tx.vin[0].prevout;
                 verdicts[{in.hash.GetHex(), in.n}].push_back(*msg);
@@ -145,6 +199,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
         const uint256 mid = tip->GetAncestor(e * L + half - 1)->GetBlockHash();
         const std::vector<unsigned char> mid_be = Display(mid);
         const uint64_t rot = ModBE(mid_be, n - 1);
+        const int k = r.version == 1 ? 1 : std::min(TRAINING_MAX_CHECKERS, n - 1);
         for (int i = 0; i < n; ++i) {
             std::vector<unsigned char> buf = mid_be;
             const std::vector<unsigned char> t = Display(uint256::FromHex(order[i]).value());
@@ -152,31 +207,78 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
             unsigned char digest[CSHA256::OUTPUT_SIZE];
             CSHA256().Write(buf.data(), buf.size()).Finalize(digest);
             const int s = ModBE({digest, digest + 32}, nslices);
-            r.assign[order[i]] = {order[(i + 1 + rot) % n], s};
+            for (int j = 0; j < k; ++j) {
+                r.assign[order[i]].emplace_back(order[(i + 1 + (rot + j) % (n - 1)) % n], (s + j) % nslices);
+            }
         }
     }
-    std::set<std::string> did_check;
-    for (const auto& [target, job] : r.assign) {
-        auto it = verdicts.find({job.first, 1}); // must spend the checker's ticket
-        if (it == verdicts.end()) continue;
-        for (const Msg& v : it->second) {
-            if (v.target.GetHex() == target && v.slice == job.second) {
-                r.result[target] = {v.ok, v.score};
-                did_check.insert(job.first);
-                break;
+    // Status of every job.
+    std::map<std::string, std::vector<uint64_t>> scores;
+    for (const auto& [target, js] : r.assign) {
+        auto& st = r.jobs[target];
+        st.assign(js.size(), "");
+        scores[target].assign(js.size(), 0);
+        for (size_t j = 0; j < js.size(); ++j) {
+            auto it = verdicts.find({js[j].first, 1}); // must spend the checker's ticket
+            if (it == verdicts.end()) continue;
+            // v1: any verdict spending the ticket may match; v2: only the first (a ticket is spent once).
+            const size_t nmsgs = r.version == 1 ? it->second.size() : 1;
+            bool found = false;
+            for (size_t m = 0; m < nmsgs && !found; ++m) {
+                for (const Entry& v : it->second[m].entries) {
+                    if (v.target.GetHex() != target || v.slice != js[j].second) continue;
+                    if (!v.ok) {
+                        st[j] = "fail";
+                    } else if (r.version == 1 || Witness(v.reveal) == r.commits.at(target).wits.at(v.slice)) {
+                        st[j] = "pass";
+                        scores[target][j] = v.score;
+                    } else {
+                        st[j] = "forged";
+                    }
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+    std::set<std::string> passed, dutiful;
+    for (const auto& [target, st] : r.jobs) {
+        const int passes = std::count(st.begin(), st.end(), "pass");
+        if (r.version == 1 ? st[0] == "pass" : 2 * passes > int(st.size())) passed.insert(target);
+    }
+    if (r.version == 1) {
+        for (const auto& [target, js] : r.assign) {
+            if (!r.jobs[target][0].empty()) dutiful.insert(js[0].first);
+        }
+    } else {
+        dutiful.insert(order.begin(), order.end());
+        for (const auto& [target, js] : r.assign) {
+            for (size_t j = 0; j < js.size(); ++j) {
+                const std::string& st = r.jobs[target][j];
+                if (st.empty() || st == "forged" || (st == "fail" && passed.count(target))) dutiful.erase(js[j].first);
             }
         }
     }
     std::optional<std::string> best;
     uint64_t best_score = 0;
     for (const std::string& t : order) {
-        auto res = r.result.find(t);
-        if (res == r.result.end() || !res->second.first || !did_check.count(t)) continue;
-        r.accepted.push_back(t);
-        if (!best || res->second.second > best_score) {
-            best = t;
-            best_score = res->second.second;
+        if (!r.assign.count(t)) continue;
+        uint64_t score = 0;
+        const bool ok = passed.count(t) && dutiful.count(t);
+        if (ok) {
+            r.accepted.push_back(t);
+            bool first = true;
+            for (size_t j = 0; j < r.jobs[t].size(); ++j) {
+                if (r.jobs[t][j] != "pass") continue;
+                score = first ? scores[t][j] : std::min(score, scores[t][j]);
+                first = false;
+            }
+            if (!best || score > best_score) {
+                best = t;
+                best_score = score;
+            }
         }
+        r.result[t] = {passed.count(t) > 0, score};
     }
     r.canonical = best ? r.commits[*best].fps.back() : base;
     r.complete = tip->nHeight >= (e + 1) * L - 1;

@@ -141,9 +141,13 @@ def main():
                             log(f"round {k}: ACCEPTED - you get {each / P.COIN:g} SHBC in each block of round {k + 1}")
                         else:
                             res = info["result"].get(mine)
+                            mine_jobs = [info["result"][t]["jobs"][j] for t, js in info["assign"].items()
+                                         for j, (c, _) in enumerate(js) if c == mine]
                             why = ("not enough trainers to check each other" if mine not in info["assign"] else
-                                   "your checker hasn't posted" if res is None else
-                                   "failed its check" if not res["ok"] else "you didn't post your own check")
+                                   f"failed its checks ({res['jobs']})" if not res["ok"] else
+                                   "your own checks were missing or didn't count" if None in mine_jobs
+                                   or "forged" in mine_jobs else
+                                   "you failed a trainer the other checkers proved honest")
                             log(f"round {k}: not paid ({why})")
                         state["reported"].append(k)
                         save()
@@ -159,12 +163,11 @@ def main():
                     log(f"round {e}: trained {p['STEPS']} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
             # our check, once the assignment exists
             if off >= half and e in me.commits and e not in state["checked"] and off <= L - 2:
-                job = me.check(e)
-                if job:
-                    target, ok, score = job
-                    log(f"round {e}: checked {target[:16]} - {'PASS' if ok else 'FAIL'}"
+                jobs = me.check(e)
+                for target, sl, ok, score in jobs:
+                    log(f"round {e}: checked {target[:16]} slice {sl} - {'PASS' if ok else 'FAIL'}"
                         + (f", held-out score {score:,}" if ok else ""))
-                else:
+                if not jobs:
                     log(f"round {e}: no check assigned (fewer than 2 trainers this round)")
                 state["checked"].append(e)
                 save()
