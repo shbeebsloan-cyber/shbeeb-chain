@@ -67,9 +67,9 @@ COIN = 100_000_000
 NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=NEVER, DEPOSIT=10 * COIN, BOND=COIN),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=NEVER, DEPOSIT=10 * COIN, BOND=COIN),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10),   # tests: -testactivationheight=trainingv3@N
 }

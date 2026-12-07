@@ -143,7 +143,7 @@ public:
         consensus.training_slices = 10;
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.training_v2_height = 0;               // v2 from the start (no trainer could afford a ticket before block 101)
-        consensus.training_v3_height = std::numeric_limits<int>::max(); // v3: not scheduled yet
+        consensus.training_v3_height = 1800;            // v3 (deposits, disputes) from round 30
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -320,7 +320,7 @@ public:
         consensus.training_slices = 10;
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.training_v2_height = 360;             // round 6; rounds 0-5 used v1
-        consensus.training_v3_height = std::numeric_limits<int>::max(); // v3: not scheduled yet
+        consensus.training_v3_height = 1800;            // v3 (deposits, disputes) from round 30
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
 

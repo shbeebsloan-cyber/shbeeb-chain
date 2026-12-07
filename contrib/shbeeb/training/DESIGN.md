@@ -16,7 +16,7 @@ checked way to earn.
 | Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
 | **Files shared between nodes** (no server) | ✅ training text and checkpoints are files named by SHA256 (a checkpoint's is its fingerprint). Every node works out from the chain what the network needs (all training text; every checkpoint the last two rounds' commits point to) and fetches it from peers over its normal connections (`src/node/blobs.{h,cpp}`; P2P `sendblobs`/`getblobpart`/`blobpart`/`noblob`), checks the hash, and deletes what's no longer needed. Trainers behind home routers need no open port. RPC `importtrainingfile`, `gettrainingfile`, `listtrainingfiles`. `p2p_files_test.py`: A–S–B, B gets A's files through S. Old seed upload mirror removed. Limit: every node stores every current checkpoint (fine for this model; big models need shards split across nodes) |
 | **Automatic schedule** (pretrain → fine-tune → next model) | ✅ built: nodes measure each round's verified score and switch phases on their own (no vote, no developer key); state saved with round results; `gettraininginfo` shows `schedule` |
-| Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, **not activated** on main/testnet (needs an agreed height): burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart |
+| Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
 
 ## Automatic schedule
@@ -61,7 +61,7 @@ reward pays them.
   second per request; many requests run in parallel.
 - Needs first: the real large models in exact integer form, peer-to-peer shard storage (step 6 of SHBEEB.md).
 
-## v3: deposits, escrow and disputes (built, not activated)
+## v3: deposits, escrow and disputes (active from block 1800 on main and testnet)
 
 v2 stops a lone checker from passing work it didn't replay, but not collusion: a trainer can hand its secret
 reveals to checkers it controls (cheap Sybil commits), and they pass fake training. Consensus can't replay
@@ -94,7 +94,7 @@ and disputes any that don't replay (skipping targets someone already disputed on
 was failed appeals it. Two disputes against the same target in the same block: only the first counts and the
 other bond is burned.
 
-Activation: `training_v3_height` is "never" on main and testnet until a height is agreed; regtest tests set it
+Activation: `training_v3_height` = 1800 (round 30) on main and testnet; regtest tests set it
 with `-testactivationheight=trainingv3@N` (and `PARAMS["regtest"]["V3"]` in Python). Tested by `v3_test.py`.
 
 ## v2 as built
