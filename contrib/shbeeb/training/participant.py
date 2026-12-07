@@ -5,6 +5,8 @@ the trainer's own node shares with its peers (importtrainingfile). Every node fe
 from peers by itself; a trainer just asks its node where a file is (gettrainingfile) and waits until it's there.
 """
 import os
+import random
+import struct
 import time
 
 import protocol as P
@@ -51,16 +53,43 @@ class Store:
         return m
 
 
+def _varint(n):
+    if n < 0xFD:
+        return bytes([n])
+    return b"\xfd" + struct.pack("<H", n) if n <= 0xFFFF else b"\xfe" + struct.pack("<I", n)
+
+
+def _push(data):
+    if len(data) <= 75:
+        return bytes([len(data)]) + data
+    if len(data) <= 255:
+        return b"\x4c" + bytes([len(data)]) + data
+    return b"\x4d" + struct.pack("<H", len(data)) + data
+
+
+def unfunded_tx(outputs):
+    """Raw transaction with no inputs and these [(sats, scriptPubKey bytes)] outputs, for fundrawtransaction.
+    (createrawtransaction can't make an OP_RETURN output that carries value, which v3 deposits and bonds are.)"""
+    outs = b"".join(struct.pack("<q", v) + _varint(len(s)) + s for v, s in outputs)
+    return (struct.pack("<i", 2) + _varint(0) + _varint(len(outputs)) + outs + struct.pack("<I", 0)).hex()
+
+
 class Participant:
     """cheat=True skips half of every slice. check_mode (tests only): "honest", "fail_all" (griefs without
-    replaying) or "forge_pass" (passes everything without replaying, with made-up reveals)."""
+    replaying) or "forge_pass" (passes everything without replaying, with made-up reveals). Tests can also set
+    per-target modes in `override` ({target_txid: "fail" or "collude"}; collude = pass a cheater's slice with the
+    reveal the cheater handed over). v3: `audit` = how many accepted commits of the last round (after the winner)
+    to spot-check one slice of, and dispute if fake; `appeal` = dispute our own commit if it was wrongly failed."""
 
-    def __init__(self, name, rpc, store, backend=None, cheat=False, check_mode="honest"):
+    def __init__(self, name, rpc, store, backend=None, cheat=False, check_mode="honest", audit=3, appeal=True):
         self.name, self.rpc, self.store, self.cheat, self.check_mode = name, rpc, store, cheat, check_mode
         self.backend = backend or ptrain.CPU()
         self.ledger = P.Ledger(rpc)
         self._data = {}
         self.commits = {}            # epoch -> our commit txid
+        self.override = {}
+        self.audit, self.appeal = audit, appeal
+        self.disputes = {}           # target txid -> our dispute txid
 
     def data(self, phase):
         """(train, held-out, extra lr shift) for a schedule phase; loaded once."""
@@ -69,18 +98,28 @@ class Participant:
             self._data[phase] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[name][1], "training text"))
         return self._data[phase]
 
-    def _send(self, inputs, outputs, change_pos):
-        raw = self.rpc("createrawtransaction", inputs, outputs)
+    def _send(self, inputs, outputs, change_pos, raw=None):
+        raw = raw or self.rpc("createrawtransaction", inputs, outputs)
         funded = self.rpc("fundrawtransaction", raw, {"add_inputs": True, "changePosition": change_pos, "fee_rate": 2,
                                                       "lockUnspents": False})
         signed = self.rpc("signrawtransactionwithwallet", funded["hex"])
         assert signed["complete"], signed
-        return self.rpc("sendrawtransaction", signed["hex"])
+        # v3 deposits and bonds are burned on purpose: allow that much to go to OP_RETURN
+        return self.rpc("sendrawtransaction", signed["hex"], 0.1, 1_000_000)
 
-    def _replay(self, start_model, seed, s, v2, phase=0):
-        """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint)."""
+    def _script(self, label):
+        addr = self.rpc("getnewaddress", label)
+        return self.rpc("getaddressinfo", addr)["scriptPubKey"]
+
+    def _replay(self, start_model, seed, s, v2, phase=0, cheat=False):
+        """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint).
+        cheat=True replays the way a cheater trains (half the slice), as a colluding checker would."""
         sl = self.ledger.p["SLICE"]
         data, _, lr = self.data(phase)
+        if cheat:
+            ptrain.train(start_model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
+            fp = start_model.fingerprint()
+            return fp, fp
         if not v2:
             ptrain.train(start_model, self.backend, data, seed, s * sl, sl, lr_extra=lr)
             return None, start_model.fingerprint()
@@ -95,7 +134,8 @@ class Participant:
         phase = self.ledger.state_for(e)["phase"]
         if phase >= P.COMPLETE:
             return None
-        v2 = P.version_for(e, p) == 2
+        ver = P.version_for(e, p)
+        v2 = ver >= 2
         base_fp = self.ledger.model_for(e)
         model = self.store.get(base_fp) if base_fp != self.ledger.genesis_fp() else ptrain.Model(P.GENESIS_MODEL_SEED)
         self.store.put(model)
@@ -112,48 +152,97 @@ class Participant:
                 reveal, _ = self._replay(model, seed, s, True, phase)
             fps.append(self.store.put(model))
             wits.append(P.witness(reveal))                  # the reveal itself is never published
-        payload = P.encode_commit(e, base_fp, fps, self.store.url, wits if v2 else None)
-        txid = self._send([], [{"data": payload.hex()}, {ticket_addr: P.MIN_TICKET / P.COIN}], 2)
+        payload = P.encode_commit(e, base_fp, fps, self.store.url, wits if v2 else None, ver if v2 else None)
+        if ver >= 3:                                        # output 2: the deposit
+            raw = unfunded_tx([(0, b"\x6a" + _push(payload)), (P.MIN_TICKET, bytes.fromhex(script)),
+                               (p["DEPOSIT"], bytes.fromhex(P.DEPOSIT_SCRIPT))])
+            txid = self._send(None, None, 3, raw)
+        else:
+            txid = self._send([], [{"data": payload.hex()}, {ticket_addr: P.MIN_TICKET / P.COIN}], 2)
         # keep the ticket for our verdict: the wallet must not spend it on anything else
         self.rpc("lockunspent", False, [{"txid": txid, "vout": 1}], True)
         self.commits[e] = txid
         return txid
 
-    def _check_one(self, e, info, target, s, v2):
-        """(ok, score, reveal) for one job."""
+    def _check_one(self, e, info, target, s, v2, score_it=True):
+        """(ok, score, reveal) for one job. info is the target's round (e = its epoch)."""
         c = info["commits"][target]
-        if self.check_mode == "fail_all":
+        mode = self.override.get(target, self.check_mode)
+        if mode in ("fail_all", "fail"):
             return False, 0, None
-        if self.check_mode == "forge_pass":
+        if mode == "forge_pass":
             return True, 1, os.urandom(32).hex()
         start_fp = info["base"] if s == 0 else c["fps"][s - 1]
         try:
             model = self.store.get(start_fp)
         except LookupError:
             return False, 0, None                           # checkpoints withheld: fail
-        reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"])
+        reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],
+                                   cheat=mode == "collude")
         ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
         score = 0
-        if ok:
+        if ok and score_it:
             final = self.store.get(c["fps"][-1])
             score = ptrain.score(final, self.backend, self.data(info["phase"])[1], f"{info['mid_hash']}:heldout",
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 
     def check(self, e):
-        """Do our assigned checks for round e (call during its check window). Returns [(target, slice, ok, score)]."""
+        """Do our assigned checks for round e (call during its check window), and v3 jury duty on disputed commits
+        of round e-1. Returns [(target, slice, ok, score)]."""
         mine = self.commits.get(e)
         info = self.ledger.round(e)
         jobs = [(t, s) for t, js in info["assign"].items() for c, s in js if c == mine]
-        if not jobs:
+        jury = [(t, s) for t, js in info["jury"].items() for c, s in js if c == mine]
+        if not jobs and not jury:
             return []
-        v2 = info["version"] == 2
+        v2 = info["version"] >= 2
         done = [(t, s) + self._check_one(e, info, t, s, v2) for t, s in jobs]
+        if jury:
+            prev = self.ledger.round(e - 1)
+            done += [(t, s) + self._check_one(e - 1, prev, t, s, True, score_it=False) for t, s in jury]
         if v2:
-            payload = P.encode_verdicts(e, [(t, s, ok, score, rv) for t, s, ok, score, rv in done])
+            payload = P.encode_verdicts(e, [(t, s, ok, score, rv) for t, s, ok, score, rv in done], info["version"])
         else:
             t, s, ok, score, _ = done[0]
             payload = P.encode_verdict(e, t, s, ok, score)
         self.rpc("lockunspent", True, [{"txid": mine, "vout": 1}], True)
         self._send([{"txid": mine, "vout": 1}], [{"data": payload.hex()}], 1)
         return [(t, s, ok, score) for t, s, ok, score, _ in done]
+
+    def dispute(self, e, target):
+        """v3: dispute commit `target` of round e (call in the commit window of round e+1). Posts the bond."""
+        p = self.ledger.p
+        payload = P.encode_dispute(e, target)
+        raw = unfunded_tx([(0, b"\x6a" + _push(payload)), (p["BOND"], bytes.fromhex(P.DEPOSIT_SCRIPT)),
+                           (P.MIN_TICKET, bytes.fromhex(self._script(f"shbeeb-dispute-{e}")))])
+        txid = self._send(None, None, 3, raw)
+        self.disputes[target] = txid
+        return txid
+
+    def watch(self, e):
+        """v3, in the commit window of round e+1: appeal our own commit of round e if it was wrongly failed, and
+        spot-check one random slice of round e's winner (and up to `audit` other accepted commits); dispute any
+        that don't replay. Returns [(target, why)] for the disputes posted."""
+        info = self.ledger.round(e)
+        if info["version"] < 3 or P.version_for(e + 1, self.ledger.p) < 3:
+            return []
+        out = []
+        mine = self.commits.get(e)
+        if self.appeal and mine in info["commits"] and mine not in info["passed"] and mine in info["assign"]:
+            out.append((mine, "appeal"))
+        winner = next((t for t in info["accepted"] if info["commits"][t]["fps"][-1] == info["canonical"]), None)
+        others = [t for t in info["accepted"] if t not in (winner, mine)]
+        rng = random.Random(f"{self.name}:{e}")
+        targets = ([winner] if winner and winner != mine else []) + rng.sample(others, min(self.audit, len(others)))
+        nslices = self.ledger.p["STEPS"] // self.ledger.p["SLICE"]
+        for t in targets:
+            ok, _, _ = self._check_one(e, info, t, rng.randrange(nslices), True, score_it=False)
+            if not ok:
+                out.append((t, "fake"))
+        if out:
+            taken = self.ledger.round(e + 1)["disputes"]   # only the first dispute per target counts
+            for t, _ in out:
+                if t not in self.disputes and t not in taken:
+                    self.dispute(e, t)
+        return out

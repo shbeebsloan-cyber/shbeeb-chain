@@ -680,9 +680,33 @@ static RPCMethod gettraininginfo()
                     }},
                     {RPCResult::Type::BOOL, "pass", /*optional=*/true, "passed its checks"},
                     {RPCResult::Type::NUM, "score", /*optional=*/true, "held-out score counted for it (accepted only)"},
+                    {RPCResult::Type::NUM, "deposit", /*optional=*/true, "v3: deposit posted, in satoshis"},
                 }},
             }},
-            {RPCResult::Type::ARR, "accepted", "commit txids paid next round", {{RPCResult::Type::STR_HEX, "", ""}}},
+            {RPCResult::Type::ARR, "accepted", "commit txids accepted by this round's checks (v1/v2: paid next round; v3: the model and schedule follow them, pay waits for final_prev of the next round)", {{RPCResult::Type::STR_HEX, "", ""}}},
+            {RPCResult::Type::ARR, "disputes", /*optional=*/true, "v3: disputes posted this round against the previous round's commits",
+            {
+                {RPCResult::Type::OBJ, "", "",
+                {
+                    {RPCResult::Type::STR_HEX, "target", "disputed commit (previous round)"},
+                    {RPCResult::Type::STR_HEX, "txid", "dispute transaction"},
+                    {RPCResult::Type::NUM, "bond", "bond posted, in satoshis"},
+                    {RPCResult::Type::STR_HEX, "script", "where a refund goes"},
+                    {RPCResult::Type::ARR, "jury", "[juror commit txid, slice] pairs", {{RPCResult::Type::ARR_FIXED, "", "", {{RPCResult::Type::STR_HEX, "", "juror"}, {RPCResult::Type::NUM, "", "slice"}}}}},
+                    {RPCResult::Type::ARR, "jury_checks", "status per juror: pass, fail, forged or none", {{RPCResult::Type::STR, "", ""}}},
+                    {RPCResult::Type::BOOL, "good", /*optional=*/true, "the jury's decision (absent if no jury could be formed)"},
+                }},
+            }},
+            {RPCResult::Type::OBJ, "final_prev", /*optional=*/true, "v3: the previous round made final by this one (paid in the next round)",
+            {
+                {RPCResult::Type::NUM, "epoch", "the previous round"},
+                {RPCResult::Type::ARR, "paid", "its commits paid in every block of the next round", {{RPCResult::Type::STR_HEX, "", ""}}},
+                {RPCResult::Type::ARR, "refunds", "paid by the next round's first block, after the payouts",
+                {
+                    {RPCResult::Type::OBJ, "", "", {{RPCResult::Type::STR_HEX, "script", ""}, {RPCResult::Type::NUM, "amount", "satoshis"}}},
+                }},
+                {RPCResult::Type::OBJ_DYN, "outcomes", "disputed target -> won, lost or undecided", {{RPCResult::Type::STR, "target", ""}}},
+            }},
             {RPCResult::Type::OBJ, "schedule", "automatic schedule state this round runs in", {
                 {RPCResult::Type::NUM, "phase", "0 = byte-v1 pretrain, 1 = byte-v1 finetune, 2 = complete"},
                 {RPCResult::Type::STR, "name", "phase name"},
@@ -718,7 +742,7 @@ static RPCMethod gettraininginfo()
     out.pushKV("epoch", epoch);
     out.pushKV("first_height", epoch * p.training_epoch);
     out.pushKV("length", p.training_epoch);
-    out.pushKV("version", epoch * p.training_epoch >= p.training_v2_height ? 2 : 1);
+    out.pushKV("version", node::TrainingVersion(epoch, p));
     out.pushKV("complete", r.complete);
     auto state_obj = [](const node::TrainingState& st) {
         UniValue o(UniValue::VOBJ);
@@ -760,12 +784,55 @@ static RPCMethod gettraininginfo()
             o.pushKV("pass", v->second.first);
             o.pushKV("score", v->second.second);
         }
+        if (r.version == 3) o.pushKV("deposit", c.deposit);
         commits.push_back(std::move(o));
     }
     out.pushKV("commits", std::move(commits));
     UniValue accepted(UniValue::VARR);
     for (const auto& t : r.accepted) accepted.push_back(t);
     out.pushKV("accepted", std::move(accepted));
+    if (r.version == 3) {
+        UniValue disputes(UniValue::VARR);
+        for (const auto& [target, d] : r.disputes) {
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("target", target);
+            o.pushKV("txid", d.txid);
+            o.pushKV("bond", d.bond);
+            o.pushKV("script", HexStr(d.script));
+            UniValue jury(UniValue::VARR), checks(UniValue::VARR);
+            if (auto j = r.jury.find(target); j != r.jury.end()) {
+                const auto& st = r.jury_jobs.at(target);
+                for (size_t i = 0; i < j->second.size(); ++i) {
+                    UniValue pair(UniValue::VARR);
+                    pair.push_back(j->second[i].first);
+                    pair.push_back(j->second[i].second);
+                    jury.push_back(std::move(pair));
+                    checks.push_back(st[i].empty() ? "none" : st[i]);
+                }
+            }
+            o.pushKV("jury", std::move(jury));
+            o.pushKV("jury_checks", std::move(checks));
+            if (auto g = r.good.find(target); g != r.good.end()) o.pushKV("good", g->second);
+            disputes.push_back(std::move(o));
+        }
+        out.pushKV("disputes", std::move(disputes));
+        if (r.final_prev) {
+            UniValue f(UniValue::VOBJ), paid(UniValue::VARR), refunds(UniValue::VARR), outcomes(UniValue::VOBJ);
+            f.pushKV("epoch", r.final_prev->epoch);
+            for (const auto& t : r.final_prev->paid) paid.push_back(t);
+            for (const auto& rf : r.final_prev->refunds) {
+                UniValue o(UniValue::VOBJ);
+                o.pushKV("script", HexStr(rf.script));
+                o.pushKV("amount", rf.amount);
+                refunds.push_back(std::move(o));
+            }
+            for (const auto& [t, oc] : r.final_prev->outcome) outcomes.pushKV(t, oc);
+            f.pushKV("paid", std::move(paid));
+            f.pushKV("refunds", std::move(refunds));
+            f.pushKV("outcomes", std::move(outcomes));
+            out.pushKV("final_prev", std::move(f));
+        }
+    }
     return out;
 },
     };

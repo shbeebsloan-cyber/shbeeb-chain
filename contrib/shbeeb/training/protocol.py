@@ -27,6 +27,21 @@ v2 (rounds starting at or after PARAMS[...]["V2"]; payload version byte 2) close
   accepted and did its own duty: an entry for every job, no forged pass, and no fail on a commit that was
   accepted (a griefing fail). The score of an accepted commit is the lowest score among its valid passes.
 
+v3 (rounds starting at or after PARAMS[...]["V3"]; payload version byte 3): deposits, escrow, disputes.
+  commit:  same as v2 with version byte 3; output 2 = deposit, script OP_RETURN "SHBD" worth >= DEPOSIT. The deposit
+           is burned and re-issued by the coinbase if the trainer ends in good standing.
+  verdict: same as v2 with version byte 3; may also carry jury entries for disputed commits of the previous round.
+  dispute: "SHBT" 03 'D' epoch:u32 target_txid:32, in the commit window of round e+1 against a commit of round e
+           (epoch = e). Output 1 = bond, OP_RETURN "SHBD" >= BOND; output 2 = refund destination (like a ticket).
+           First dispute per target counts, at most MAX_DISPUTES per round.
+  Jury: the hash of round e+1's last commit-window block picks J = min(JURY, m) of round e+1's m commits and J
+  slices of the target. The target is finally good iff 2 * valid jury passes > J; with no dispute, round e's own
+  result stands. Jurors have the same duties as checkers (in round e+1).
+  Round e is final at the end of round e+1 and is paid in round e+2: SHARE_PCT% of every block's subsidy to its
+  finally-good, dutiful commits; in round e+2's first block, refunds: their deposits, and each winning dispute's
+  bond (plus the target's deposit if it was an accepted commit found fake). The shared model and the schedule still
+  follow round e's own result.
+
 Automatic schedule (no developer key, no vote): every node measures training from chain data alone and moves
 through STAGES on its own. A round's score is the score of the commit that becomes the next model; rounds with
 nothing accepted don't count. In each phase the network tracks the best score so far; a round that beats it by
@@ -44,12 +59,19 @@ MAX_CHECKERS = 3                # v2
 MAX_PAYOUTS = 1000              # paid per round: highest scores first, ties to the lowest txid
 MAX_TICKET_SCRIPT = 34          # bytes of the ticket's scriptPubKey
 MIN_TICKET = 100_000            # sats; also the cost of spamming commits
+JURY = 5                        # v3: jurors per dispute
+MAX_DISPUTES = 50               # v3: disputes counted per round
+DEPOSIT_SCRIPT = "6a0453484244"  # v3: OP_RETURN "SHBD" (deposits and dispute bonds are burned into this)
 SHARE_PCT = 25                  # of the block subsidy (fees always go to the miner)
 COIN = 100_000_000
+NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
-    "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200),
-    "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200),
-    "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1),
+    "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
+                     V3=NEVER, DEPOSIT=10 * COIN, BOND=COIN),
+    "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
+                     V3=NEVER, DEPOSIT=10 * COIN, BOND=COIN),
+    "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
+                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10),   # tests: -testactivationheight=trainingv3@N
 }
 STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune")]   # index = phase; ptrain.PHASES says how to train each
 COMPLETE = len(STAGES)
@@ -83,7 +105,7 @@ def subsidy(height, p):
 
 
 def version_for(e, p):
-    return 2 if e * p["L"] >= p["V2"] else 1
+    return 3 if e * p["L"] >= p["V3"] else 2 if e * p["L"] >= p["V2"] else 1
 
 
 def witness(reveal_fp):
@@ -91,10 +113,10 @@ def witness(reveal_fp):
     return hashlib.sha256(bytes.fromhex(reveal_fp)).hexdigest()
 
 
-def encode_commit(epoch, base_fp, fps, url, wits=None):
-    """v1 if wits is None, else v2."""
+def encode_commit(epoch, base_fp, fps, url, wits=None, ver=None):
+    """v1 if wits is None, else v2 (or ver=3)."""
     u = url.encode()
-    ver = 1 if wits is None else 2
+    ver = ver or (1 if wits is None else 2)
     return (MAGIC + bytes([ver]) + b"C" + struct.pack("<I", epoch) + bytes.fromhex(base_fp)
             + struct.pack("<H", len(fps)) + b"".join(bytes.fromhex(f) for f in fps)
             + (b"".join(bytes.fromhex(w) for w in wits) if wits is not None else b"") + bytes([len(u)]) + u)
@@ -105,9 +127,9 @@ def encode_verdict(epoch, target_txid, slice_, ok, score):
             + struct.pack("<HBQ", slice_, 1 if ok else 0, score))
 
 
-def encode_verdicts(epoch, entries):
-    """v2: entries = [(target_txid, slice, ok, score, reveal_fp or None)]."""
-    out = MAGIC + bytes([2]) + b"V" + struct.pack("<IB", epoch, len(entries))
+def encode_verdicts(epoch, entries, ver=2):
+    """v2/v3: entries = [(target_txid, slice, ok, score, reveal_fp or None)]."""
+    out = MAGIC + bytes([ver]) + b"V" + struct.pack("<IB", epoch, len(entries))
     for target, slice_, ok, score, reveal in entries:
         out += bytes.fromhex(target) + struct.pack("<HBQ", slice_, 1 if ok else 0, score)
         if ok:
@@ -115,19 +137,24 @@ def encode_verdicts(epoch, entries):
     return out
 
 
+def encode_dispute(epoch, target_txid):
+    """v3: dispute a commit of round `epoch` (posted in the commit window of round epoch + 1)."""
+    return MAGIC + bytes([3]) + b"D" + struct.pack("<I", epoch) + bytes.fromhex(target_txid)
+
+
 def decode(data):
     """Payload bytes -> dict, or None if it isn't a well-formed v1 payload."""
     try:
-        if data[:4] != MAGIC or len(data) < 6 or data[4] not in (1, 2):
+        if data[:4] != MAGIC or len(data) < 6 or data[4] not in (1, 2, 3):
             return None
         ver, kind, body = data[4], data[5:6], data[6:]
         if kind == b"C":
             epoch, = struct.unpack_from("<I", body, 0)
             base = body[4:36].hex()
             n, = struct.unpack_from("<H", body, 36)
-            per = 64 if ver == 2 else 32
+            per = 64 if ver >= 2 else 32
             fps = [body[38 + 32 * i:70 + 32 * i].hex() for i in range(n)]
-            wits = [body[38 + 32 * (n + i):70 + 32 * (n + i)].hex() for i in range(n)] if ver == 2 else None
+            wits = [body[38 + 32 * (n + i):70 + 32 * (n + i)].hex() for i in range(n)] if ver >= 2 else None
             off = 38 + per * n
             ulen = body[off]
             url = body[off + 1:off + 1 + ulen]
@@ -135,7 +162,10 @@ def decode(data):
                 return None
             return {"kind": "C", "ver": ver, "epoch": epoch, "base": base, "fps": fps, "wits": wits,
                     "url": url.decode("utf-8", "replace")}
-        if kind == b"V" and ver == 2:
+        if kind == b"D" and ver == 3 and len(body) == 36:
+            epoch, = struct.unpack_from("<I", body, 0)
+            return {"kind": "D", "ver": 3, "epoch": epoch, "target": body[4:36].hex()}
+        if kind == b"V" and ver in (2, 3):
             epoch, count = struct.unpack_from("<IB", body, 0)
             off, entries = 5, []
             for _ in range(count):
@@ -153,7 +183,7 @@ def decode(data):
                 entries.append({"target": target, "slice": slice_, "ok": bool(ok), "score": score, "reveal": reveal})
             if off != len(body):
                 return None
-            return {"kind": "V", "ver": 2, "epoch": epoch, "entries": entries}
+            return {"kind": "V", "ver": ver, "epoch": epoch, "entries": entries}
         if kind == b"V" and ver == 1 and len(body) == 4 + 32 + 2 + 1 + 8:
             epoch, = struct.unpack_from("<I", body, 0)
             slice_, ok, score = struct.unpack_from("<HBQ", body, 36)
@@ -210,6 +240,27 @@ def assignment_v2(commit_txids, h_hex, nslices):
     return out
 
 
+def jury_assignment(commit_txids, h_hex, targets, nslices):
+    """v3: {target_txid: [(juror_txid, slice), ...]} for disputed targets, from this round's sorted commit txids."""
+    m = len(commit_txids)
+    if m == 0:
+        return {}
+    J = min(JURY, m, nslices)
+    out = {}
+    for t in sorted(targets):
+        seed = bytes.fromhex(h_hex) + bytes.fromhex(t)
+        start = int.from_bytes(hashlib.sha256(seed).digest(), "big") % m
+        b = int.from_bytes(hashlib.sha256(seed + b"jury").digest(), "big") % nslices
+        out[t] = [(commit_txids[(start + j) % m], (b + j) % nslices) for j in range(J)]
+    return out
+
+
+def ticket_like(vout, p):
+    """An output that can receive payouts: not OP_RETURN, small script, at least MIN_TICKET."""
+    h = vout["scriptPubKey"]["hex"]
+    return round(vout["value"] * COIN) >= MIN_TICKET and len(h) <= 2 * MAX_TICKET_SCRIPT and not h.startswith("6a")
+
+
 class Ledger:
     """Reads the chain through RPC and applies the rules. Caches finished rounds."""
 
@@ -252,7 +303,8 @@ class Ledger:
         parked = start["phase"] >= COMPLETE
         nslices = self.p["STEPS"] // self.p["SLICE"]
         ver = version_for(e, self.p)
-        commits, verdicts = {}, {}
+        prev_v3 = ver == 3 and e >= 1 and version_for(e - 1, self.p) == 3
+        commits, verdicts, dispute_list = {}, {}, []
         for h in range(e * L, min((e + 1) * L, tip + 1)):
             in_commit = h < e * L + half
             for tx in self.block(h)["tx"][1:]:
@@ -260,16 +312,28 @@ class Ledger:
                     continue
                 data = op_return_data(tx["vout"][0]["scriptPubKey"]["hex"])
                 msg = decode(data) if data is not None else None
+                if (not parked and msg and msg["kind"] == "D" and prev_v3 and in_commit and msg["epoch"] == e - 1
+                        and len(tx["vout"]) >= 3 and tx["vout"][1]["scriptPubKey"]["hex"] == DEPOSIT_SCRIPT
+                        and round(tx["vout"][1]["value"] * COIN) >= self.p["BOND"] and ticket_like(tx["vout"][2], self.p)):
+                    dispute_list.append({"txid": tx["txid"], "target": msg["target"], "height": h,
+                                         "bond": round(tx["vout"][1]["value"] * COIN),
+                                         "script": tx["vout"][2]["scriptPubKey"]["hex"]})
+                    continue
                 if parked or not msg or msg["epoch"] != e or msg["ver"] != ver:
                     continue
                 if msg["kind"] == "C" and in_commit:
                     if (msg["base"] != base or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
-                            or round(tx["vout"][1]["value"] * COIN) < MIN_TICKET
-                            or len(tx["vout"][1]["scriptPubKey"]["hex"]) > 2 * MAX_TICKET_SCRIPT
-                            or tx["vout"][1]["scriptPubKey"]["hex"].startswith("6a")):
+                            or not ticket_like(tx["vout"][1], self.p)):
                         continue
+                    deposit = 0
+                    if ver == 3:
+                        if (len(tx["vout"]) < 3 or tx["vout"][2]["scriptPubKey"]["hex"] != DEPOSIT_SCRIPT
+                                or round(tx["vout"][2]["value"] * COIN) < self.p["DEPOSIT"]):
+                            continue
+                        deposit = round(tx["vout"][2]["value"] * COIN)
                     commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],
-                                           "script": tx["vout"][1]["scriptPubKey"]["hex"], "height": h}
+                                           "script": tx["vout"][1]["scriptPubKey"]["hex"], "height": h,
+                                           "deposit": deposit}
                 elif msg["kind"] == "V" and not in_commit:
                     vin = tx["vin"][0]
                     verdicts.setdefault((vin.get("txid"), vin.get("vout")), []).append(msg)
@@ -280,10 +344,20 @@ class Ledger:
             assign = {t: [job] for t, job in a1.items()}
         else:
             assign = assignment_v2(order, mid_hash, nslices) if mid_hash else {}
+        # v3: disputes against round e-1 (first per target, at most MAX_DISPUTES), judged by a jury of this round
+        prev = self.round(e - 1) if prev_v3 else None
+        disputes = {}
+        for d in dispute_list:
+            if len(disputes) < MAX_DISPUTES and d["target"] in prev["commits"] and d["target"] not in disputes:
+                disputes[d["target"]] = d
+        jury = jury_assignment(order, mid_hash, disputes, nslices) if (disputes and mid_hash) else {}
+        target_wits = {t: commits[t]["wits"] for t in assign}
+        target_wits.update({t: prev["commits"][t]["wits"] for t in jury})
         # status of every job: "pass" (with score), "fail", "forged" (pass with a bad reveal) or None (missing)
-        jobs = {t: [None] * len(js) for t, js in assign.items()}
-        scores = {t: [None] * len(js) for t, js in assign.items()}
-        for target, js in assign.items():
+        all_jobs = list(assign.items()) + list(jury.items())
+        jobs = {t: [None] * len(js) for t, js in all_jobs}
+        scores = {t: [None] * len(js) for t, js in all_jobs}
+        for target, js in all_jobs:
             for j, (checker, s) in enumerate(js):
                 msgs = verdicts.get((checker, 1), [])        # input 0 spent the checker's ticket
                 if ver == 1:
@@ -299,7 +373,7 @@ class Ledger:
                     if ent["target"] == target and ent["slice"] == s:
                         if not ent["ok"]:
                             jobs[target][j] = "fail"
-                        elif witness(ent["reveal"]) == commits[target]["wits"][s]:
+                        elif witness(ent["reveal"]) == target_wits[target][s]:
                             jobs[target][j] = "pass"
                             scores[target][j] = ent["score"]
                         else:
@@ -309,13 +383,22 @@ class Ledger:
             passed = {t for t in order if jobs.get(t) and jobs[t][0] == "pass"}
             dutiful = {js[0][0] for t, js in assign.items() if jobs[t][0] is not None}
         else:
-            passed = {t for t in order if t in jobs and 2 * jobs[t].count("pass") > len(jobs[t])}
+            passed = {t for t in order if t in assign and 2 * jobs[t].count("pass") > len(jobs[t])}
             dutiful = set(order)
             for t, js in assign.items():
                 for j, (checker, _) in enumerate(js):
                     st = jobs[t][j]
                     if st is None or st == "forged" or (st == "fail" and t in passed):
                         dutiful.discard(checker)
+        # v3: jury decisions, and jurors that didn't do their jury duty
+        good = {t: 2 * jobs[t].count("pass") > len(js) for t, js in jury.items()}
+        juror_bad = set()
+        for t, js in jury.items():
+            for j, (juror, _) in enumerate(js):
+                st = jobs[t][j]
+                if st is None or st == "forged" or (st == "fail" and good[t]):
+                    juror_bad.add(juror)
+        dutiful -= juror_bad
         accepted = [t for t in order if t in passed and t in dutiful]
         score = {t: min(x for x, st in zip(scores[t], jobs[t]) if st == "pass") for t in accepted}
         best = None
@@ -328,19 +411,70 @@ class Ledger:
         state = advance(start, score[best] if best else None, self.p)
         info = {"epoch": e, "version": ver, "phase": start["phase"], "start": start, "state": state, "base": base, "commits": commits, "order": order, "assign": assign,
                 "mid_hash": mid_hash, "result": result, "accepted": accepted,
-                "canonical": commits[best]["fps"][-1] if best else base, "end_hash": end_hash}
+                "canonical": commits[best]["fps"][-1] if best else base, "end_hash": end_hash,
+                "passed": passed, "jobs": jobs, "scores": scores, "juror_bad": juror_bad,
+                "disputes": disputes, "jury": jury, "good": good}
+        info["final_prev"] = self._final(prev, info) if prev_v3 else None
         if end_hash:
             self.rounds[e] = info
         return info
 
+    def _final(self, prev, cur):
+        """v3: round e-1 (prev) made final by round e (cur): who is paid in round e+1, and the refunds."""
+        final_good = {t: cur["good"][t] if t in cur["good"] else t in prev["passed"] for t in prev["order"]}
+        dutiful = set(prev["order"]) - prev["juror_bad"]
+        for t, js in prev["assign"].items():
+            for j, (checker, _) in enumerate(js):
+                st = prev["jobs"][t][j]
+                if st is None or st == "forged" or (st == "fail" and final_good[t]):
+                    dutiful.discard(checker)
+        paid = [t for t in prev["order"] if final_good[t] and t in dutiful]
+        def fscore(t):
+            xs = [x for x, st in zip(prev["scores"].get(t, []), prev["jobs"].get(t, [])) if st == "pass"]
+            return min(xs) if xs else 0                 # jurors don't score
+        if len(paid) > MAX_PAYOUTS:
+            sc = {t: fscore(t) for t in paid}
+            paid = sorted(sorted(paid, key=lambda t: -sc[t])[:MAX_PAYOUTS])
+        refunds = [(prev["commits"][t]["script"], prev["commits"][t]["deposit"]) for t in paid]
+        outcome = {}
+        for t in sorted(cur["disputes"]):
+            d = cur["disputes"][t]
+            if t not in cur["good"]:                   # no jury could be formed: the bond comes back
+                outcome[t] = "undecided"
+                refunds.append((d["script"], d["bond"]))
+            elif cur["good"][t] != (t in prev["passed"]):
+                outcome[t] = "won"
+                fake = t in prev["passed"]               # an accepted commit found fake: its deposit goes to the disputer
+                refunds.append((d["script"], d["bond"] + (prev["commits"][t]["deposit"] if fake else 0)))
+            else:
+                outcome[t] = "lost"
+        return {"epoch": prev["epoch"], "good": final_good, "paid": paid, "refunds": refunds, "outcome": outcome}
+
     def payouts(self, height):
-        """[(scriptPubKey hex, sats)] the coinbase at `height` must pay, in order, after the miner's output."""
+        """[(scriptPubKey hex, sats)] the coinbase at `height` must pay, in order, after the miner's output.
+        v1/v2 rounds are paid in the next round; v3 rounds two rounds later, with refunds in that round's first block."""
         e = height // self.p["L"]
-        if e < 1:
-            return []
-        prev = self.round(e - 1)
-        n = len(prev["accepted"])
-        if not n:
-            return []
-        each = subsidy(height, self.p) * SHARE_PCT // 100 // n
-        return [(prev["commits"][t]["script"], each) for t in prev["accepted"]]
+        out = []
+        if e >= 1 and version_for(e - 1, self.p) <= 2:
+            prev = self.round(e - 1)
+            n = len(prev["accepted"])
+            if n:
+                each = subsidy(height, self.p) * SHARE_PCT // 100 // n
+                out += [(prev["commits"][t]["script"], each) for t in prev["accepted"]]
+        if e >= 2 and version_for(e - 2, self.p) == 3:
+            fin = self.round(e - 1)["final_prev"]
+            n = len(fin["paid"])
+            prev2 = self.round(e - 2)
+            if n:
+                each = subsidy(height, self.p) * SHARE_PCT // 100 // n
+                out += [(prev2["commits"][t]["script"], each) for t in fin["paid"]]
+            if height == e * self.p["L"]:
+                out += [r for r in fin["refunds"] if r[1] > 0]
+        return out
+
+    def refund_total(self, height):
+        """v3: extra coinbase value allowed at `height` (refunds re-issue burned deposits and bonds)."""
+        e = height // self.p["L"]
+        if e >= 2 and version_for(e - 2, self.p) == 3 and height == e * self.p["L"]:
+            return sum(a for _, a in self.round(e - 1)["final_prev"]["refunds"])
+        return 0

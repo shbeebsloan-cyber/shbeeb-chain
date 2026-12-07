@@ -135,7 +135,26 @@ def main():
                            f" (switches after {p['MIN']}+ rounds and {p['PATIENCE']} in a row without progress)"))
             # report finished rounds we took part in
             for k in sorted(me.commits):
-                if k < e and k not in state["reported"]:
+                v3 = P.version_for(k, p) >= 3
+                if v3 and k < e - 1 and k not in state["reported"]:      # v3: final once round k+1 has ended
+                    fin = me.ledger.round(k + 1)["final_prev"]
+                    if me.ledger.round(k + 1)["end_hash"] and fin:
+                        mine = me.commits[k]
+                        if mine in fin["paid"]:
+                            each = P.subsidy(h, p) * P.SHARE_PCT // 100 // len(fin["paid"])
+                            log(f"round {k}: FINAL - you get {each / P.COIN:g} SHBC in each block of round {k + 2}, "
+                                f"and your deposit back in its first block")
+                        else:
+                            log(f"round {k}: not paid; your deposit is not returned"
+                                + (f" (dispute {fin['outcome'][mine]})" if mine in fin["outcome"] else ""))
+                        for t, oc in fin["outcome"].items():
+                            if t in me.disputes:
+                                log(f"round {k}: your dispute against {t[:16]} {oc}"
+                                    + (" - bond back" + (" plus the cheater's deposit" if oc == "won" and t != mine
+                                                         else "") if oc in ("won", "undecided") else " - bond lost"))
+                        state["reported"].append(k)
+                        save()
+                elif not v3 and k < e and k not in state["reported"]:
                     info = me.ledger.round(k)
                     if info["end_hash"]:
                         mine = me.commits[k]
@@ -157,14 +176,26 @@ def main():
             # commit early in the round (leave 2 blocks of margin so it confirms inside the window)
             if e not in me.commits and off <= half - 3 and last_phase is not None and last_phase < P.COMPLETE:
                 bal = wrpc("getbalance")
-                if bal < 0.002:
-                    log(f"wallet balance {bal} SHBC is too low for a ticket (0.001) and fees; mine or receive some")
+                need = 0.002 + (p["DEPOSIT"] / P.COIN if P.version_for(e, p) >= 3 else 0)
+                if bal < need:
+                    log(f"wallet balance {bal} SHBC is too low for a ticket (0.001)"
+                        + (f", the {p['DEPOSIT'] / P.COIN:g} SHBC deposit" if need > 0.002 else "")
+                        + " and fees; mine or receive some")
                 else:
                     t = time.time()
                     txid = me.train_and_commit(e)
                     save()
                     log(f"round {e}: trained {p['STEPS']} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
-            # our check, once the assignment exists
+            # v3: appeal our own wrongly failed commit and spot-check last round's winners (commit window only)
+            watched = state.setdefault("watched", [])
+            if (P.version_for(e, p) >= 3 and e >= 1 and (e - 1) not in watched and off <= half - 3
+                    and P.version_for(e - 1, p) >= 3 and wrpc("getbalance") >= p["BOND"] / P.COIN + 0.002):
+                for t, why in me.watch(e - 1):
+                    log(f"round {e - 1}: disputed {t[:16]} ({'appeal of our own commit' if why == 'appeal' else 'replay did not match'}),"
+                        f" bond {p['BOND'] / P.COIN:g} SHBC")
+                watched.append(e - 1)
+                save()
+            # our check (and v3 jury duty), once the assignment exists
             if off >= half and e in me.commits and e not in state["checked"] and off <= L - 2:
                 jobs = me.check(e)
                 for target, sl, ok, score in jobs:

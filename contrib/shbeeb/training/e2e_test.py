@@ -59,15 +59,18 @@ def rpc_for_port(datadir, port, wallet=None):
     return call
 
 
-def mine(rpc, ledger, payout_script, n=1, node_payouts=False, skip_trainers=False):
+def mine(rpc, ledger, payout_script, n=1, node_payouts=False, skip_trainers=False, training=None, bonus=0):
     """Mine n blocks with ShbeebHash, paying trainers per the reference ledger (or per the node's template)."""
     for _ in range(n):
         tpl = rpc("getblocktemplate", {"rules": ["segwit"]})
+        tpl["coinbasevalue"] += bonus       # tests: a coinbase paying more than allowed
         want = [(bytes.fromhex(s), a) for s, a in ledger.payouts(tpl["height"])]
         if node_payouts:
             have = [(bytes.fromhex(t["script"]), t["amount"]) for t in tpl.get("trainingpayouts", [])]
             assert have == want, f"node template payouts {have} != reference {want}"
-        cb_txid, cb_full = gm.build_coinbase(tpl, payout_script, 1, training=[] if skip_trainers else want)
+        if training is not None:          # a test block paying exactly these (returns the node's answer)
+            want, skip_trainers = training, True
+        cb_txid, cb_full = gm.build_coinbase(tpl, payout_script, 1, training=[] if skip_trainers and training is None else want)
         txids = [gm.sha256d(cb_txid)] + [bytes.fromhex(t["txid"])[::-1] for t in tpl["transactions"]]
         bits = int(tpl["bits"], 16)
         prefix = (struct.pack("<i", tpl["version"]) + bytes.fromhex(tpl["previousblockhash"])[::-1]

@@ -7,6 +7,7 @@
 #define BITCOIN_CONSENSUS_PARAMS_H
 
 #include <script/verify_flags.h>
+#include <consensus/amount.h>
 #include <uint256.h>
 
 #include <array>
@@ -136,6 +137,11 @@ struct Params {
     uint256 training_genesis_model{};
     /** First height whose round uses proof-of-training v2 (rounds starting at or after it). */
     int training_v2_height{0};
+    /** First height whose round uses proof-of-training v3 (deposits, escrowed pay, disputes). Default: never. */
+    int training_v3_height{std::numeric_limits<int>::max()};
+    /** v3: minimum commit deposit and dispute bond (burned to OP_RETURN "SHBD", re-issued by the coinbase). */
+    CAmount training_deposit{0};
+    CAmount training_bond{0};
     /** Automatic schedule (node/training.h): a phase ends after at least plateau_min scored rounds with
      *  plateau_patience in a row that didn't beat the phase's best score by more than 1/plateau_gain. */
     int training_plateau_min{24};

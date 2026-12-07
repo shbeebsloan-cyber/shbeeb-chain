@@ -10,6 +10,8 @@
 #include <uint256.h>
 
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,13 @@ namespace node { class BlockManager; }
  * is impossible. Each commit gets min(3, n-1) checkers on distinct slices and is accepted on a strict majority of
  * valid passes. A checker that leaves a job out, forges a pass, or fails a commit the majority accepted is not
  * paid. One verdict transaction (spending the ticket) carries all of a checker's entries.
+ *
+ * v3 (rounds starting at or after training_v3_height; DESIGN.md "v3"): a commit also burns a deposit (output 2,
+ * OP_RETURN "SHBD"). Round e is final at the end of round e+1 and paid in round e+2. In round e+1's commit window
+ * anyone may dispute a commit of round e (bond burned the same way); a jury of round e+1's trainers replays it and
+ * decides. Deposits of finally-good, dutiful commits and winning bonds (plus a fake winner's deposit) are
+ * re-issued by the first coinbase of round e+2, on top of subsidy and fees. The model and schedule still follow
+ * round e's own result.
  */
 namespace node {
 
@@ -41,6 +50,10 @@ static constexpr int TRAINING_MAX_CHECKERS{3}; // v2
  *  scriptPubKey may be at most TRAINING_MAX_TICKET_SCRIPT bytes, so the required coinbase stays small (~43 KB). */
 static constexpr size_t TRAINING_MAX_PAYOUTS{1000};
 static constexpr size_t TRAINING_MAX_TICKET_SCRIPT{34};
+static constexpr int TRAINING_JURY{5};           // v3: jurors per dispute
+static constexpr size_t TRAINING_MAX_DISPUTES{50}; // v3: disputes counted per round
+/** v3: OP_RETURN "SHBD", the script deposits and bonds are burned into. */
+inline CScript TrainingDepositScript() { return CScript() << OP_RETURN << std::vector<unsigned char>{'S', 'H', 'B', 'D'}; }
 
 /**
  * Automatic schedule (mirrors protocol.py STAGES/advance): nodes measure training from chain data alone. A round's
@@ -80,6 +93,28 @@ struct TrainingCommit {
     std::string url;
     CScript script;           // ticket output = payout destination
     int height{0};
+    CAmount deposit{0};       // v3
+};
+
+struct TrainingPayout {
+    CScript script;
+    CAmount amount;
+};
+
+/** v3: a dispute (posted in round e+1) against a commit of round e. */
+struct TrainingDispute {
+    std::string txid;
+    int height{0};
+    CAmount bond{0};
+    CScript script; // where a refund goes
+};
+
+/** v3: round e as made final by round e+1. */
+struct TrainingFinal {
+    int epoch{0};
+    std::vector<std::string> paid;          // txid hex, sorted: paid in every block of round e+2
+    std::vector<TrainingPayout> refunds;    // first block of round e+2, after the payouts
+    std::map<std::string, std::string> outcome; // disputed target -> won / lost / undecided
 };
 
 struct TrainingRound {
@@ -95,11 +130,18 @@ struct TrainingRound {
     std::map<std::string, std::vector<std::pair<std::string, int>>> assign; // target -> [(checker, slice)]
     std::map<std::string, std::vector<std::string>> jobs; // target -> status per checker: pass/fail/forged/""
     std::map<std::string, std::pair<bool, uint64_t>> result; // target -> (passed its checks, score if accepted)
-};
-
-struct TrainingPayout {
-    CScript script;
-    CAmount amount;
+    // v2/v3 details
+    std::set<std::string> passed;
+    std::map<std::string, std::vector<uint64_t>> scores; // target -> score per checker (pass only)
+    // v3
+    std::map<std::string, TrainingDispute> disputes; // against round epoch-1, by target
+    std::map<std::string, std::vector<std::pair<std::string, int>>> jury; // target -> [(juror, slice)]
+    std::map<std::string, std::vector<std::string>> jury_jobs; // target -> status per juror
+    std::map<std::string, bool> good;           // jury decisions
+    std::set<std::string> juror_bad;
+    std::optional<TrainingFinal> final_prev;    // round epoch-1 made final (v3 after v3)
+    /** 2 = exact. Lower only for rounds recomputed internally as context (never returned or cached). */
+    int level{2};
 };
 
 /** Round `epoch` as seen from `tip` (which must be at or after the round's first block). Thread-safe, cached. */
@@ -111,6 +153,12 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
 
 /** Outputs the coinbase of the block after `prev` must carry at positions 1..n. Empty when the feature is off. */
 std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& params);
+
+/** v3: what the coinbase of the block after `prev` may pay on top of subsidy and fees (refunds among the payouts). */
+CAmount GetTrainingRefunds(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& params);
+
+/** Rules version of round `epoch` (1, 2 or 3). */
+int TrainingVersion(int epoch, const Consensus::Params& params);
 
 } // namespace node
 

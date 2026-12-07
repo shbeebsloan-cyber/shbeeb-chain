@@ -16,7 +16,7 @@ checked way to earn.
 | Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
 | **Files shared between nodes** (no server) | ✅ training text and checkpoints are files named by SHA256 (a checkpoint's is its fingerprint). Every node works out from the chain what the network needs (all training text; every checkpoint the last two rounds' commits point to) and fetches it from peers over its normal connections (`src/node/blobs.{h,cpp}`; P2P `sendblobs`/`getblobpart`/`blobpart`/`noblob`), checks the hash, and deletes what's no longer needed. Trainers behind home routers need no open port. RPC `importtrainingfile`, `gettrainingfile`, `listtrainingfiles`. `p2p_files_test.py`: A–S–B, B gets A's files through S. Old seed upload mirror removed. Limit: every node stores every current checkpoint (fine for this model; big models need shards split across nodes) |
 | **Automatic schedule** (pretrain → fine-tune → next model) | ✅ built: nodes measure each round's verified score and switch phases on their own (no vote, no developer key); state saved with round results; `gettraininginfo` shows `schedule` |
-| Deposits and slashing, disputes of verdicts | not built (v3); v2 covers lazy and griefing checkers but not collusion |
+| Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, **not activated** on main/testnet (needs an agreed height): burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
 
 ## Automatic schedule
@@ -60,6 +60,42 @@ reward pays them.
 - **Expect.** Across home internet each pipeline hop adds latency, so a 1T model would answer at a few tokens per
   second per request; many requests run in parallel.
 - Needs first: the real large models in exact integer form, peer-to-peer shard storage (step 6 of SHBEEB.md).
+
+## v3: deposits, escrow and disputes (built, not activated)
+
+v2 stops a lone checker from passing work it didn't replay, but not collusion: a trainer can hand its secret
+reveals to checkers it controls (cheap Sybil commits), and they pass fake training. Consensus can't replay
+training itself (blocks can't depend on files a node may not have), so v3 makes collusion *expensive and
+overturnable* instead: everything at stake is held by the rules until a dispute window has passed, and any
+dispute calls a fresh, larger jury from the next round's staked trainers.
+
+Rounds starting at or after `training_v3_height` use payload version 3. Round e is **final** at the end of round
+e+1; everything about it is paid in round e+2.
+
+| | Rule |
+|---|---|
+| Deposit | A v3 commit has output 2 = `OP_RETURN "SHBD"` (6a0453484244) worth ≥ `DEPOSIT` (main/test 10 SHBC, regtest 1). The coins are burned when posted and **re-issued by the coinbase** if the trainer ends in good standing, so no covenant or new script is needed. |
+| Escrowed pay | Round e's trainers are paid in every block of round **e+2** (v2: e+1). A round of pay is at stake, not just the deposit. |
+| Dispute | `"SHBT" 03 'D' epoch:u32 target_txid:32`, posted in the **commit window of round e+1** against any commit of round e (an accepted one: "this is fake"; a rejected one: "this was good", i.e. an appeal). Output 1 = bond `OP_RETURN "SHBD"` ≥ `BOND` (main/test 1 SHBC, regtest 0.1); output 2 = where a refund/reward goes (≤ 34-byte script, not OP_RETURN, ≥ `MIN_TICKET`). Only the first dispute per target counts; at most `MAX_DISPUTES` (50) per round. |
+| Jury | The hash of round e+1's last commit-window block picks J = min(5, m, slices) jurors from round e+1's m commits (sorted txids, rotating start like v2) and J distinct slices of the target. Jurors answer in their normal round e+1 verdict transaction (same entry format: a pass must reveal the slice witness). |
+| Final outcome | No dispute: round e's v2 outcome stands. Dispute: the target is good iff 2 × valid jury passes > J. |
+| Duties | A juror that leaves out a jury job, forges a pass, or fails a target the jury found good is undutiful in round e+1 (same as a bad checker). A round e checker that failed a target finally found good is undutiful in round e. |
+| Paid (round e+2) | Commits of round e that are finally good and dutiful: equal split of 25% of the subsidy, as in v2. |
+| Refunds (first block of round e+2) | Deposit of every finally-good, dutiful commit back to its ticket script. A dispute that won: its bond back to output 2, plus the target's deposit if the target was an accepted commit found fake. Everything else stays burned. Coinbase may pay subsidy + fees + these refunds, in order after the payouts. |
+
+What v3 does not change: the shared model and the schedule still follow round e's original v2 result (rounds
+don't wait for disputes). A fake commit that slipped through can still become the next model for one round; v3
+makes it cost the cheater a deposit plus a round of escrowed pay and pays whoever proves it. Choosing the model
+only from final results would add a round of delay and is left for later.
+
+Honest software (participant.py `watch`, run by shbeeb_trainer.py) does this automatically: in round e+1's commit
+window every trainer replays one random slice of round e's winning commit and of up to 3 other accepted commits,
+and disputes any that don't replay (skipping targets someone already disputed on chain); a trainer whose own commit
+was failed appeals it. Two disputes against the same target in the same block: only the first counts and the
+other bond is burned.
+
+Activation: `training_v3_height` is "never" on main and testnet until a height is agreed; regtest tests set it
+with `-testactivationheight=trainingv3@N` (and `PARAMS["regtest"]["V3"]` in Python). Tested by `v3_test.py`.
 
 ## v2 as built
 

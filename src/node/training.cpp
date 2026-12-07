@@ -141,7 +141,7 @@ uint64_t ReadLE64(const std::vector<unsigned char>& b, size_t o)
 std::optional<Msg> Decode(const std::vector<unsigned char>& d)
 {
     static const unsigned char head[4]{'S', 'H', 'B', 'T'};
-    if (d.size() < 6 || !std::equal(head, head + 4, d.begin()) || (d[4] != 1 && d[4] != 2)) return std::nullopt;
+    if (d.size() < 6 || !std::equal(head, head + 4, d.begin()) || d[4] < 1 || d[4] > 3) return std::nullopt;
     const std::vector<unsigned char> b(d.begin() + 6, d.end());
     Msg m;
     m.ver = d[4];
@@ -151,11 +151,11 @@ std::optional<Msg> Decode(const std::vector<unsigned char>& d)
         m.epoch = ReadLE32(b, 0);
         m.base = FromDisplay(b.data() + 4);
         const size_t n = b[36] | b[37] << 8;
-        const size_t per = m.ver == 2 ? 64 : 32;
+        const size_t per = m.ver >= 2 ? 64 : 32;
         const size_t off = 38 + per * n;
         if (b.size() < off + 1) return std::nullopt;
         for (size_t i = 0; i < n; ++i) m.fps.push_back(FromDisplay(b.data() + 38 + 32 * i));
-        if (m.ver == 2) {
+        if (m.ver >= 2) {
             for (size_t i = 0; i < n; ++i) m.wits.push_back(FromDisplay(b.data() + 38 + 32 * (n + i)));
         }
         const size_t ulen = b[off];
@@ -174,7 +174,14 @@ std::optional<Msg> Decode(const std::vector<unsigned char>& d)
         m.entries.push_back(e);
         return m;
     }
-    if (m.kind == 'V' && m.ver == 2 && b.size() >= 5) {
+    if (m.kind == 'D' && m.ver == 3 && b.size() == 36) {
+        m.epoch = ReadLE32(b, 0);
+        Entry e;
+        e.target = FromDisplay(b.data() + 4);
+        m.entries.push_back(e);
+        return m;
+    }
+    if (m.kind == 'V' && m.ver >= 2 && b.size() >= 5) {
         m.epoch = ReadLE32(b, 0);
         const int count = b[4];
         size_t off = 5;
@@ -219,20 +226,101 @@ uint64_t ModBE(const std::vector<unsigned char>& bytes, uint64_t m)
 
 uint256 GenesisModel(const Consensus::Params& p) { return p.training_genesis_model; }
 
-TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const TrainingState& start, BlockManager& blockman, const Consensus::Params& p)
+uint256 Sha256(const std::vector<unsigned char>& b)
+{
+    uint256 r;
+    CSHA256().Write(b.data(), b.size()).Finalize(r.begin());
+    return r;
+}
+
+/** Big-endian value of a SHA256 digest of `b`, mod m. */
+uint64_t HashMod(const std::vector<unsigned char>& b, uint64_t m)
+{
+    const uint256 d = Sha256(b);
+    return ModBE({d.begin(), d.end()}, m);
+}
+
+/** Mirrors ticket_like(): an output that can receive payouts. */
+bool TicketLike(const CTxOut& o)
+{
+    return o.nValue >= TRAINING_MIN_TICKET && o.scriptPubKey.size() <= TRAINING_MAX_TICKET_SCRIPT &&
+           (o.scriptPubKey.empty() || o.scriptPubKey[0] != OP_RETURN);
+}
+
+/** Mirrors Ledger._final(): round `prev` made final by round `cur`. */
+TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
+{
+    TrainingFinal f;
+    f.epoch = prev.epoch;
+    std::map<std::string, bool> final_good;
+    for (const auto& [t, _] : prev.commits) {
+        auto g = cur.good.find(t);
+        final_good[t] = g != cur.good.end() ? g->second : prev.passed.count(t) > 0;
+    }
+    std::set<std::string> dutiful;
+    for (const auto& [t, _] : prev.commits) {
+        if (!prev.juror_bad.count(t)) dutiful.insert(t);
+    }
+    for (const auto& [t, js] : prev.assign) {
+        for (size_t j = 0; j < js.size(); ++j) {
+            const std::string& st = prev.jobs.at(t)[j];
+            if (st.empty() || st == "forged" || (st == "fail" && final_good[t])) dutiful.erase(js[j].first);
+        }
+    }
+    for (const auto& [t, _] : prev.commits) {
+        if (final_good[t] && dutiful.count(t)) f.paid.push_back(t);
+    }
+    if (f.paid.size() > TRAINING_MAX_PAYOUTS) {
+        std::map<std::string, uint64_t> sc;
+        for (const std::string& t : f.paid) {
+            std::optional<uint64_t> lo;
+            if (auto it = prev.jobs.find(t); it != prev.jobs.end()) {
+                for (size_t j = 0; j < it->second.size(); ++j) {
+                    if (it->second[j] == "pass") lo = std::min(lo.value_or(UINT64_MAX), prev.scores.at(t)[j]);
+                }
+            }
+            sc[t] = lo.value_or(0);
+        }
+        std::stable_sort(f.paid.begin(), f.paid.end(), [&](const std::string& a, const std::string& b) { return sc[a] > sc[b]; });
+        f.paid.resize(TRAINING_MAX_PAYOUTS);
+        std::sort(f.paid.begin(), f.paid.end());
+    }
+    for (const std::string& t : f.paid) f.refunds.push_back({prev.commits.at(t).script, prev.commits.at(t).deposit});
+    for (const auto& [t, d] : cur.disputes) {
+        auto g = cur.good.find(t);
+        const bool was_passed = prev.passed.count(t) > 0;
+        if (g == cur.good.end()) {
+            f.outcome[t] = "undecided";
+            f.refunds.push_back({d.script, d.bond});
+        } else if (g->second != was_passed) {
+            f.outcome[t] = "won";
+            f.refunds.push_back({d.script, d.bond + (was_passed ? prev.commits.at(t).deposit : 0)});
+        } else {
+            f.outcome[t] = "lost";
+        }
+    }
+    return f;
+}
+
+/** prev: round e-1 in detail (needed by v3 rounds after v3 rounds), or nullptr; see TrainingRound::level. */
+TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const TrainingState& start, const TrainingRound* prev, BlockManager& blockman, const Consensus::Params& p)
 {
     const int L = p.training_epoch, half = L / 2, nslices = p.training_slices;
     TrainingRound r;
     r.epoch = e;
-    r.version = e * L >= p.training_v2_height ? 2 : 1;
+    r.version = TrainingVersion(e, p);
+    const bool prev_v3 = r.version == 3 && e >= 1 && TrainingVersion(e - 1, p) == 3;
+    if (prev_v3) r.level = !prev ? 0 : prev->level >= 1 ? 2 : 1;
     r.base = base;
     r.start = start;
     r.state = start;
     r.canonical = base;
     r.complete = tip->nHeight >= (e + 1) * L - 1;
-    if (start.phase >= TRAINING_STAGES) return r; // schedule complete: no commits count, nothing is paid
+    const bool parked = start.phase >= TRAINING_STAGES; // schedule complete: no commits count, nothing is paid
+    const CScript deposit_script = TrainingDepositScript();
     std::map<std::pair<std::string, uint32_t>, std::vector<Msg>> verdicts; // by input 0 outpoint
-    for (int h = e * L; h < (e + 1) * L && h <= tip->nHeight; ++h) {
+    std::vector<std::pair<std::string, TrainingDispute>> dispute_list;    // (target, dispute) in chain order
+    for (int h = e * L; !parked && h < (e + 1) * L && h <= tip->nHeight; ++h) {
         const CBlockIndex* idx = tip->GetAncestor(h);
         CBlock block;
         if (!blockman.ReadBlock(block, *idx)) throw std::runtime_error("training ledger: cannot read block");
@@ -243,12 +331,21 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
             auto data = OpReturnData(tx.vout[0].scriptPubKey);
             if (!data) continue;
             auto msg = Decode(*data);
+            if (msg && msg->kind == 'D' && prev_v3 && in_commit && msg->epoch == uint32_t(e - 1) && tx.vout.size() >= 3 &&
+                tx.vout[1].scriptPubKey == deposit_script && tx.vout[1].nValue >= p.training_bond && TicketLike(tx.vout[2])) {
+                dispute_list.emplace_back(msg->entries[0].target.GetHex(),
+                                          TrainingDispute{tx.GetHash().GetHex(), h, tx.vout[1].nValue, tx.vout[2].scriptPubKey});
+                continue;
+            }
             if (!msg || msg->epoch != uint32_t(e) || msg->ver != r.version) continue;
             if (msg->kind == 'C' && in_commit) {
-                if (msg->base != base || int(msg->fps.size()) != nslices || tx.vout.size() < 2 ||
-                    tx.vout[1].nValue < TRAINING_MIN_TICKET || tx.vout[1].scriptPubKey.size() > TRAINING_MAX_TICKET_SCRIPT ||
-                    (!tx.vout[1].scriptPubKey.empty() && tx.vout[1].scriptPubKey[0] == OP_RETURN)) continue;
-                r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h};
+                if (msg->base != base || int(msg->fps.size()) != nslices || tx.vout.size() < 2 || !TicketLike(tx.vout[1])) continue;
+                CAmount deposit = 0;
+                if (r.version == 3) {
+                    if (tx.vout.size() < 3 || tx.vout[2].scriptPubKey != deposit_script || tx.vout[2].nValue < p.training_deposit) continue;
+                    deposit = tx.vout[2].nValue;
+                }
+                r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h, deposit};
             } else if (msg->kind == 'V' && !in_commit) {
                 const COutPoint& in = tx.vin[0].prevout;
                 verdicts[{in.hash.GetHex(), in.n}].push_back(*msg);
@@ -275,12 +372,38 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
             }
         }
     }
-    // Status of every job.
-    std::map<std::string, std::vector<uint64_t>> scores;
-    for (const auto& [target, js] : r.assign) {
-        auto& st = r.jobs[target];
+    // v3: disputes against round e-1 (first per target, at most TRAINING_MAX_DISPUTES), judged by a jury of this round
+    if (prev_v3 && prev) {
+        for (auto& [target, d] : dispute_list) {
+            if (r.disputes.size() < TRAINING_MAX_DISPUTES && prev->commits.count(target) && !r.disputes.count(target)) {
+                r.disputes.emplace(target, std::move(d));
+            }
+        }
+    }
+    if (!r.disputes.empty() && n >= 1 && tip->nHeight >= e * L + half - 1) {
+        const std::vector<unsigned char> mid_be = Display(tip->GetAncestor(e * L + half - 1)->GetBlockHash());
+        const int J = std::min({TRAINING_JURY, n, nslices});
+        for (const auto& [target, _] : r.disputes) {
+            std::vector<unsigned char> seed = mid_be;
+            const std::vector<unsigned char> t = Display(uint256::FromHex(target).value());
+            seed.insert(seed.end(), t.begin(), t.end());
+            const uint64_t first = HashMod(seed, n);
+            seed.insert(seed.end(), {'j', 'u', 'r', 'y'});
+            const uint64_t b = HashMod(seed, nslices);
+            for (int j = 0; j < J; ++j) r.jury[target].emplace_back(order[(first + j) % n], (b + j) % nslices);
+        }
+    }
+    // Status of every job (checks of this round's commits; jury jobs on round e-1's).
+    auto& scores = r.scores;
+    std::vector<std::tuple<std::string, const std::vector<std::pair<std::string, int>>*, std::vector<std::string>*, const TrainingCommit*>> all;
+    for (const auto& [target, js] : r.assign) all.emplace_back(target, &js, &r.jobs[target], &r.commits.at(target));
+    for (const auto& [target, js] : r.jury) all.emplace_back(target, &js, &r.jury_jobs[target], &prev->commits.at(target));
+    for (const auto& [target, jsp, stp, commit] : all) {
+        const auto& js = *jsp;
+        auto& st = *stp;
         st.assign(js.size(), "");
-        scores[target].assign(js.size(), 0);
+        auto& sc = scores[target];
+        sc.assign(js.size(), 0);
         for (size_t j = 0; j < js.size(); ++j) {
             auto it = verdicts.find({js[j].first, 1}); // must spend the checker's ticket
             if (it == verdicts.end()) continue;
@@ -292,9 +415,9 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
                     if (v.target.GetHex() != target || v.slice != js[j].second) continue;
                     if (!v.ok) {
                         st[j] = "fail";
-                    } else if (r.version == 1 || Witness(v.reveal) == r.commits.at(target).wits.at(v.slice)) {
+                    } else if (r.version == 1 || Witness(v.reveal) == commit->wits.at(v.slice)) {
                         st[j] = "pass";
-                        scores[target][j] = v.score;
+                        sc[j] = v.score;
                     } else {
                         st[j] = "forged";
                     }
@@ -304,7 +427,8 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
             }
         }
     }
-    std::set<std::string> passed, dutiful;
+    std::set<std::string>& passed = r.passed;
+    std::set<std::string> dutiful;
     for (const auto& [target, st] : r.jobs) {
         const int passes = std::count(st.begin(), st.end(), "pass");
         if (r.version == 1 ? st[0] == "pass" : 2 * passes > int(st.size())) passed.insert(target);
@@ -322,6 +446,16 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
             }
         }
     }
+    // v3: jury decisions, and jurors that didn't do their jury duty
+    for (const auto& [target, js] : r.jury) {
+        const auto& st = r.jury_jobs[target];
+        const bool good = 2 * std::count(st.begin(), st.end(), "pass") > int(st.size());
+        r.good[target] = good;
+        for (size_t j = 0; j < js.size(); ++j) {
+            if (st[j].empty() || st[j] == "forged" || (st[j] == "fail" && good)) r.juror_bad.insert(js[j].first);
+        }
+    }
+    for (const std::string& t : r.juror_bad) dutiful.erase(t);
     std::optional<std::string> best;
     uint64_t best_score = 0;
     for (const std::string& t : order) {
@@ -353,6 +487,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
     }
     r.canonical = best ? r.commits[*best].fps.back() : base;
     r.state = Advance(start, best ? std::optional{best_score} : std::nullopt, p);
+    if (prev_v3 && prev && prev->level >= 1) r.final_prev = Final(*prev, r);
     return r;
 }
 
@@ -367,46 +502,84 @@ const char* TrainingPhaseName(int phase)
     }
 }
 
+int TrainingVersion(int epoch, const Consensus::Params& p)
+{
+    const int64_t h = int64_t{epoch} * p.training_epoch;
+    return h >= p.training_v3_height ? 3 : h >= p.training_v2_height ? 2 : 1;
+}
+
 TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& blockman, const Consensus::Params& p)
 {
     if (p.training_epoch <= 0 || epoch < 0 || !tip || epoch > tip->nHeight / p.training_epoch) return {};
     const int L = p.training_epoch;
     LOCK(g_training_mutex);
     LoadSaved(blockman);
-    // Find the newest finished round before `epoch` whose result we know on this chain (in memory, else saved on
-    // disk), then roll forward from there.
     auto end_of = [&](int e) { return tip->GetAncestor((e + 1) * L - 1); };
-    int k = epoch - 1;
-    uint256 base = GenesisModel(p);
-    TrainingState state;
-    for (; k >= 0; --k) {
-        const uint256 end = end_of(k)->GetBlockHash();
-        if (auto it = g_rounds.find(end); it != g_rounds.end()) {
-            base = it->second.canonical;
-            state = it->second.state;
-            break;
-        }
-        if (auto it = g_saved.find(end); it != g_saved.end()) {
-            std::tie(base, state) = it->second;
-            break;
-        }
-    }
-    auto finish = [&](int e, TrainingRound r) -> const TrainingRound& {
+    auto done = [&](int e) { return tip->nHeight >= (e + 1) * L - 1; };
+    // A finished round in full detail, if cached.
+    auto cached = [&](int e) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> const TrainingRound* {
+        if (e < 0 || !done(e)) return nullptr;
+        auto it = g_rounds.find(end_of(e)->GetBlockHash());
+        return it == g_rounds.end() ? nullptr : &it->second;
+    };
+    // The result (next model, schedule state) of finished round e, if known on this chain (in memory, else saved
+    // on disk); round -1's is the genesis model.
+    auto known = [&](int e) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> std::optional<std::pair<uint256, TrainingState>> {
+        if (e < 0) return std::pair{GenesisModel(p), TrainingState{}};
+        if (const TrainingRound* r = cached(e)) return std::pair{r->canonical, r->state};
+        if (auto it = g_saved.find(end_of(e)->GetBlockHash()); it != g_saved.end()) return it->second;
+        return std::nullopt;
+    };
+    if (const TrainingRound* r = cached(epoch)) return *r;
+    auto finish = [&](int e, TrainingRound r) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> const TrainingRound& {
         const uint256 end = end_of(e)->GetBlockHash();
         Save(blockman, end, r.canonical, r.state);
         return g_rounds.emplace(end, std::move(r)).first->second;
     };
-    for (++k; k < epoch; ++k) {
-        const TrainingRound& r = finish(k, Compute(tip, k, base, state, blockman, p));
-        base = r.canonical;
-        state = r.state;
-    }
-    if (tip->nHeight >= (epoch + 1) * L - 1) {
-        auto it = g_rounds.find(end_of(epoch)->GetBlockHash());
-        if (it != g_rounds.end()) return it->second;
-        return finish(epoch, Compute(tip, epoch, base, state, blockman, p));
-    }
-    return Compute(tip, epoch, base, state, blockman, p);
+    // Newest round before `epoch` whose result we know; roll forward from there. A v3 round needs the round before
+    // it in detail (and that one the round before it), so up to two known rounds are recomputed as context when
+    // only their saved results are at hand.
+    int u = epoch - 1;
+    while (u >= 0 && !known(u)) --u;
+    ++u; // first round whose result is unknown
+    auto run = [&](int s) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> std::optional<TrainingRound> {
+        const TrainingRound* prev = cached(s - 1);
+        std::optional<TrainingRound> local;
+        for (int j = s; j <= epoch; ++j) {
+            if (j < epoch) {
+                if (const TrainingRound* c = cached(j)) {
+                    prev = c;
+                    continue;
+                }
+            }
+            uint256 base;
+            TrainingState st;
+            if (auto k = known(j - 1)) {
+                std::tie(base, st) = *k;
+            } else {
+                base = prev->canonical;
+                st = prev->state;
+            }
+            TrainingRound r = Compute(tip, j, base, st, prev, blockman, p);
+            if (r.level < 2 && j >= u) return std::nullopt; // not enough context: caller starts from genesis
+            if (j == epoch) {
+                if (done(j) && r.level == 2) return finish(j, std::move(r));
+                return r;
+            }
+            if (done(j) && r.level == 2) {
+                prev = &finish(j, std::move(r));
+            } else {
+                local = std::move(r);
+                prev = &*local;
+            }
+        }
+        return std::nullopt; // unreachable
+    };
+    int s = u;
+    for (int back = 0; back < 2 && s > 0 && !cached(s - 1) && known(s - 2); ++back) --s;
+    if (auto r = run(s)) return *r;
+    LogInfo("Proof of training: recomputing rounds from genesis for round %d\n", epoch);
+    return run(0).value();
 }
 
 std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& p)
@@ -431,13 +604,44 @@ std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockMan
     if (p.training_epoch <= 0 || !prev) return {};
     const int height = prev->nHeight + 1;
     const int e = height / p.training_epoch;
-    if (e < 1) return {};
-    const TrainingRound r = GetTrainingRound(prev, e - 1, blockman, p);
-    if (r.accepted.empty()) return {};
-    const CAmount each = GetBlockSubsidy(height, p) * TRAINING_SHARE_PCT / 100 / CAmount(r.accepted.size());
     std::vector<TrainingPayout> out;
-    for (const std::string& t : r.accepted) out.push_back({r.commits.at(t).script, each});
+    if (e >= 1 && TrainingVersion(e - 1, p) <= 2) { // v1/v2: round e-1 paid in round e
+        const TrainingRound r = GetTrainingRound(prev, e - 1, blockman, p);
+        if (!r.accepted.empty()) {
+            const CAmount each = GetBlockSubsidy(height, p) * TRAINING_SHARE_PCT / 100 / CAmount(r.accepted.size());
+            for (const std::string& t : r.accepted) out.push_back({r.commits.at(t).script, each});
+        }
+    }
+    if (e >= 2 && TrainingVersion(e - 2, p) == 3) { // v3: round e-2, made final by round e-1, paid in round e
+        const TrainingRound r1 = GetTrainingRound(prev, e - 1, blockman, p);
+        if (!r1.final_prev) throw std::runtime_error("training ledger: missing final result");
+        const TrainingFinal& fin = *r1.final_prev;
+        if (!fin.paid.empty()) {
+            const TrainingRound r2 = GetTrainingRound(prev, e - 2, blockman, p);
+            const CAmount each = GetBlockSubsidy(height, p) * TRAINING_SHARE_PCT / 100 / CAmount(fin.paid.size());
+            for (const std::string& t : fin.paid) out.push_back({r2.commits.at(t).script, each});
+        }
+        if (height == e * p.training_epoch) {
+            for (const TrainingPayout& r : fin.refunds) {
+                if (r.amount > 0) out.push_back(r);
+            }
+        }
+    }
     return out;
+}
+
+CAmount GetTrainingRefunds(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& p)
+{
+    if (p.training_epoch <= 0 || !prev) return 0;
+    const int height = prev->nHeight + 1;
+    const int e = height / p.training_epoch;
+    if (e < 2 || TrainingVersion(e - 2, p) != 3 || height != e * p.training_epoch) return 0;
+    const TrainingRound r1 = GetTrainingRound(prev, e - 1, blockman, p);
+    CAmount total = 0;
+    if (r1.final_prev) {
+        for (const TrainingPayout& r : r1.final_prev->refunds) total += r.amount;
+    }
+    return total;
 }
 
 } // namespace node
