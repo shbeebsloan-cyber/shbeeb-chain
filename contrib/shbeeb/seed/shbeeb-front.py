@@ -221,6 +221,21 @@ def download_links():
     return "".join(out)
 
 
+WALLET_DOWNLOADS = [("shbeeb-wallet-mac", "Mac", "Apple silicon"), ("shbeeb-wallet-win", "Windows", "10 and 11, x64")]
+
+
+def wallet_links():
+    """The desktop wallet app (shbeeb-wallet-mac*.zip, shbeeb-wallet-win*.zip in the downloads folder)."""
+    files = downloads()
+    out = ['<a class=dl href="/wallet/"><b>Web wallet</b><span>in your browser, nothing to install</span></a>']
+    for key, name, sub in WALLET_DOWNLOADS:
+        f = next((f for f in reversed(files) if f.startswith(key)), None)
+        if f:
+            size = os.path.getsize(os.path.join(ARGS.downloads, f)) / 1e6
+            out.append(f'<a class=dl href="/downloads/{html.escape(f)}"><b>{name} app</b><span>{sub} &middot; {size:.0f} MB</span></a>')
+    return "".join(out)
+
+
 def schedule_text(t):
     sc, rule = t["schedule"], t.get("rule") or {}
     if sc["name"] == "complete":
@@ -270,7 +285,7 @@ def page():
 {CSS}</style></head><body>
 <div class=wrap>
 <header><span class=brand>{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</span>
-<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="/explorer">Explorer</a><a href="/wallet/">Wallet</a></nav></header>
+<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="#wallet">Wallet</a><a href="/explorer">Explorer</a></nav></header>
 
 <div class=hero><div>
 <h1>Mining that <em>teaches</em>.</h1>
@@ -333,6 +348,16 @@ three checkers, and checkers who fake or grief go unpaid.</p></div></div>{model_
 <a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> and pick solo or public mode.
 More of my projects, including the Shbeeb AI desktop app and web chat, are at
 <a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p>
+</section>
+
+<section id=wallet><h2>Wallet &amp; exchange</h2>
+<h3>Hold SHBC, BTC, ETH, BNB, TRX and SOL, and trade SHBC with other people.</h3>
+<p>The Shbeeb Wallet keeps your keys on your own device, made from one 12-word recovery phrase. Its exchange uses
+atomic swaps: both sides lock coins under the same secret, so either both payments happen or both get refunded.
+Offers live on the Shbeeb chain itself; nobody runs an order book or holds anyone&rsquo;s coins.</p>
+<div class=dls>{wallet_links()}</div>
+<p class=note>SHBC/BTC trading is open now. ETH, BNB and TRX open when their swap contracts are deployed; SOL swaps
+come later (SOL already works for holding and sending). Keep the wallet open while your offers are up.</p>
 </section>
 
 <section id=network><h2>Network</h2><div class=nets>{nets}</div></section>

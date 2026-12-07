@@ -19,7 +19,13 @@ function open() {
     icon: path.join(__dirname, 'assets', 'icon-1024.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
+  win.webContents.on('console-message', e => { if (e.level === 'error' || e.level === 3) console.error('[page]', e.message); });
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => console.error('[load]', code, desc, url));
   win.loadURL('shbeeb-wallet://app/index.html');
+  if (process.env.SHBEEB_WALLET_SELFTEST) win.webContents.once('did-finish-load', () => setTimeout(async () => {   // used by the build check
+    console.log('[selftest]', JSON.stringify(await win.webContents.executeJavaScript('document.body.innerText.slice(0, 120)')));
+    app.quit();
+  }, 3000));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('shbeeb-wallet://app/')) { e.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
   win.on('closed', () => { win = null; });
