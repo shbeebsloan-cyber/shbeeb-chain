@@ -1,0 +1,23 @@
+{
+  "name": "shbeeb-wallet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shbeeb Coin wallet and peer-to-peer swaps (web + desktop)",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --format=esm --minify --sourcemap --target=es2022 --outfile=web/wallet.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "@scure/base": "^2.4.0",
+    "@scure/bip32": "^2.4.0",
+    "@scure/bip39": "^2.4.0",
+    "@scure/btc-signer": "^2.4.1",
+    "ethers": "^6.17.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
