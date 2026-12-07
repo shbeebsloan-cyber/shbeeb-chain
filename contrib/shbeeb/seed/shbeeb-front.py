@@ -91,6 +91,62 @@ def refresh_rounds(cur):
     rounds = new
 
 
+# ---- address history: every confirmed payment into and out of each address. Built by reading the chain once at
+# start (inputs carry the output they spend, getblock verbosity 3), then each new block; a reorg drops the blocks that
+# left the main chain and reads their replacements.
+addr_hist = {}                # address -> [(height, time, txid, blockhash, received sats, sent sats, coinbase)], oldest first
+hist_blocks = []              # hist_blocks[h] = hash of block h as indexed
+hist_lock = threading.Lock()  # readers copy under it; refresh() is the only writer
+
+
+def index_block(h):
+    bh = rpc(MAIN, "getblockhash", h)
+    b = rpc(MAIN, "getblock", bh, 3)
+    rows = []
+    for tx in b["tx"]:
+        delta = {}
+        for i in tx["vin"]:
+            po = i.get("prevout")
+            a = po and po["scriptPubKey"].get("address")
+            if a:
+                delta.setdefault(a, [0, 0])[1] += round(po["value"] * 100_000_000)
+        for o in tx["vout"]:
+            a = o["scriptPubKey"].get("address")
+            if a:
+                delta.setdefault(a, [0, 0])[0] += round(o["value"] * 100_000_000)
+        cb = "coinbase" in tx["vin"][0]
+        rows += [(a, (h, b["time"], tx["txid"], bh, r, sent, cb)) for a, (r, sent) in delta.items()]
+    with hist_lock:
+        for a, row in rows:
+            addr_hist.setdefault(a, []).append(row)
+        hist_blocks.append(bh)
+
+
+def refresh_history(tip, budget=60.0):
+    """Bring the index up to `tip`; stops after `budget` seconds so the rest of refresh() keeps running."""
+    keep = min(len(hist_blocks), tip + 1)
+    while keep > 0 and hist_blocks[keep - 1] != rpc(MAIN, "getblockhash", keep - 1):
+        keep -= 1                                              # this block left the main chain
+    if keep < len(hist_blocks):
+        with hist_lock:
+            del hist_blocks[keep:]
+            for a in list(addr_hist):
+                rows = [r for r in addr_hist[a] if r[0] < keep]
+                if rows:
+                    addr_hist[a] = rows
+                else:
+                    del addr_hist[a]
+    t0 = time.time()
+    while len(hist_blocks) <= tip and time.time() - t0 < budget:
+        index_block(len(hist_blocks))
+
+
+def address_history(a):
+    """(rows newest first, indexed height or -1)."""
+    with hist_lock:
+        return list(reversed(addr_hist.get(a, []))), len(hist_blocks) - 1
+
+
 def refresh():
     """Main network only: the test network's peers are still piped through, but the site doesn't show it."""
     net = MAIN
@@ -130,6 +186,10 @@ def refresh():
             refresh_rounds(s["training"]["round"])
     except Exception:
         pass
+    try:
+        refresh_history(s["height"])
+    except Exception as e:
+        print("address history:", e, flush=True)
 
 
 async def refresher():
@@ -223,6 +283,7 @@ table.list td.num,table.list th.num{text-align:right}
 .flow>div{min-width:0} .flow ul{list-style:none;margin:0;padding:0} .flow li{display:flex;justify-content:space-between;gap:12px;padding:2px 0} .flow li span{min-width:0;overflow-wrap:anywhere}
 .flow li b{font:500 13px ui-monospace,monospace;white-space:nowrap} .flow .arrow{color:var(--soft);padding-top:18px}
 @media (max-width:760px){.flow{grid-template-columns:1fr} .flow .arrow{display:none}}
+td.pos{color:#3f6212} td.neg{color:#991b1b} .nowrap{white-space:nowrap} .scrollx{overflow-x:auto}
 .tag.ok{color:#3f6212}.tag.bad{color:#991b1b}.tag.dim{color:var(--soft)}
 form.search{display:flex;gap:0;margin:0 0 8px;max-width:640px}
 form.search input{flex:1;font:15px ui-monospace,"SF Mono",Menlo,monospace;padding:10px 12px;border:1px solid var(--ink);
@@ -1459,21 +1520,56 @@ def api_address(a):
     res = address_scan(a)
     return {"address": a, "height": res["height"], "balance": sats(res["total_amount"]),
             "utxos": [{"txid": u["txid"], "vout": u["vout"], "height": u["height"], "amount": sats(u["amount"]),
-                       "coinbase": bool(u.get("coinbase"))} for u in sorted(res["unspents"], key=lambda u: -u["height"])[:100]]}
+                       "coinbase": bool(u.get("coinbase"))} for u in sorted(res["unspents"], key=lambda u: -u["height"])[:100]],
+            "history": [{"height": h, "time": t, "txid": txid, "received": r, "sent": sn, "coinbase": cb}
+                        for h, t, txid, bh, r, sn, cb in address_history(a)[0][:100]]}
 
 
-def page_address(a):
+HIST_PAGE = 100
+
+
+def page_address(a, page=1):
     res = address_scan(a)
     utxos = sorted(res["unspents"], key=lambda u: -u["height"])
-    rows = "".join(f'<tr><td class=mono><a href="/tx/{u["txid"]}?b={u["blockhash"]}">{u["txid"][:24]}…:{u["vout"]}</a>'
-                   f'{MINED_TAG if u.get("coinbase") else ""}</td>'
-                   f'<td><a href="/block/{u["height"]}">{u["height"]:,}</a></td><td class=num>{amt(sats(u["amount"]))}</td></tr>'
-                   for u in utxos[:200])
+    hist, upto = address_history(a)
+    received = sum(r[4] for r in hist)
+    sent = sum(r[5] for r in hist)
+    pages = max(1, (len(hist) + HIST_PAGE - 1) // HIST_PAGE)
+    page = min(max(1, page), pages)
+    rows = []
+    for h, t, txid, bh, r, sn, cb in hist[(page - 1) * HIST_PAGE:page * HIST_PAGE]:
+        net = r - sn
+        sign = "+" if net > 0 else "&minus;" if net < 0 else ""
+        rows.append(f'<tr><td><a href="/block/{h}">{h:,}</a></td>'
+                    f'<td class=nowrap>{time.strftime("%b %-d, %H:%M", time.gmtime(t))}</td>'
+                    f'<td class=mono><a href="/tx/{txid}?b={bh}">{txid[:12]}…</a>{MINED_TAG if cb else ""}</td>'
+                    f'<td class="num nowrap {"pos" if net > 0 else "neg" if net < 0 else ""}" '
+                    f'title="received {amt(r)}, sent {amt(sn)}">{sign}{amt(abs(net))}</td></tr>')
+    pager = ""
+    if pages > 1:
+        q = lambda n: f'/address/{html.escape(a)}?page={n}'
+        pager = (f'<div class=pager>{f"<a href={q(page - 1)}>&larr; Newer</a>" if page > 1 else "<span></span>"}'
+                 f'<span class=note>Page {page} of {pages}</span>'
+                 f'{f"<a href={q(page + 1)}>Older &rarr;</a>" if page < pages else "<span></span>"}</div>')
+    tip = (stats.get("main") or {}).get("height", upto)
+    building = (f'<p class=note>The history is still being read from the chain (block {max(upto, 0):,} of {tip:,}); '
+                f'reload in a moment.</p>' if upto < tip - 1 else "")
+    hist_html = (f'<div class=scrollx><table class=list><tr><th>Block</th><th>When (UTC)</th><th>Transaction</th>'
+                 f'<th class=num>Change</th></tr>{"".join(rows)}</table></div>{pager}'
+                 if rows else '<p class=note>No confirmed transactions yet.</p>')
+    urows = "".join(f'<tr><td class=mono><a href="/tx/{u["txid"]}?b={u["blockhash"]}">{u["txid"][:24]}…:{u["vout"]}</a>'
+                    f'{MINED_TAG if u.get("coinbase") else ""}</td>'
+                    f'<td><a href="/block/{u["height"]}">{u["height"]:,}</a></td><td class=num>{amt(sats(u["amount"]))}</td></tr>'
+                    for u in utxos[:200])
     more = f'<p class=note>Showing the newest 200 of {len(utxos):,}.</p>' if len(utxos) > 200 else ""
-    body = (f'<h1 class=page>{html.escape(a)}</h1><table class=net><tr><th>Balance</th><td>{amt(sats(res["total_amount"]))}</td></tr>'
-            f'<tr><th>Unspent outputs</th><td>{len(utxos):,}</td></tr></table>'
-            f'<section><h2>Unspent outputs</h2><table class=list><tr><th>Output</th><th>Block</th><th class=num>Amount</th></tr>'
-            f'{rows}</table>{more}<p class=note>Mined coins can be spent 100 blocks after the block that made them.</p></section>')
+    body = (f'<h1 class=page>{html.escape(a)}</h1>'
+            + figs([(amt(sats(res["total_amount"])), "balance"), (amt(received), "received in total"),
+                    (amt(sent), "sent in total"), (f"{len(hist):,}", "transactions")])
+            + f'<section><h2>History</h2>{building}{hist_html}</section>'
+            f'<section><h2>Unspent outputs ({len(utxos):,})</h2><table class=list><tr><th>Output</th><th>Block</th>'
+            f'<th class=num>Amount</th></tr>{urows}</table>{more}'
+            f'<p class=note>Mined coins can be spent 100 blocks after the block that made them. Unconfirmed transactions '
+            f'show up here once they are in a block.</p></section>')
     return shell("Address", body, " / Address")
 
 
@@ -1595,7 +1691,8 @@ def explore(path, query):
         if kind == "tx":
             return "200", page_tx(ref.lower(), unq(qs["b"]).lower() if "b" in qs else None)
         if kind == "address":
-            return "200", page_address(ref)
+            pg = qs.get("page", "1")
+            return "200", page_address(ref, int(pg) if pg.isdigit() and len(pg) < 7 else 1)
         if not ref.isdigit() or len(ref) > 7:
             raise NotFound("not a round")
         return "200", page_round(int(ref))
