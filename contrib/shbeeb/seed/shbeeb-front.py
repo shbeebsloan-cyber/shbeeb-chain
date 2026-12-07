@@ -14,6 +14,7 @@ import base64
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import threading
@@ -43,26 +44,92 @@ def rpc(net, method, *params):
     return json.load(urllib.request.urlopen(req, timeout=5))["result"]
 
 
-def refresh():
-    for net in NETWORKS.values():
+MAIN = next(n for n in NETWORKS.values() if n[0] == "main")
+HISTORY = 720                 # recent blocks kept for the charts (one day at two minutes a block)
+chain = {}                    # height -> {hash, time, diff, ntx, size, work, miner}; replaced whole, never mutated
+rounds = {}                   # training round -> {commits, accepted, complete}
+
+
+def block_summary(h):
+    bh = rpc(MAIN, "getblockhash", h)
+    b = rpc(MAIN, "getblock", bh, 2)
+    outs = [o for o in b["tx"][0]["vout"] if o["value"] > 0]
+    best = max(outs, key=lambda o: o["value"]) if outs else None
+    return {"hash": bh, "time": b["time"], "diff": b["difficulty"], "ntx": len(b["tx"]), "size": b["size"],
+            "work": int(b["chainwork"], 16), "miner": best["scriptPubKey"].get("address") if best else None,
+            "reward": sum(o["value"] for o in outs)}
+
+
+def refresh_chain(tip):
+    global chain
+    new = {}
+    for h in range(tip, max(-1, tip - HISTORY - 1), -1):    # one extra block so every chart point has a previous one
+        old = chain.get(h)
+        if old and tip - h >= 6:
+            new[h] = old
+            continue
+        if old and old["hash"] == rpc(MAIN, "getblockhash", h):
+            new[h] = old
+            continue
+        new[h] = block_summary(h)
+    chain = new
+
+
+def refresh_rounds(cur):
+    global rounds
+    new = {}
+    for e in range(cur, max(-1, cur - 30), -1):
+        old = rounds.get(e)
+        if old and old["complete"]:
+            new[e] = old
+            continue
         try:
-            info = rpc(net, "getblockchaininfo")
-            tip = rpc(net, "getblockheader", info["bestblockhash"])
-            stats[net[0]] = {
-                "height": info["blocks"], "tip": info["bestblockhash"], "tip_time": tip["time"],
-                "difficulty": info["difficulty"], "peers": rpc(net, "getconnectioncount"),
-                "guesses_per_s": rpc(net, "getnetworkhashps", 120), "updated": int(time.time()),
-            }
-            try:
-                t = rpc(net, "gettraininginfo")
-                stats[net[0]]["training"] = {"round": t["epoch"], "first_height": t["first_height"],
-                                             "length": t["length"], "commits": len(t["commits"]),
-                                             "accepted": len(t["accepted"]), "model": t["base_model"],
-                                             "schedule": t.get("schedule"), "rule": t.get("schedule_rule")}
-            except Exception:
-                pass
+            t = rpc(MAIN, "gettraininginfo", e)
         except Exception:
-            stats.pop(net[0], None)
+            continue
+        new[e] = {"commits": len(t["commits"]), "accepted": len(t["accepted"]), "complete": t["complete"]}
+    rounds = new
+
+
+def refresh():
+    """Main network only: the test network's peers are still piped through, but the site doesn't show it."""
+    net = MAIN
+    try:
+        info = rpc(net, "getblockchaininfo")
+        tip = rpc(net, "getblockheader", info["bestblockhash"])
+        s = {
+            "height": info["blocks"], "tip": info["bestblockhash"], "tip_time": tip["time"],
+            "difficulty": info["difficulty"], "peers": rpc(net, "getconnectioncount"),
+            "guesses_per_s": rpc(net, "getnetworkhashps", 120), "updated": int(time.time()),
+            "size_on_disk": info.get("size_on_disk"), "chainwork": info.get("chainwork"),
+        }
+        try:
+            mp = rpc(net, "getmempoolinfo")
+            s["mempool"] = {"txs": mp["size"], "bytes": mp["bytes"]}
+            s["txcount"] = rpc(net, "getchaintxstats").get("txcount")
+            ni = rpc(net, "getnetworkinfo")
+            s["version"] = ni.get("subversion")
+        except Exception:
+            pass
+        try:
+            t = rpc(net, "gettraininginfo")
+            s["training"] = {"round": t["epoch"], "first_height": t["first_height"],
+                             "length": t["length"], "commits": len(t["commits"]),
+                             "accepted": len(t["accepted"]), "model": t["base_model"],
+                             "schedule": t.get("schedule"), "rule": t.get("schedule_rule"),
+                             "version": t.get("version", 1)}
+        except Exception:
+            pass
+        stats["main"] = s
+    except Exception:
+        stats.pop("main", None)
+        return
+    try:
+        refresh_chain(s["height"])
+        if s.get("training"):
+            refresh_rounds(s["training"]["round"])
+    except Exception:
+        pass
 
 
 async def refresher():
@@ -96,7 +163,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 "Iowan Old 
 .wrap{max-width:980px;margin:0 auto;padding:0 28px}
 header{border-bottom:1px solid var(--ink);padding:18px 0;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;
   letter-spacing:.08em;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}
-header nav a{margin-left:22px;color:var(--ink);text-decoration:none} header nav a:hover{color:var(--accent)}
+header nav a{margin-left:18px;color:var(--ink);text-decoration:none} header nav a:hover{color:var(--accent)}
 .brand{display:flex;align-items:center;gap:10px} .brand .mark{width:26px;height:26px}
 .hero{display:grid;grid-template-columns:1.35fr 1fr;gap:48px;align-items:center;padding:64px 0 44px}
 h1{font-size:clamp(44px,7vw,82px);line-height:.95;margin:0 0 22px;font-weight:600;letter-spacing:-.02em}
@@ -136,7 +203,8 @@ a{color:var(--accent)}
 @media (max-width:760px){.hero,.cols,.nets{grid-template-columns:1fr} .hero .mark{max-width:160px;justify-self:start;order:-1}
   .figs{grid-template-columns:1fr 1fr} .figs div:nth-child(3){border-left:0;padding-left:0}
   ol.steps,.dls{grid-template-columns:1fr} a.dl{border-left:0;border-top:1px solid var(--ink)} a.dl:first-child{border-top:0}
-  header nav{display:none}}
+  header{flex-wrap:wrap;gap:12px} header nav{width:100%;overflow-x:auto;white-space:nowrap;padding-bottom:4px}
+  header nav a{margin:0 18px 0 0} .cards{grid-template-columns:1fr} .fcols{grid-template-columns:1fr}}
 .crumbs{margin:34px 0 6px;font:13px ui-sans-serif,system-ui,sans-serif;color:var(--soft)}
 .crumbs a{color:var(--soft)}
 h1.page{font-size:clamp(30px,4.5vw,46px);line-height:1.1;margin:0 0 24px;word-break:break-all}
@@ -159,7 +227,42 @@ a.btn{display:inline-block;font:600 13px ui-sans-serif,system-ui,sans-serif;lett
 a.btn:hover{background:var(--accent)}
 .model{border:1px solid var(--ink);padding:18px 20px;margin:28px 0 0}
 .model h4{margin:0 0 6px;font-size:20px}
-.pager{display:flex;justify-content:space-between;font:14px ui-sans-serif,system-ui,sans-serif;margin:0 0 20px}
+header nav a.on{color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent);padding-bottom:4px}
+a.brand{color:inherit;text-decoration:none}
+section.first{padding-top:8px}
+.figs+.figs{border-top:0}
+h4.sub{font:600 13px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--soft);margin:0 0 12px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--ink);border-left:1px solid var(--rule)}
+a.card{display:block;padding:18px 20px 20px;border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);color:var(--ink);text-decoration:none}
+a.card:hover{background:#ebe6da} a.card b{display:block;font-size:22px;margin-bottom:4px}
+a.card span{display:block;color:var(--soft);font-size:15px} a.card em{display:block;margin-top:10px;font:13px ui-monospace,"SF Mono",Menlo,monospace;color:var(--accent);font-style:normal}
+figure.chartbox{margin:0 0 28px;min-width:0}
+figure.chartbox figcaption{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:6px}
+figure.chartbox figcaption b{font-size:19px} figure.chartbox figcaption span{color:var(--soft);font:13px ui-sans-serif,system-ui,sans-serif}
+svg.chart{width:100%;height:auto;display:block}
+svg.chart .grid{stroke:var(--rule);stroke-width:1} svg.chart .ax{font:11px ui-sans-serif,system-ui,sans-serif;fill:var(--soft)}
+svg.chart .bar{fill:var(--accent)} svg.chart .bar2{fill:#b9b09c}
+svg.chart .hitbox{fill:transparent} svg.chart .hit:hover .bar{fill:#7c2d12} svg.chart .hit:hover .hitbox{fill:rgba(22,20,15,.05)}
+svg.chart .line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
+svg.chart .area{fill:var(--accent);fill-opacity:.08}
+svg.chart .dot{fill:var(--accent);stroke:var(--paper);stroke-width:2;opacity:0} svg.chart .hit:hover .dot{opacity:1}
+svg.chart .ref{stroke:var(--ink);stroke-width:1;stroke-dasharray:4 3} svg.chart .refl{fill:var(--ink)}
+svg.chart .now{fill:var(--ink);stroke:var(--paper);stroke-width:2}
+.legend{font:13px ui-sans-serif,system-ui,sans-serif;color:var(--soft)} .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px;vertical-align:-1px}
+.legend i.k1{background:var(--accent)} .legend i.k2{background:#b9b09c}
+details{font:13px ui-sans-serif,system-ui,sans-serif;margin-top:6px} details summary{cursor:pointer;color:var(--soft)}
+.tscroll{max-height:280px;overflow:auto;margin-top:6px}
+.progress{position:relative;height:10px;background:#e4ded0;margin:14px 0 10px;border-radius:5px}
+.progress i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:5px}
+.progress b{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+.share{display:inline-block;width:120px;height:8px;background:#e4ded0;border-radius:4px;margin-right:10px;vertical-align:0;overflow:hidden}
+.share i{display:block;height:100%;background:var(--accent)} td.sharecell{white-space:nowrap}
+.fcols{display:grid;grid-template-columns:1fr 1.4fr 1.4fr;gap:28px} footer b{color:var(--ink)}
+footer a{color:var(--soft)}
+.pager{display:flex;justify-content:space-between;font:14px ui-sans-serif,system-ui,sans-serif;margin:0 0 20px}@media (max-width:1040px){header{flex-wrap:wrap;gap:12px} header nav{width:100%;overflow-x:auto;white-space:nowrap}
+  header nav a{margin:0 18px 0 0}}
+@media (max-width:760px){.cards,.fcols{grid-template-columns:1fr}}
+@media (min-width:761px) and (max-width:980px){.cards{grid-template-columns:1fr 1fr}}
 """
 DOWNLOAD_NAMES = [("macos", "macOS", "Apple silicon"), ("windows", "Windows", "10 and 11, x64"),
                   ("linux", "Linux", "x86-64, systemd")]
@@ -245,83 +348,452 @@ def schedule_text(t):
             f'{rule.get("patience", "?")} in a row without progress)')
 
 
-def network_block(name, s):
-    t = s.get("training")
-    train = ""
-    if t:
-        into = s["height"] - t["first_height"] + 1
-        phase = "trainers committing" if into <= t["length"] // 2 else "checkers verifying"
-        train = (f"<tr><th>Training round</th><td>{t['round']:,} &middot; block {min(into, t['length'])} of "
-                 f"{t['length']}, {phase}</td></tr>"
-                 + (f"<tr><th>Training phase</th><td>{schedule_text(t)}</td></tr>" if t.get("schedule") else "")
-                 + f"<tr><th>Commits this round</th><td>{t['commits']}</td></tr>"
-                 f"<tr><th>Current model</th><td class=mono>{t['model'][:16]}&hellip;</td></tr>")
-    return (f"<table class=net><caption>{'Main network' if name == 'main' else 'Test network'}</caption>"
-            f"<tr><th>Height</th><td>{s['height']:,}</td></tr>"
-            f"<tr><th>Last block</th><td>{ago(s['tip_time'])} ago</td></tr>"
-            f"<tr><th>Network speed</th><td>{fmt_speed(s['guesses_per_s'])} guesses/s</td></tr>"
-            f"<tr><th>Difficulty</th><td>{s['difficulty']:.6g}</td></tr>"
-            f"<tr><th>Seed peers</th><td>{s['peers']}</td></tr>{train}"
-            f"<tr><th>Tip</th><td class=mono>{html.escape(s['tip'])}</td></tr></table>")
+# ---------------------------------------------------------------- site pages (main network only)
+NAV = [("/", "Home"), ("/about", "The coin"), ("/training", "Training"), ("/mine", "Mine"), ("/network", "Network"),
+       ("/explorer", "Explorer"), ("/get-wallet", "Wallet"), ("/api", "API")]
+PAGES = {}                    # path -> function returning the page HTML
+HALVING = 1_050_000
+REWARD = 10
+TARGET = 120                  # seconds a block
 
 
-def page():
+def layout(title, body, active="", refresh=False, wide_title=None):
+    nav = "".join(f'<a href="{u}"{" class=on" if u == active else ""}>{n}</a>' for u, n in NAV)
+    meta = "<meta http-equiv=refresh content=60>" if refresh else ""
+    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>{html.escape(wide_title or title + " · Shbeeb Coin")}</title>
+<meta name=description content="Shbeeb Coin: a Bitcoin-style currency whose miners train an open AI model.">{meta}
+<style>{CSS}</style></head><body><div class=wrap>
+<header><a class=brand href="/">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a><nav>{nav}</nav></header>
+{body}
+<footer><div class=fcols><div><b>Shbeeb Coin</b><br>Experimental software without a security review. SHBC has no
+promised value; mine it because it's interesting.</div><div><b>Site</b><br>{" &middot; ".join(f'<a href="{u}">{n}</a>' for u, n in NAV)}</div>
+<div><b>This server</b><br>A seed node: an ordinary Shbeeb node that new nodes contact first. Main network only.
+Numbers update every 20 seconds. <a href="/api/status">JSON</a></div></div></footer>
+</div></body></html>"""
+
+
+def page_route(path, active=None, refresh=False):
+    def deco(fn):
+        PAGES[path] = (fn, active or path, refresh)
+        return fn
+    return deco
+
+
+# ---- numbers
+
+def blocks_asc():
+    return sorted(chain)
+
+
+def intervals(n):
+    """[(height, seconds since the previous block)] for the newest n blocks, oldest first."""
+    c = chain
+    hs = [h for h in sorted(c)[-n:] if h - 1 in c]
+    return [(h, c[h]["time"] - c[h - 1]["time"]) for h in hs]
+
+
+def rolling_speed(win=30):
+    c = chain
+    out = []
+    for h in sorted(c):
+        if h - win in c:
+            dt = max(1, c[h]["time"] - c[h - win]["time"])
+            out.append((h, (c[h]["work"] - c[h - win]["work"]) / dt))
+    return out
+
+
+def avg_interval(n):
+    iv = intervals(n)
+    if len(iv) < 2:
+        return None
+    hs = [h for h, _ in iv]
+    c = chain
+    return (c[hs[-1]]["time"] - c[hs[0] - 1]["time"]) / len(iv)
+
+
+def blocks_since(seconds):
+    now = time.time()
+    return sum(1 for v in list(chain.values()) if now - v["time"] <= seconds)
+
+
+def issued_sats(height):
+    """Coins created by blocks 1..height (the genesis output can't be spent)."""
+    total, h, era = 0, height, 0
+    start = 1
+    while start <= h and era < 64:
+        end = min(h, (era + 1) * HALVING - 1)
+        total += (end - start + 1) * ((REWARD * COIN) >> era)
+        start, era = (era + 1) * HALVING, era + 1
+    return total
+
+
+def cap_sats():
+    return issued_sats(64 * HALVING)
+
+
+def subsidy(height):
+    return (REWARD * COIN) >> (height // HALVING)
+
+
+def dur(s):
+    s = int(s)
+    if s < 120:
+        return f"{s} s"
+    if s < 7200:
+        return f"{s // 60} min"
+    if s < 172800:
+        return f"{s / 3600:.1f} h"
+    if s < 2 * 365 * 86400:
+        return f"{s / 86400:,.0f} days"
+    return f"{s / 31557600:.1f} years"
+
+
+def short_addr(a):
+    return (a[:10] + "…" + a[-6:]) if a and len(a) > 20 else (a or "?")
+
+
+# ---- charts: server-drawn SVG (pages run no scripts). Hover shows each mark's <title>; every chart has a table view.
+
+def nice(v):
+    if v <= 0:
+        return 1
+    e = 10 ** math.floor(math.log10(v))
+    for m in (1, 2, 2.5, 5, 10):
+        if v <= m * e:
+            return m * e
+    return 10 * e
+
+
+W, H, PL, PR, PT, PB = 640, 210, 52, 8, 10, 22
+
+
+def axes(top, fmt, xlabels):
+    out = []
+    for f in (0, .5, 1):
+        y = PT + (H - PT - PB) * (1 - f)
+        out.append(f'<line class=grid x1={PL} x2={W - PR} y1="{y:.1f}" y2="{y:.1f}"/>'
+                   f'<text class=ax x={PL - 6} y="{y + 4:.1f}" text-anchor=end>{html.escape(fmt(top * f))}</text>')
+    for frac, label in xlabels:
+        x = PL + (W - PL - PR) * frac
+        anchor = "start" if frac < .05 else "end" if frac > .95 else "middle"
+        out.append(f'<text class=ax x="{x:.1f}" y={H - 5} text-anchor={anchor}>{html.escape(label)}</text>')
+    return "".join(out)
+
+
+def svg_bars(vals, tips, fmt, xlabels, ref=None, ref_label="", stack=None):
+    """Bars oldest-first. stack: optional second list drawn as the bottom part of each bar (e.g. accepted of commits)."""
+    if not vals:
+        return '<p class=note>Not enough blocks yet.</p>'
+    top = nice(max(max(vals), ref or 0))
+    n = len(vals)
+    pw, ph = W - PL - PR, H - PT - PB
+    bw = pw / n
+    gap = 2 if bw > 6 else .6
+    out = [axes(top, fmt, xlabels)]
+    for i, v in enumerate(vals):
+        x = PL + i * bw
+        parts = [(stack[i], "bar"), (v - stack[i], "bar2")] if stack else [(v, "bar")]
+        y0 = PT + ph
+        rects = []
+        for part, cls in parts:
+            hh = ph * min(part, top) / top
+            if hh <= 0:
+                continue
+            rects.append(f'<rect class={cls} x="{x + gap / 2:.1f}" y="{y0 - hh:.1f}" width="{max(bw - gap, .6):.1f}" '
+                         f'height="{hh:.1f}" rx="{min(2, bw / 4):.1f}"/>')
+            y0 -= hh + (1 if stack else 0)
+        out.append(f'<g class=hit><title>{html.escape(tips[i])}</title><rect class=hitbox x="{x:.1f}" y={PT} '
+                   f'width="{bw:.1f}" height="{ph}"/>{"".join(rects)}</g>')
+    if ref:
+        y = PT + ph * (1 - ref / top)
+        out.append(f'<line class=ref x1={PL} x2={W - PR} y1="{y:.1f}" y2="{y:.1f}"/>'
+                   f'<text class="ax refl" x={W - PR - 4} y="{y - 5:.1f}" text-anchor=end>{html.escape(ref_label)}</text>')
+    return f'<svg class=chart viewBox="0 0 {W} {H}" role=img>{"".join(out)}</svg>'
+
+
+def svg_line(vals, tips, fmt, xlabels, mark=None, floor0=True):
+    if len(vals) < 2:
+        return '<p class=note>Not enough blocks yet.</p>'
+    top = nice(max(vals))
+    n = len(vals)
+    pw, ph = W - PL - PR, H - PT - PB
+    pts = [(PL + pw * i / (n - 1), PT + ph * (1 - min(v, top) / top)) for i, v in enumerate(vals)]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    area = f"{PL},{PT + ph} {line} {W - PR},{PT + ph}"
+    out = [axes(top, fmt, xlabels), f'<polygon class=area points="{area}"/><polyline class=line points="{line}"/>']
+    step = pw / (n - 1)
+    for i, (x, y) in enumerate(pts):
+        out.append(f'<g class=hit><title>{html.escape(tips[i])}</title><rect class=hitbox x="{x - step / 2:.1f}" y={PT} '
+                   f'width="{step:.1f}" height="{ph}"/><circle class=dot cx="{x:.1f}" cy="{y:.1f}" r="4"/></g>')
+    if mark is not None:
+        x, y = pts[mark]
+        out.append(f'<circle class=now cx="{x:.1f}" cy="{y:.1f}" r="5"/><text class="ax refl" x="{x + 8:.1f}" '
+                   f'y="{y - 8:.1f}">now</text>')
+    return f'<svg class=chart viewBox="0 0 {W} {H}" role=img>{"".join(out)}</svg>'
+
+
+def downsample(rows, n=180):
+    """Average consecutive rows down to at most n points: [(label_row, value)]."""
+    if len(rows) <= n:
+        return rows
+    k = math.ceil(len(rows) / n)
+    return [(rows[i + len(rows[i:i + k]) - 1][0], sum(v for _, v in rows[i:i + k]) / len(rows[i:i + k]))
+            for i in range(0, len(rows), k)]
+
+
+def figure(title, sub, svg, head, rows, legend=""):
+    table = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return (f'<figure class=chartbox><figcaption><b>{title}</b><span>{sub}</span>{legend}</figcaption>{svg}'
+            f'<details><summary>Show as table</summary><div class=tscroll><table class=list><tr>'
+            f'{"".join(f"<th>{h}</th>" for h in head)}</tr>{table}</table></div></details></figure>')
+
+
+def ago_label(t):
+    return "now" if time.time() - t < 90 else ago(t) + " ago"
+
+
+def fmt_secs(v):
+    return f"{v / 60:.0f} min" if v >= 600 else f"{v:.0f} s"
+
+
+def chart_intervals(n=120):
+    iv = intervals(n)
+    if not iv:
+        return figure("Time between blocks", "waiting for blocks", "", [], [])
+    c = chain
+    vals = [s for _, s in iv]
+    tips = [f"Block {h:,}: {fmt_secs(s)} after the one before" for h, s in iv]
+    xl = [(0, f"#{iv[0][0]:,}"), (1, f"#{iv[-1][0]:,}")]
+    avg = sum(vals) / len(vals)
+    svg = svg_bars(vals, tips, fmt_secs, xl, ref=TARGET, ref_label="target 2 min")
+    return figure("Time between blocks", f"last {len(iv)} blocks &middot; average {fmt_secs(avg)}", svg,
+                  ["Block", "Seconds", "Mined"], [(f'<a href="/block/{h}">{h:,}</a>', s, ago_label(c[h]["time"]))
+                                                  for h, s in reversed(iv)])
+
+
+def chart_speed():
+    rs = downsample(rolling_speed(30))
+    if len(rs) < 2:
+        return figure("Network speed", "waiting for blocks", "", [], [])
+    c = chain
+    vals = [v for _, v in rs]
+    tips = [f"Up to block {h:,}: {fmt_speed(v)} guesses/s" for h, v in rs]
+    xl = [(0, ago_label(c[rs[0][0]]["time"])), (1, "now")]
+    return figure("Network speed", "guesses per second, averaged over 30 blocks", svg_line(vals, tips, fmt_speed, xl),
+                  ["Up to block", "Guesses/s"], [(f"{h:,}", fmt_speed(v)) for h, v in reversed(rs)])
+
+
+def chart_difficulty():
+    c = chain
+    rows = downsample([(h, c[h]["diff"]) for h in sorted(c)])
+    if len(rows) < 2:
+        return figure("Difficulty", "waiting for blocks", "", [], [])
+    vals = [v for _, v in rows]
+    tips = [f"Block {h:,}: difficulty {v:.6g}" for h, v in rows]
+    xl = [(0, ago_label(c[rows[0][0]]["time"])), (1, "now")]
+    return figure("Difficulty", "retuned every block (ASERT)", svg_line(vals, tips, lambda v: f"{v:.3g}", xl),
+                  ["Block", "Difficulty"], [(f"{h:,}", f"{v:.6g}") for h, v in reversed(rows)])
+
+
+def chart_txs(n=120):
+    c = chain
+    hs = sorted(c)[-n:]
+    if not hs:
+        return figure("Transactions per block", "waiting for blocks", "", [], [])
+    vals = [c[h]["ntx"] - 1 for h in hs]
+    tips = [f"Block {h:,}: {c[h]['ntx'] - 1} transaction{'s' if c[h]['ntx'] != 2 else ''} besides the reward, {c[h]['size']:,} bytes"
+            for h in hs]
+    xl = [(0, f"#{hs[0]:,}"), (1, f"#{hs[-1]:,}")]
+    return figure("Transactions per block", f"last {len(hs)} blocks &middot; {sum(vals):,} besides block rewards",
+                  svg_bars(vals, tips, lambda v: f"{v:.0f}", xl),
+                  ["Block", "Transactions", "Bytes"], [(f'<a href="/block/{h}">{h:,}</a>', c[h]["ntx"] - 1, f'{c[h]["size"]:,}')
+                                                       for h in reversed(hs)])
+
+
+def chart_supply(height):
+    years = [i / 4 for i in range(0, 4 * 40 + 1)]
+    blocks_per_year = 31557600 / TARGET
+    vals = [issued_sats(int(y * blocks_per_year)) / COIN for y in years]
+    now_y = height / blocks_per_year
+    mark = min(range(len(years)), key=lambda i: abs(years[i] - now_y))
+    tips = [f"{2026 + y:.0f} (year {y:g}): {v:,.0f} SHBC" for y, v in zip(years, vals)]
+    xl = [(0, "2026"), (.25, "2036"), (.5, "2046"), (.75, "2056"), (1, "2066")]
+    fmt = lambda v: f"{v / 1e6:.0f}M" if v >= 1e6 else f"{v:,.0f}"
+    return figure("Supply over time", "coins in existence, if blocks keep a two-minute pace",
+                  svg_line(vals, tips, fmt, xl, mark=mark), ["Year", "SHBC"],
+                  [(f"{2026 + y:.0f}", f"{v:,.0f}") for y, v in zip(years[::4], vals[::4])])
+
+
+def chart_rounds():
+    rs = sorted(rounds)
+    if not rs:
+        return figure("Trainers per round", "no rounds yet", "", [], [])
+    vals = [rounds[e]["commits"] for e in rs]
+    acc = [min(rounds[e]["accepted"], rounds[e]["commits"]) for e in rs]
+    tips = [f"Round {e}: {rounds[e]['commits']} committed, {rounds[e]['accepted']} accepted"
+            f"{'' if rounds[e]['complete'] else ' (in progress)'}" for e in rs]
+    xl = [(0, f"round {rs[0]}"), (1, f"round {rs[-1]}")]
+    legend = ('<span class=legend><i class=k1></i>accepted <i class=k2></i>not accepted</span>')
+    return figure("Trainers per round", f"last {len(rs)} rounds", svg_bars(vals, tips, lambda v: f"{v:.0f}", xl, stack=acc),
+                  ["Round", "Committed", "Accepted", "State"],
+                  [(f'<a href="/round/{e}">{e}</a>', rounds[e]["commits"], rounds[e]["accepted"],
+                    "finished" if rounds[e]["complete"] else "in progress") for e in reversed(rs)], legend)
+
+
+def top_miners(n=10):
+    c = chain
+    hs = [h for h in sorted(c)[-HISTORY:] if h > 0]      # the genesis block pays no one
+    counts = {}
+    for h in hs:
+        a = c[h]["miner"]
+        counts[a] = counts.get(a, 0) + 1
+    total = len(hs) or 1
+    rows = []
+    for i, (a, k) in enumerate(sorted(counts.items(), key=lambda kv: -kv[1])[:n]):
+        who = f'<a class=mono href="/address/{html.escape(a)}">{html.escape(short_addr(a))}</a>' if a else "unknown"
+        rows.append(f'<tr><td class=num>{i + 1}</td><td>{who}</td><td class=num>{k:,}</td>'
+                    f'<td class=sharecell><span class=share><i style="width:{100 * k / total:.1f}%"></i></span>'
+                    f'{100 * k / total:.1f}%</td></tr>')
+    return (f'<table class=list><tr><th class=num>#</th><th>Paid to</th><th class=num>Blocks</th><th>Share</th></tr>'
+            f'{"".join(rows) or "<tr><td colspan=4 class=note>No blocks yet.</td></tr>"}</table>'
+            f'<p class=note>Last {len(hs):,} blocks, grouped by the address that got the largest coinbase output '
+            f'(a pool shows up as one address).</p>')
+
+
+def figs(items):
+    return "<div class=figs>" + "".join(f"<div><b>{v}</b><span>{k}</span></div>" for v, k in items) + "</div>"
+
+
+def latest_blocks(n=8):
+    c = chain
+    hs = sorted(c)[-n:][::-1]
+    who = lambda a: f'<a href="/address/{html.escape(a)}">{html.escape(short_addr(a))}</a>' if a else "?"
+    rows = "".join(f'<tr><td><a href="/block/{h}">{h:,}</a></td><td>{ago_label(c[h]["time"])}</td>'
+                   f'<td class=num>{c[h]["ntx"]}</td><td class=mono>{who(c[h]["miner"])}</td></tr>'
+                   for h in hs)
+    return (f'<table class=list><tr><th>Block</th><th>Mined</th><th class=num>Txs</th><th>Paid to</th></tr>{rows}</table>'
+            f'<p><a href="/explorer">All blocks in the explorer &rarr;</a></p>')
+
+
+STARTING = "<p class=note>The node is starting up; live numbers appear in a moment.</p>"
+
+
+# ---- pages
+
+@page_route("/", refresh=True)
+def page_home():
     m = stats.get("main")
     if m:
-        issued = m["height"] * 10   # 10 SHBC a block; the genesis output can't be spent
-        hero = (f"<div class=figs>"
-                f"<div><b>{m['height']:,}</b><span>blocks</span></div>"
-                f"<div><b>{issued:,}</b><span>SHBC issued</span></div>"
-                f"<div><b>{fmt_speed(m['guesses_per_s'])}</b><span>guesses / sec</span></div>"
-                f"<div><b>{ago(m['tip_time'])}</b><span>since last block</span></div></div>")
+        hero = figs([(f"{m['height']:,}", "blocks"), (f"{issued_sats(m['height']) // COIN:,}", "SHBC issued"),
+                     (fmt_speed(m["guesses_per_s"]), "guesses / sec"), (ago(m["tip_time"]), "since last block")])
+        t = m.get("training")
+        tr = (f"Round {t['round']:,}: {t['commits']} trainer{'s' if t['commits'] != 1 else ''} so far" if t else "Every 60 blocks")
+        avg = avg_interval(60)
+        cards = [("/about", "The coin", "Rules, supply and the halving schedule.",
+                  f"{issued_sats(m['height']) / cap_sats() * 100:.3f}% of all SHBC issued"),
+                 ("/training", "Proof of training", "How miners pay for an open AI model.", tr),
+                 ("/mine", "Start mining", "One download for Mac, Windows or Linux.", f"difficulty {m['difficulty']:.4g}"),
+                 ("/network", "Network", "Charts of speed, difficulty and block times.",
+                  f"average block {fmt_secs(avg)} lately" if avg else "live charts"),
+                 ("/explorer", "Explorer", "Every block, transaction and address.", f"tip {m['tip'][:12]}…"),
+                 ("/get-wallet", "Wallet &amp; exchange", "Hold six coins; swap SHBC peer to peer.", "web, Mac and Windows")]
+        live = (f'<section><h2>Live</h2><div class=cols>{chart_intervals(60)}<div><h4 class=sub>Latest blocks</h4>'
+                f'{latest_blocks(6)}</div></div></section>')
     else:
-        hero = "<p class=note>The node is starting up; live numbers appear in a moment.</p>"
-    nets = "".join(network_block(n, s) for n, s in stats.items()) or "<p class=note>Starting up.</p>"
+        hero, cards, live = STARTING, [], ""
+    grid = "".join(f'<a class=card href="{u}"><b>{t}</b><span>{d}</span><em>{x}</em></a>' for u, t, d, x in cards)
     links = download_links() or "<p class=note>Downloads are being rebuilt; check back shortly.</p>"
-    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><title>Shbeeb Coin (SHBC)</title>
-<meta name=description content="Shbeeb Coin: a Bitcoin-style currency whose miners train an open AI model.">
-<meta http-equiv=refresh content=60><style>
-{CSS}</style></head><body>
-<div class=wrap>
-<header><span class=brand>{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</span>
-<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="#wallet">Wallet</a><a href="/explorer">Explorer</a></nav></header>
-
-<div class=hero><div>
+    body = f"""<div class=hero><div>
 <h1>Mining that <em>teaches</em>.</h1>
 <p class=lede>Shbeeb Coin (SHBC) is a Bitcoin-style currency mined on ordinary graphics cards. The work that
 secures it is the same matrix math AI models run on, and part of every block reward goes to people who
 train the network's shared model.</p></div>
 {COIN_SVG.format(cells=COIN_CELLS)}</div>
 {hero}
+{live}
+<section><h2>Explore</h2><div class=cards>{grid}</div></section>
+<section id=mine><h2>Start mining</h2><h3>One download, a few minutes.</h3><div class=dls>{links}</div>
+<p class=note>Step by step, hardware and the pool: <a href="/mine">the mining page</a>.</p></section>
+<section id=wallet><h2>Wallet &amp; exchange</h2><div class=dls>{wallet_links()}</div>
+<p class=note>What it holds and how swaps work: <a href="/get-wallet">the wallet page</a>.</p></section>"""
+    return layout("Shbeeb Coin (SHBC)", body, "/", True, "Shbeeb Coin (SHBC)")
 
-<section id=coin><h2>The coin</h2><div class=cols><div>
+
+@page_route("/about")
+def page_about():
+    m = stats.get("main") or {}
+    h = m.get("height", 0)
+    nxt = (h // HALVING + 1) * HALVING
+    left = nxt - h
+    issued = issued_sats(h)
+    supply = (figs([(f"{issued // COIN:,}", "SHBC issued"), (f"{issued / cap_sats() * 100:.3f}%", "of the 21M cap"),
+                    (f"{subsidy(h) / COIN:g}", "SHBC a block now"), (f"{left:,}", "blocks to next halving")])
+              + f'<div class=progress title="{issued / cap_sats() * 100:.3f}% issued"><i style="width:{max(.4, issued / cap_sats() * 100):.2f}%"></i></div>'
+              + f'<p class=note>The next halving, at block {nxt:,}, is about {dur(left * TARGET)} away '
+                f'(around {time.strftime("%B %Y", time.gmtime(time.time() + left * TARGET))}); the reward then drops to '
+                f'{subsidy(nxt) / COIN:g} SHBC.</p>')
+    eras = "".join(f'<tr><td>{e + 1}</td><td>{e * HALVING:,}–{(e + 1) * HALVING - 1:,}</td><td class=num>{(REWARD * COIN >> e) / COIN:g}</td>'
+                   f'<td class=num>{issued_sats((e + 1) * HALVING - 1) / COIN:,.0f}</td><td>{2026 + 4 * e}–{2030 + 4 * e}</td></tr>'
+                   for e in range(6))
+    body = f"""<h1 class=page>The coin</h1>
+<section class=first><div class=cols><div>
 <h3>Bitcoin's rules, a graphics card's work.</h3>
 <p>Shbeeb Chain is a fork of Bitcoin Core. Same 21 million cap, same halvings, same wallets and addresses
 you'd expect. What changes is the proof of work: <b>ShbeebHash</b>, a large integer matrix multiply that
 runs well on NVIDIA, AMD, Intel and Apple GPUs and gives ASICs nothing to grab onto.</p>
 <p>Difficulty is retuned every block, so the chain keeps a steady two-minute pace whether ten machines are
-mining or ten thousand.</p></div>
+mining or ten thousand.</p>
+<p>A quarter of every block reward goes to <a href="/training">trainers</a>, the people improving the network&rsquo;s
+shared AI model, and the rest to the miner who found the block.</p></div>
 <dl class=spec>
 <dt>Ticker</dt><dd>SHBC</dd>
 <dt>Supply cap</dt><dd>21,000,000</dd>
-<dt>Block reward</dt><dd>10 SHBC</dd>
-<dt>Halving</dt><dd>every 1,050,000 blocks (~4 yr)</dd>
+<dt>Block reward</dt><dd>{subsidy(h) / COIN:g} SHBC (a quarter pays trainers)</dd>
+<dt>Halving</dt><dd>every {HALVING:,} blocks (~4 yr)</dd>
 <dt>Block time</dt><dd>2 minutes</dd>
 <dt>Proof of work</dt><dd>ShbeebHash (GPU)</dd>
 <dt>Difficulty</dt><dd>ASERT, every block</dd>
+<dt>Coinbase maturity</dt><dd>100 blocks</dd>
 <dt>Addresses</dt><dd>shb1&hellip;</dd>
 <dt>Launched</dt><dd>7 December 2026</dd>
 </dl></div></section>
+<section><h2>Supply</h2>{supply}{chart_supply(h)}
+<table class=list><tr><th>Era</th><th>Blocks</th><th class=num>SHBC a block</th><th class=num>Issued by the end</th><th>About</th></tr>{eras}</table></section>
+<section><h2>How a block is made</h2><ol class=steps>
+<li>Miners take a block template from their node and run ShbeebHash: multiply big integer matrices built from the
+header, then hash the result. A low enough hash wins.</li>
+<li>The winning block pays its finder and the trainers of a recent round, and every node checks the work for itself.</li>
+<li>The next block&rsquo;s difficulty moves up if blocks came faster than two minutes, down if slower.</li></ol></section>"""
+    return layout("The coin", body, "/about")
 
-<section id=training><h2>Proof of training</h2><div class=cols><div>
+
+@page_route("/training")
+def page_training():
+    m = stats.get("main") or {}
+    t = m.get("training")
+    status = ""
+    if t:
+        into = min(m["height"] - t["first_height"] + 1, t["length"])
+        phase = "trainers committing" if into <= t["length"] // 2 else "checkers verifying"
+        status = (figs([(f"{t['round']:,}", "current round"), (f"{into} / {t['length']}", "blocks in"),
+                        (f"{t['commits']}", "commits so far"), (phase, "phase")])
+                  + f'<div class=progress title="{into} of {t["length"]} blocks"><i style="width:{100 * into / t["length"]:.1f}%"></i>'
+                    f'<b style="left:50%"></b></div><p class=note>The mark is the halfway point: commits close there and '
+                    f'checking starts. '
+                  + (f'Training phase: {schedule_text(t)}.' if t.get("schedule") else "")
+                  + f' <a href="/round/{t["round"]}">This round in the explorer &rarr;</a></p>')
+    body = f"""<h1 class=page>Proof of training</h1>
+<section class=first><h2>Now</h2>{status or STARTING}{model_box()}</section>
+<section>{chart_rounds()}</section>
+<section><h2>How it works</h2><div class=cols><div>
 <h3>A quarter of each reward pays for real training.</h3>
 <p>Every 60 blocks is a training round. Trainers take the current model, run an exact, reproducible training
 pass on their GPU or CPU, and commit a fingerprint of the result on chain. Other trainers are then randomly
-paired to re-run a slice of that work and check it.</p></div><div>
+paired to re-run a slice of that work and check it.</p>
 <p>Trainers whose work checks out split 25% of the next round's block rewards, and the best-scoring model
 becomes the starting point for the next round. Because training is done in integers, a Mac, a Windows
-PC and a Linux server produce bit-for-bit identical results.</p>
+PC and a Linux server produce bit-for-bit identical results.</p></div><div>
 <p><b>It moves on by itself.</b> Every node measures each round&rsquo;s verified score. When the model stops
 improving, the network switches from pretraining to fine-tuning (same weights, a focused text set, half the
 learning rate), and when that levels off it moves on to the next model in the schedule. No vote or developer
@@ -332,40 +804,139 @@ bond; a jury of the next round&rsquo;s trainers replays it. Honest trainers get 
 pay. A cheater loses theirs to whoever caught them; a trainer failed unfairly can appeal and still be paid; a
 dispute that turns out wrong loses its bond. The trainer app does all of this on its own.</p>
 <p class=note>Checkers must reveal a value they can only get by redoing the training, each trainer gets up to
-three checkers, and checkers who fake or grief go unpaid.</p></div></div>{model_box()}</section>
+three checkers, and checkers who fake or grief go unpaid.</p></div></div></section>"""
+    return layout("Proof of training", body, "/training")
 
-<section id=mine><h2>Start mining</h2>
-<h3>One download, a few minutes.</h3>
+
+@page_route("/mine")
+def page_mine():
+    m = stats.get("main") or {}
+    links = download_links() or "<p class=note>Downloads are being rebuilt; check back shortly.</p>"
+    calc = ""
+    if m.get("guesses_per_s"):
+        net = m["guesses_per_s"]
+        rows = []
+        for g in (1e3, 1e4, 1e5, 1e6):
+            share = g / (net + g)
+            per_day = 86400 / TARGET * share
+            rows.append(f'<tr><td>{fmt_speed(g)} guesses/s</td><td class=num>{share * 100:.2f}%</td>'
+                        f'<td class=num>{dur(TARGET / share)}</td><td class=num>{per_day * subsidy(m["height"]) * .75 / COIN:,.2f} SHBC</td></tr>')
+        calc = (f'<section><h2>What to expect</h2><p>The network makes {fmt_speed(net)} guesses a second right now. '
+                f'Solo, your share of blocks is your speed over the network&rsquo;s:</p>'
+                f'<table class=list><tr><th>Your speed</th><th class=num>Share</th><th class=num>A block every</th>'
+                f'<th class=num>Miner pay a day (75%)</th></tr>{"".join(rows)}</table>'
+                f'<p class=note>Averages only; luck swings a lot. The miner gets 75% of each block&rsquo;s reward. The miner '
+                f'prints your real speed. Numbers update with the network.</p></section>')
+    body = f"""<h1 class=page>Start mining</h1>
+<section class=first><h3>One download, a few minutes.</h3>
 <ol class=steps>
 <li>Download the package for your computer and unzip it.</li>
 <li>Run the installer inside. It starts a node in the background and creates your wallet.</li>
 <li>Copy the mining command it prints. Optionally start the trainer too.</li>
 </ol>
-<div class=dls>{links}</div>
+<div class=dls>{links}</div></section>
+{calc}
+<section><h2>Hardware</h2><div class=cols><div>
+<p><b>Any modern graphics card.</b> ShbeebHash is integer matrix math, so NVIDIA, AMD, Intel and Apple GPUs all work.
+The CPU path works too, just slower.</p>
+<p><b>No special hardware wins.</b> The work changes with every header, so there&rsquo;s nothing to bake into a chip.</p></div><div>
+<p><b>Mined coins wait 100 blocks</b> (about three hours) before they can be spent.</p>
+<p><b>Training is separate.</b> The trainer earns from the 25% trainer share and runs alongside mining or on its own.
+See <a href="/training">proof of training</a>.</p></div></div></section>
+<section><h2>Pool or solo</h2>
+<p>Solo mining pays you the whole miner share when you find a block. To share blocks with others, point the miner at the
+<a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> and pick solo or public mode.</p>
 <p class=note>Your node finds the network on its own through this seed. To add it by hand:
 <code>addnode=3.144.30.100:80</code></p>
-<p class=note>Rather share blocks with others? Point the miner at the
-<a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> and pick solo or public mode.
-More of my projects, including the Shbeeb AI desktop app and web chat, are at
-<a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p>
-</section>
+<p class=note>More projects, including the Shbeeb AI desktop app and web chat, are at
+<a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p></section>"""
+    return layout("Start mining", body, "/mine")
 
-<section id=wallet><h2>Wallet &amp; exchange</h2>
-<h3>Hold SHBC, BTC, ETH, BNB, TRX and SOL, and trade SHBC with other people.</h3>
-<p>The Shbeeb Wallet keeps your keys on your own device, made from one 12-word recovery phrase. Its exchange uses
-atomic swaps: both sides lock coins under the same secret, so either both payments happen or both get refunded.
-Offers live on the Shbeeb chain itself; nobody runs an order book or holds anyone&rsquo;s coins.</p>
+
+@page_route("/network", refresh=True)
+def page_network():
+    m = stats.get("main")
+    if not m:
+        return layout("Network", f"<h1 class=page>Network</h1>{STARTING}", "/network", True)
+    a1, a24 = avg_interval(30), avg_interval(HISTORY)
+    mp = m.get("mempool") or {}
+    top = figs([(f"{m['height']:,}", "height"), (fmt_speed(m["guesses_per_s"]), "guesses / sec"),
+                (f"{m['difficulty']:.4g}", "difficulty"), (ago(m["tip_time"]), "since last block")])
+    more = figs([(fmt_secs(a1) if a1 else "–", "avg block, last 30"), (fmt_secs(a24) if a24 else "–", f"avg block, last {min(len(chain), HISTORY)}"),
+                 (f"{blocks_since(86400):,}", "blocks in 24 h"), (f"{mp.get('txs', 0):,}", "waiting txs (mempool)")])
+    more2 = figs([(f"{m['txcount']:,}" if m.get("txcount") else "–", "transactions ever"),
+                  (f"{m['size_on_disk'] / 1e6:,.1f} MB" if m.get("size_on_disk") else "–", "chain size"),
+                  (f"{m['peers']}", "seed peers"), (f"{issued_sats(m['height']) // COIN:,}", "SHBC issued")])
+    body = (f'<h1 class=page>Network</h1><section class=first>{top}{more}{more2}</section>'
+            f'<section><h2>Blocks</h2><div class=cols>{chart_intervals(120)}{chart_txs(120)}</div></section>'
+            f'<section><h2>Mining</h2><div class=cols>{chart_speed()}{chart_difficulty()}</div></section>'
+            f'<section><h2>Who&rsquo;s finding blocks</h2>{top_miners()}</section>'
+            f'<section><h2>This node</h2><table class=net>'
+            f'<tr><th>Software</th><td class=mono>{html.escape(m.get("version") or "?")}</td></tr>'
+            f'<tr><th>Tip</th><td class=mono><a href="/block/{m["tip"]}">{m["tip"]}</a></td></tr>'
+            f'<tr><th>Tip mined</th><td>{when(m["tip_time"])}</td></tr>'
+            f'<tr><th>Mempool</th><td>{mp.get("txs", 0):,} transactions, {mp.get("bytes", 0):,} bytes</td></tr>'
+            f'<tr><th>Updated</th><td>{ago(m["updated"])} ago</td></tr></table></section>')
+    return layout("Network", body, "/network", True)
+
+
+@page_route("/get-wallet")
+def page_get_wallet():
+    try:
+        offers = len(wallet_api().index.offers(int(time.time())))
+    except Exception:
+        offers = None
+    coins = [("Shbeeb Coin", "SHBC", "hold, send, swap"), ("Bitcoin", "BTC", "hold, send, swap with SHBC"),
+             ("Ethereum", "ETH", "hold, send; swaps when the contract is live"),
+             ("BNB Smart Chain", "BNB", "hold, send; swaps when the contract is live"),
+             ("TRON", "TRX", "hold, send; swaps when the contract is live"), ("Solana", "SOL", "hold, send; swaps later")]
+    rows = "".join(f"<tr><td>{n}</td><td class=mono>{t}</td><td>{w}</td></tr>" for n, t, w in coins)
+    body = f"""<h1 class=page>Wallet &amp; exchange</h1>
+<section class=first><h3>Hold SHBC, BTC, ETH, BNB, TRX and SOL, and trade SHBC with other people.</h3>
+<p>The Shbeeb Wallet keeps your keys on your own device, made from one 12-word recovery phrase. Already mining?
+It can also use your node wallet&rsquo;s keys, so your node&rsquo;s first address and its coins show up.</p>
 <div class=dls>{wallet_links()}</div>
-<p class=note>SHBC/BTC trading is open now. ETH, BNB and TRX open when their swap contracts are deployed; SOL swaps
-come later (SOL already works for holding and sending). Keep the wallet open while your offers are up.</p>
+{figs([(str(offers) if offers is not None else "–", "open swap offers"), ("6", "coins"), ("0", "servers holding your keys"), ("24 h", "longest refund wait")])}
 </section>
+<section><h2>Coins</h2><table class=list><tr><th>Coin</th><th>Ticker</th><th>In the wallet</th></tr>{rows}</table></section>
+<section><h2>How a swap works</h2><ol class=steps>
+<li>A maker posts an offer on the Shbeeb chain itself. Nobody runs an order book.</li>
+<li>The taker locks their coins under a secret&rsquo;s fingerprint, refundable after 24 hours; the maker locks theirs,
+refundable after 8.</li>
+<li>Claiming one side reveals the secret, which unlocks the other. Either both payments happen or both are refunded.</li>
+</ol><p class=note>Keep the wallet open while your offers are up. SHBC is experimental and has no promised value.</p></section>"""
+    return layout("Wallet & exchange", body, "/get-wallet")
 
-<section id=network><h2>Network</h2><div class=nets>{nets}</div></section>
 
-<footer>Shbeeb Coin is experimental software and has not had a security review. SHBC has no promised value;
-mine it because it's interesting. This page is served by a seed node: an ordinary Shbeeb node that new
-nodes contact first. Numbers refresh every minute. <a href="/api/status">JSON</a></footer>
-</div></body></html>"""
+@page_route("/api")
+def page_api():
+    eps = [("GET", "/api/status", "Network numbers: height, tip, difficulty, guesses/s, peers, mempool, training round."),
+           ("GET", "/api/chain", f"The last {HISTORY} blocks: height, time, difficulty, transactions, size, paid-to address."),
+           ("GET", "/api/address/&lt;address&gt;", "Balance and up to 100 newest unspent outputs of one address."),
+           ("GET", "/api/w/tip", "Height, median time and a suggested fee rate (sat/vB)."),
+           ("GET", "/api/w/utxos/&lt;address&gt;", "Unspent outputs of one address, mempool included."),
+           ("POST", "/api/w/utxos", "Same for many addresses: body is a JSON list of up to 1,000."),
+           ("POST", "/api/w/broadcast", "Send a signed raw transaction (hex body). Returns its txid."),
+           ("GET", "/api/w/tx/&lt;txid&gt;", "One transaction, with confirmations."),
+           ("GET", "/api/w/offers", "Open swap offers posted on chain."),
+           ("GET", "/api/w/swap/&lt;offer txid&gt;", "State of one swap."),
+           ("GET", "/downloads/&lt;file&gt;", "Node, miner and wallet packages."),
+           ("GET", "/model/&lt;fingerprint&gt;.bin", "A shared training model, by its SHA256.")]
+    rows = "".join(f'<tr><td class=mono>{m}</td><td class=mono>{p}</td><td>{d}</td></tr>' for m, p, d in eps)
+    body = f"""<h1 class=page>API</h1>
+<section class=first><p>Everything this site shows is open JSON, read straight from this seed&rsquo;s own main-network node.
+No key needed; responses allow any origin. Please stay under about {EXPLORER_PER_MIN} explorer and {WALLET_PER_MIN}
+wallet requests a minute.</p>
+<table class=list><tr><th>Method</th><th>Path</th><th>Returns</th></tr>{rows}</table>
+<p class=note>Example: <code>curl -s https://sloan-shbeeb.tail4a894c.ts.net/coin/api/status</code></p></section>"""
+    return layout("API", body, "/api")
+
+
+def api_chain():
+    c = chain
+    return {"height": stats.get("main", {}).get("height"),
+            "blocks": [{"height": h, "hash": c[h]["hash"], "time": c[h]["time"], "difficulty": c[h]["diff"],
+                        "txs": c[h]["ntx"], "size": c[h]["size"], "paid_to": c[h]["miner"]} for h in sorted(c, reverse=True)]}
 
 
 # ---------------------------------------------------------------- block explorer (main network)
@@ -428,15 +999,7 @@ def main_rpc(method, *params):
 
 
 def shell(title, body, crumbs=""):
-    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Shbeeb Coin</title>
-<style>{CSS}</style></head><body><div class=wrap>
-<header><a class=brand href="/" style="color:inherit;text-decoration:none">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a>
-<nav><a href="/">Home</a><a href="/explorer">Explorer</a><a href="/wallet/">Wallet</a><a href="/#mine">Mine</a></nav></header>
-<p class=crumbs><a href="/explorer">Explorer</a>{crumbs}</p>
-{body}
-<footer>Main network explorer, read straight from this seed's own node. <a href="/api/status">JSON</a></footer>
-</div></body></html>"""
+    return layout(title, f'<p class=crumbs><a href="/explorer">Explorer</a>{crumbs}</p>{body}', "/explorer")
 
 
 def search_form(q=""):
@@ -880,8 +1443,11 @@ async def serve_http(first, reader, writer):
             out = respond("302 Found", b"", "text/plain", f"Location: {res[1]}\r\n")
         else:
             out = respond("200 OK" if res[0] == "200" else "404 Not Found", res[1].encode())
-    elif path == "/":
-        out = respond("200 OK", page().encode())
+    elif path in PAGES or (path.endswith("/") and path[:-1] in PAGES):
+        fn = PAGES[path if path in PAGES else path[:-1]][0]
+        out = respond("200 OK", (await asyncio.to_thread(fn)).encode())
+    elif path == "/api/chain":
+        out = respond("200 OK", json.dumps(api_chain()).encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
     elif path == "/api/status":
         out = respond("200 OK", json.dumps(stats).encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
     elif path.startswith("/downloads/") and path[11:] in downloads():
