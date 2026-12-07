@@ -311,9 +311,13 @@ PC and a Linux server produce bit-for-bit identical results.</p>
 improving, the network switches from pretraining to fine-tuning (same weights, a focused text set, half the
 learning rate), and when that levels off it moves on to the next model in the schedule. No vote or developer
 key is involved: every node reaches the same answer from the chain.</p>
-<p class=note>Rules v2: a checker must reveal a value it can only get by redoing the training, each trainer
-gets up to three checkers, and checkers who fake or grief go unpaid. Not yet: deposits that can be lost, and
-on-chain disputes of verdicts.</p></div></div>{model_box()}</section>
+<p><b>From block 1,800: deposits and disputes.</b> Each training commit puts down a 10 SHBC deposit, and a
+round&rsquo;s pay arrives two rounds later instead of one. In between, anyone can dispute a commit for a 1 SHBC
+bond; a jury of the next round&rsquo;s trainers replays it. Honest trainers get their deposit back with their
+pay. A cheater loses theirs to whoever caught them; a trainer failed unfairly can appeal and still be paid; a
+dispute that turns out wrong loses its bond. The trainer app does all of this on its own.</p>
+<p class=note>Checkers must reveal a value they can only get by redoing the training, each trainer gets up to
+three checkers, and checkers who fake or grief go unpaid.</p></div></div>{model_box()}</section>
 
 <section id=mine><h2>Start mining</h2>
 <h3>One download, a few minutes.</h3>
@@ -415,8 +419,14 @@ def describe_data(hexdata):
     d = bytes.fromhex(hexdata)
     if d[:4] == b"SHBT" and len(d) >= 10:
         epoch = int.from_bytes(d[6:10], "little")
-        kind = {b"C": "commit", b"V": "verdict"}.get(d[5:6], "message")
+        kind = {b"C": "commit", b"V": "verdict", b"D": "dispute"}.get(d[5:6], "message")
+        if kind == "dispute" and len(d) >= 42:
+            return (f'Training dispute against commit <a class=mono href="/tx/{d[10:42].hex()}">{d[10:42].hex()[:16]}…</a> '
+                    f'of <a href="/round/{epoch}">round {epoch}</a>, judged in <a href="/round/{epoch + 1}">round {epoch + 1}</a>', epoch)
         return (f'Training {kind} for <a href="/round/{epoch}">round {epoch}</a> (rules v{d[4]})', epoch)
+    if d == b"SHBD":
+        return ("Burned deposit or dispute bond (proof of training v3; returned by a later block reward if the trainer "
+                "ends in good standing or the dispute wins)", None)
     return (f"Data: <span class=mono>{html.escape(hexdata[:120])}{'…' if len(hexdata) > 120 else ''}</span>", None)
 
 
@@ -434,8 +444,17 @@ def tx_kind(tx):
     for o in tx["vout"]:
         hx = op_return_hex(o["scriptPubKey"])
         if hx and hx.startswith("53484254"):
-            return f'<span class=tag>training {"commit" if hx[10:12] == "43" else "verdict"}</span>'
+            return f'<span class=tag>training {({"43": "commit", "44": "dispute"}).get(hx[10:12], "verdict")}</span>'
     return ""
+
+
+def final_of(e):
+    """v3: (round e's final result from round e+1, or None while round e+1 is still running)."""
+    try:
+        n = main_rpc("gettraininginfo", e + 1)
+    except NotFound:
+        return None
+    return n.get("final_prev") if n.get("complete") else None
 
 
 def addr_of(spk):
@@ -464,7 +483,13 @@ def page_explorer():
             t = main_rpc("gettraininginfo", e)
         except NotFound:
             continue
-        state = "in progress" if not t["complete"] else f'{len(t["accepted"])} paid'
+        if not t["complete"]:
+            state = "in progress"
+        elif t.get("version", 1) >= 3:
+            fin = final_of(e)
+            state = f'{len(fin["paid"])} paid' if fin else f'{len(t["accepted"])} accepted, final after round {e + 1}'
+        else:
+            state = f'{len(t["accepted"])} paid'
         rounds.append(f'<tr><td><a href="/round/{e}">Round {e}</a></td><td>{t["first_height"]:,}–{t["first_height"] + L - 1:,}</td>'
                       f'<td class=num>{len(t["commits"])}</td><td>{state}</td>'
                       f'<td class=mono>{t["next_model"][:16]}…</td></tr>')
@@ -579,17 +604,50 @@ def page_address(a):
     return shell("Address", body, " / Address")
 
 
+def disputes_html(t, e, short):
+    """v3: disputes posted in round e against round e-1's commits, with each jury's checks."""
+    if not t.get("disputes"):
+        return ""
+    fin = t.get("final_prev") if t["complete"] else None    # this round made round e-1 final
+    rows = []
+    for d in t["disputes"]:
+        jury = " ".join(f'<span class="tag {"ok" if st == "pass" else "bad" if st in ("fail", "forged") else "dim"}">'
+                        f'{short.get(j[0], "?")} {st}</span>' for j, st in zip(d["jury"], d["jury_checks"]))
+        decision = ("" if "good" not in d else "honest" if d["good"] else "fake")
+        outcome = fin["outcomes"].get(d["target"], "") if fin else ""
+        rows.append(f'<tr><td><a class=mono href="/tx/{d["target"]}">{d["target"][:16]}…</a> '
+                    f'<span class=note>(round {e - 1})</span></td><td>{jury or "<span class=note>no jury</span>"}</td>'
+                    f'<td>{decision}{f" &middot; dispute {outcome}" if outcome else ""}</td>'
+                    f'<td class=num>{amt(d["bond"])}</td></tr>')
+    return (f'<section><h2>Disputes judged this round</h2><table class=list><tr><th>Disputed commit</th>'
+            f'<th>Jury (trainers of this round)</th><th>Decision</th><th class=num>Bond</th></tr>{"".join(rows)}</table>'
+            f'<p class=note>A dispute says a commit of round {e - 1} was fake (or, for one that was failed, that it was '
+            f'honest). Jurors replay slices of it; most passes means honest. A winning dispute gets its bond back, plus the '
+            f'cheater\'s deposit if the commit had been accepted; a losing one loses its bond.</p></section>')
+
+
 def page_round(e):
     t = main_rpc("gettraininginfo", e)
     L = t["length"]
     accepted = set(t["accepted"])
+    v3 = t.get("version", 1) >= 3
+    fin = final_of(e) if v3 and t["complete"] else None
+    paid_set = set(fin["paid"]) if fin else (set() if v3 else accepted)
     short = {c["txid"]: f'T{i + 1}' for i, c in enumerate(t["commits"])}
     rows = []
     for c in t["commits"]:
         checks = " ".join(
             f'<span class="tag {"ok" if k["status"] == "pass" else "bad" if k["status"] in ("fail", "forged") else "dim"}">'
             f'{short.get(k["checker"], "?")} {k["status"]}</span>' for k in c.get("checks", []))
-        paid = '<span class="tag ok">paid</span>' if c["txid"] in accepted else ""
+        paid = ('<span class="tag ok">paid</span>' if c["txid"] in paid_set else
+                '<span class="tag dim">accepted</span>' if v3 and not fin and c["txid"] in accepted else "")
+        if fin and c["txid"] in fin.get("outcomes", {}):
+            oc, was = fin["outcomes"][c["txid"]], c["txid"] in accepted
+            label = {("won", True): ("bad", "found fake"), ("lost", True): ("ok", "dispute failed"),
+                     ("won", False): ("ok", "appeal won"), ("lost", False): ("bad", "appeal lost")}.get((oc, was), ("dim", "no jury"))
+            paid += f'<span class="tag {label[0]}">{label[1]}</span>'
+        if v3 and c.get("deposit"):
+            paid += f'<span class="tag dim">deposit {amt(c["deposit"])}</span>'
         rows.append(f'<tr><td><b>{short[c["txid"]]}</b> <a class=mono href="/tx/{c["txid"]}">{c["txid"][:16]}…</a>{paid}</td>'
                     f'<td>{checks or "<span class=note>no checks assigned</span>"}</td>'
                     f'<td class=num>{c.get("score", 0) or ""}</td></tr>')
@@ -609,8 +667,16 @@ def page_round(e):
                + '</td></tr>' if t.get("schedule") else "") +
             f'<tr><th>Trained from</th><td class=mono>{t["base_model"]}</td></tr>'
             f'<tr><th>Model after</th><td class=mono>{t["next_model"]}<br>{model_download(t["next_model"])}</td></tr>'
-            f'<tr><th>Trainers paid</th><td>{len(accepted)} of {len(t["commits"])}'
-            f'{" (each gets a share of 25% of every block reward next round)" if accepted else ""}</td></tr></table>'
+            + (f'<tr><th>Trainers paid</th><td>{len(accepted)} of {len(t["commits"])}'
+               f'{" (each gets a share of 25% of every block reward next round)" if accepted else ""}</td></tr></table>'
+               if not v3 else
+               f'<tr><th>Trainers paid</th><td>'
+               + (f'{len(paid_set)} of {len(t["commits"])}, final (each gets a share of 25% of every block reward in '
+                  f'round {e + 2}, and its deposit back in that round\'s first block)' if fin else
+                  f'{len(accepted)} of {len(t["commits"])} accepted so far; final when round {e + 1} ends '
+                  f'(anyone can dispute a commit during round {e + 1}\'s first half)')
+               + '</td></tr></table>') +
+            disputes_html(t, e, short) +
             f'<section><h2>Trainers</h2><table class=list><tr><th>Commit</th><th>Checks by other trainers</th>'
             f'<th class=num>Score</th></tr>{"".join(rows) or "<tr><td colspan=3 class=note>No trainers committed this round.</td></tr>"}'
             f'</table><p class=note>A pass only counts if the checker revealed a value it could get only by redoing the '

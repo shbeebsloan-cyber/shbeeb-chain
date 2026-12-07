@@ -293,6 +293,13 @@ class Ledger:
 
     def round(self, e):
         """Everything about round e. Only cached once the round is finished on the current chain."""
+        # Fill the cache oldest first, so each round finds the one before it cached (no recursion per round,
+        # which would hit Python's recursion limit on a long chain).
+        k = e - 1
+        while k >= 0 and k not in self.rounds:
+            k -= 1
+        for j in range(k + 1, e - 1):
+            self.round(j)
         L, half = self.p["L"], self.p["L"] // 2
         tip = self.rpc("getblockcount")
         end_hash = self.rpc("getblockhash", (e + 1) * L - 1) if tip >= (e + 1) * L - 1 else None

@@ -40,6 +40,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(HERE, "..", "..", "..", "build", "bin"))
     ap.add_argument("--python-only", action="store_true", help="the node doesn't know the v3 rules yet")
+    ap.add_argument("--keep", action="store_true", help="leave the node running and its data in place (prints where)")
     a = ap.parse_args()
     L = P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["V3"] = FIRST * L
@@ -234,7 +235,12 @@ def main():
             print("after a node restart the ledger and payouts are the same")
             print("node's ledger, disputes, juries, final results and coinbase rules matched the reference")
         print("PASS")
+        if a.keep:
+            print(f"KEEP datadir={d} rpcport={E.RPCPORT} rounds={R1}-{R4}")
+            return
     finally:
+        if a.keep:
+            return
         try:
             rpc("stop")
         except Exception:
