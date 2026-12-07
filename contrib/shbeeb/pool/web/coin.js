@@ -125,8 +125,43 @@
     if (saved && !q) { $("addr").value = saved; look(saved); }
   }
 
+  // Start page: put the signed-in miner's saved address into the command, and copy it with one click.
+  async function start() {
+    const addr = $("cmd-addr"), note = $("cmd-note"), copy = $("copy");
+    if (!addr) return;
+    copy.hidden = false;
+    copy.addEventListener("click", async () => {
+      const text = $("cmd").textContent;
+      let ok = false;
+      try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+        const r = document.createRange(); r.selectNodeContents($("cmd"));
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        try { ok = document.execCommand("copy"); } catch (e2) { /* left selected for Ctrl+C */ }
+      }
+      copy.textContent = ok ? "Copied" : "Press Ctrl+C";
+      setTimeout(() => { copy.textContent = "Copy"; }, 1600);
+    });
+    const u = await me;
+    if (!u) {
+      note.replaceChildren("Replace YOUR_SHB1_ADDRESS with your address, or ",
+        el("a", { href: signInUrl(), textContent: "sign in" }), " to have your saved address filled in.");
+      return;
+    }
+    let saved = null;
+    try { saved = (await get("/auth/shbc-address")).shbcAddress; } catch (e) { /* treated as not saved */ }
+    if (saved) {
+      addr.textContent = saved; addr.classList.add("filled");
+      note.replaceChildren("Filled in with the address saved to your account. Change it on ",
+        el("a", { href: "/coin/miner", textContent: "My miner" }), ".");
+    } else {
+      note.replaceChildren("Replace YOUR_SHB1_ADDRESS with your address, or save one on ",
+        el("a", { href: "/coin/miner", textContent: "My miner" }), " and it will be filled in here.");
+    }
+  }
+
   header();
   const p = document.body.dataset.page;
+  if (p === "start") start();
   if (p === "/coin/") { home(); setInterval(home, 30000); }
   if (p === "miner") miner();
 })();
