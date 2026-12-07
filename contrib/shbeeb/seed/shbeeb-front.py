@@ -17,7 +17,10 @@ import io
 import json
 import os
 import re
+import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -125,6 +128,72 @@ stroke=currentColor stroke-width=2.5 /><circle cx=32 cy=32 r=24.5 fill=none stro
 COIN_CELLS = "".join(f'<rect x="{19 + 7 * c}" y="{19 + 7 * r}" width=5 height=5 rx=1 '
                      f'{"" if (r * 5 + c * 3) % 4 < 2 else "fill-opacity=.22"} />'
                      for r in range(4) for c in range(4))
+CSS = """:root{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+.wrap{max-width:980px;margin:0 auto;padding:0 28px}
+header{border-bottom:1px solid var(--ink);padding:18px 0;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;
+  letter-spacing:.08em;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}
+header nav a{margin-left:22px;color:var(--ink);text-decoration:none} header nav a:hover{color:var(--accent)}
+.brand{display:flex;align-items:center;gap:10px} .brand .mark{width:26px;height:26px}
+.hero{display:grid;grid-template-columns:1.35fr 1fr;gap:48px;align-items:center;padding:64px 0 44px}
+h1{font-size:clamp(44px,7vw,82px);line-height:.95;margin:0 0 22px;font-weight:600;letter-spacing:-.02em}
+h1 em{font-style:italic;color:var(--accent);font-weight:500}
+.lede{font-size:21px;color:var(--soft);max-width:34em;margin:0}
+.hero .mark{width:100%;max-width:300px;color:var(--ink);justify-self:center}
+.figs{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--ink);border-bottom:1px solid var(--ink)}
+.figs div{padding:18px 16px;border-left:1px solid var(--rule)} .figs div:first-child{border-left:0;padding-left:0}
+.figs b{display:block;font:500 30px/1.1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:-.02em}
+.figs span{font:12px/1 ui-sans-serif,system-ui,sans-serif;color:var(--soft);text-transform:uppercase;letter-spacing:.07em}
+section{padding:56px 0 8px}
+h2{font-size:13px;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--accent);margin:0 0 18px}
+h3{font-size:30px;line-height:1.15;margin:0 0 16px;font-weight:600;letter-spacing:-.01em;max-width:22em}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+p{margin:0 0 14px}
+dl.spec{display:grid;grid-template-columns:auto 1fr;margin:0;border-top:1px solid var(--rule)}
+dl.spec dt,dl.spec dd{padding:9px 0;border-bottom:1px solid var(--rule);margin:0}
+dl.spec dt{color:var(--soft);padding-right:24px} dl.spec dd{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:15px}
+ol.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(3,1fr);gap:28px}
+ol.steps li{counter-increment:s;border-top:2px solid var(--ink);padding-top:12px}
+ol.steps li:before{content:counter(s);font:500 14px ui-monospace,monospace;color:var(--accent);display:block;margin-bottom:6px}
+.dls{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:28px 0 10px;border:1px solid var(--ink)}
+a.dl{display:block;padding:18px 20px;color:var(--ink);text-decoration:none;border-left:1px solid var(--ink)}
+a.dl:first-child{border-left:0} a.dl:hover{background:var(--ink);color:var(--paper)}
+a.dl b{display:block;font-size:22px} a.dl span{font:13px ui-sans-serif,system-ui,sans-serif;opacity:.7}
+code,.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:14px}
+code{background:#e9e4d8;padding:2px 6px}
+.nets{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+table.net{width:100%;border-collapse:collapse;font-size:15px}
+table.net caption{text-align:left;font-weight:600;font-size:20px;padding-bottom:8px}
+table.net th{text-align:left;font-weight:400;color:var(--soft);padding:7px 16px 7px 0;border-top:1px solid var(--rule);white-space:nowrap;vertical-align:top}
+table.net td{padding:7px 0;border-top:1px solid var(--rule);word-break:break-all}
+.note{color:var(--soft);font-style:italic}
+footer{margin-top:72px;border-top:1px solid var(--ink);padding:22px 0 40px;font:13px/1.6 ui-sans-serif,system-ui,sans-serif;color:var(--soft)}
+a{color:var(--accent)}
+@media (max-width:760px){.hero,.cols,.nets{grid-template-columns:1fr} .hero .mark{max-width:160px;justify-self:start;order:-1}
+  .figs{grid-template-columns:1fr 1fr} .figs div:nth-child(3){border-left:0;padding-left:0}
+  ol.steps,.dls{grid-template-columns:1fr} a.dl{border-left:0;border-top:1px solid var(--ink)} a.dl:first-child{border-top:0}
+  header nav{display:none}}
+.crumbs{margin:34px 0 6px;font:13px ui-sans-serif,system-ui,sans-serif;color:var(--soft)}
+.crumbs a{color:var(--soft)}
+h1.page{font-size:clamp(30px,4.5vw,46px);line-height:1.1;margin:0 0 24px;word-break:break-all}
+table.list{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0 28px}
+table.list th{text-align:left;font:600 12px ui-sans-serif,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--soft);padding:8px 14px 8px 0;border-bottom:1px solid var(--ink)}
+table.list td{padding:8px 14px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+table.list td.num,table.list th.num{text-align:right}
+.mono a,.mono{word-break:break-all}
+.tag{display:inline-block;font:600 11px ui-sans-serif,system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;
+  padding:2px 7px;border:1px solid currentColor;margin-left:6px;color:var(--accent)}
+.tag.ok{color:#3f6212}.tag.bad{color:#991b1b}.tag.dim{color:var(--soft)}
+form.search{display:flex;gap:0;margin:0 0 8px;max-width:640px}
+form.search input{flex:1;font:15px ui-monospace,"SF Mono",Menlo,monospace;padding:10px 12px;border:1px solid var(--ink);
+  background:#fbfaf6;color:var(--ink);border-right:0;min-width:0}
+form.search button{font:600 13px ui-sans-serif,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;
+  padding:0 18px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);cursor:pointer}
+.pager{display:flex;justify-content:space-between;font:14px ui-sans-serif,system-ui,sans-serif;margin:0 0 20px}
+"""
 DOWNLOAD_NAMES = [("macos", "macOS", "Apple silicon"), ("windows", "Windows", "10 and 11, x64"),
                   ("linux", "Linux", "x86-64, systemd")]
 
@@ -185,57 +254,10 @@ def page():
 <meta name=viewport content="width=device-width,initial-scale=1"><title>Shbeeb Coin (SHBC)</title>
 <meta name=description content="Shbeeb Coin: a Bitcoin-style currency whose miners train an open AI model.">
 <meta http-equiv=refresh content=60><style>
-:root{{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}}
-*{{box-sizing:border-box}}
-body{{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}}
-.wrap{{max-width:980px;margin:0 auto;padding:0 28px}}
-header{{border-bottom:1px solid var(--ink);padding:18px 0;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;
-  letter-spacing:.08em;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}}
-header nav a{{margin-left:22px;color:var(--ink);text-decoration:none}} header nav a:hover{{color:var(--accent)}}
-.brand{{display:flex;align-items:center;gap:10px}} .brand .mark{{width:26px;height:26px}}
-.hero{{display:grid;grid-template-columns:1.35fr 1fr;gap:48px;align-items:center;padding:64px 0 44px}}
-h1{{font-size:clamp(44px,7vw,82px);line-height:.95;margin:0 0 22px;font-weight:600;letter-spacing:-.02em}}
-h1 em{{font-style:italic;color:var(--accent);font-weight:500}}
-.lede{{font-size:21px;color:var(--soft);max-width:34em;margin:0}}
-.hero .mark{{width:100%;max-width:300px;color:var(--ink);justify-self:center}}
-.figs{{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--ink);border-bottom:1px solid var(--ink)}}
-.figs div{{padding:18px 16px;border-left:1px solid var(--rule)}} .figs div:first-child{{border-left:0;padding-left:0}}
-.figs b{{display:block;font:500 30px/1.1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:-.02em}}
-.figs span{{font:12px/1 ui-sans-serif,system-ui,sans-serif;color:var(--soft);text-transform:uppercase;letter-spacing:.07em}}
-section{{padding:56px 0 8px}}
-h2{{font-size:13px;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--accent);margin:0 0 18px}}
-h3{{font-size:30px;line-height:1.15;margin:0 0 16px;font-weight:600;letter-spacing:-.01em;max-width:22em}}
-.cols{{display:grid;grid-template-columns:1fr 1fr;gap:40px}}
-p{{margin:0 0 14px}}
-dl.spec{{display:grid;grid-template-columns:auto 1fr;margin:0;border-top:1px solid var(--rule)}}
-dl.spec dt,dl.spec dd{{padding:9px 0;border-bottom:1px solid var(--rule);margin:0}}
-dl.spec dt{{color:var(--soft);padding-right:24px}} dl.spec dd{{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:15px}}
-ol.steps{{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(3,1fr);gap:28px}}
-ol.steps li{{counter-increment:s;border-top:2px solid var(--ink);padding-top:12px}}
-ol.steps li:before{{content:counter(s);font:500 14px ui-monospace,monospace;color:var(--accent);display:block;margin-bottom:6px}}
-.dls{{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:28px 0 10px;border:1px solid var(--ink)}}
-a.dl{{display:block;padding:18px 20px;color:var(--ink);text-decoration:none;border-left:1px solid var(--ink)}}
-a.dl:first-child{{border-left:0}} a.dl:hover{{background:var(--ink);color:var(--paper)}}
-a.dl b{{display:block;font-size:22px}} a.dl span{{font:13px ui-sans-serif,system-ui,sans-serif;opacity:.7}}
-code,.mono{{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:14px}}
-code{{background:#e9e4d8;padding:2px 6px}}
-.nets{{display:grid;grid-template-columns:1fr 1fr;gap:40px}}
-table.net{{width:100%;border-collapse:collapse;font-size:15px}}
-table.net caption{{text-align:left;font-weight:600;font-size:20px;padding-bottom:8px}}
-table.net th{{text-align:left;font-weight:400;color:var(--soft);padding:7px 16px 7px 0;border-top:1px solid var(--rule);white-space:nowrap;vertical-align:top}}
-table.net td{{padding:7px 0;border-top:1px solid var(--rule);word-break:break-all}}
-.note{{color:var(--soft);font-style:italic}}
-footer{{margin-top:72px;border-top:1px solid var(--ink);padding:22px 0 40px;font:13px/1.6 ui-sans-serif,system-ui,sans-serif;color:var(--soft)}}
-a{{color:var(--accent)}}
-@media (max-width:760px){{.hero,.cols,.nets{{grid-template-columns:1fr}} .hero .mark{{max-width:160px;justify-self:start;order:-1}}
-  .figs{{grid-template-columns:1fr 1fr}} .figs div:nth-child(3){{border-left:0;padding-left:0}}
-  ol.steps,.dls{{grid-template-columns:1fr}} a.dl{{border-left:0;border-top:1px solid var(--ink)}} a.dl:first-child{{border-top:0}}
-  header nav{{display:none}}}}
-</style></head><body>
+{CSS}</style></head><body>
 <div class=wrap>
 <header><span class=brand>{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</span>
-<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="#network">Network</a></nav></header>
+<nav><a href="#coin">The coin</a><a href="#training">Training</a><a href="#mine">Mine</a><a href="/explorer">Explorer</a></nav></header>
 
 <div class=hero><div>
 <h1>Mining that <em>teaches</em>.</h1>
@@ -295,9 +317,317 @@ nodes contact first. Numbers refresh every minute. <a href="/api/status">JSON</a
 </div></body></html>"""
 
 
+# ---------------------------------------------------------------- block explorer (main network)
+COIN = 100_000_000
+EXPLORER_PER_MIN = 90                 # requests per IP per minute
+explorer_hits = {}                    # ip -> [timestamps]
+block_cache = {}                      # block hash -> verbose block (blocks deep enough not to change)
+scan_lock = threading.Lock()          # scantxoutset runs one at a time
+scan_cache = {}                       # address -> (time, result)
+
+
+MINED_TAG = ' <span class="tag dim">mined</span>'
+
+
+class NotFound(Exception):
+    pass
+
+
+def main_rpc(method, *params):
+    net = next(n for n in NETWORKS.values() if n[0] == "main")
+    try:
+        return rpc(net, method, *params)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.load(e)["error"]["message"]
+        except Exception:
+            msg = str(e)
+        raise NotFound(msg)
+
+
+def shell(title, body, crumbs=""):
+    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Shbeeb Coin</title>
+<style>{CSS}</style></head><body><div class=wrap>
+<header><a class=brand href="/" style="color:inherit;text-decoration:none">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a>
+<nav><a href="/">Home</a><a href="/explorer">Explorer</a><a href="/#mine">Mine</a></nav></header>
+<p class=crumbs><a href="/explorer">Explorer</a>{crumbs}</p>
+{body}
+<footer>Main network explorer, read straight from this seed's own node. <a href="/api/status">JSON</a></footer>
+</div></body></html>"""
+
+
+def search_form(q=""):
+    return (f'<form class=search action="/search" method=get><input name=q value="{html.escape(q)}" '
+            f'placeholder="Block height, block hash, transaction ID or address" aria-label=Search '
+            f'autocomplete=off spellcheck=false><button>Search</button></form>')
+
+
+def amt(sats):
+    whole, frac = divmod(int(sats), COIN)
+    return f"{whole:,}.{frac:08d}".rstrip("0").rstrip(".") + " SHBC"
+
+
+def sats(v):
+    return int(round(v * COIN))
+
+
+def when(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))
+
+
+def block_verbose(h):
+    tip = main_rpc("getblockcount")
+    if h in block_cache:
+        return block_cache[h]
+    b = main_rpc("getblock", h, 2)
+    if tip - b["height"] >= 6:
+        if len(block_cache) > 300:
+            block_cache.pop(next(iter(block_cache)))
+        block_cache[h] = b
+    return b
+
+
+def describe_data(hexdata):
+    """Plain words for an OP_RETURN payload, especially proof-of-training ones."""
+    d = bytes.fromhex(hexdata)
+    if d[:4] == b"SHBT" and len(d) >= 10:
+        epoch = int.from_bytes(d[6:10], "little")
+        kind = {b"C": "commit", b"V": "verdict"}.get(d[5:6], "message")
+        return (f'Training {kind} for <a href="/round/{epoch}">round {epoch}</a> (rules v{d[4]})', epoch)
+    return (f"Data: <span class=mono>{html.escape(hexdata[:120])}{'…' if len(hexdata) > 120 else ''}</span>", None)
+
+
+def op_return_hex(spk):
+    a = spk.get("asm", "")
+    if not a.startswith("OP_RETURN"):
+        return None
+    parts = a.split()
+    return parts[1] if len(parts) == 2 and re.fullmatch(r"[0-9a-f]+", parts[1]) else ""
+
+
+def tx_kind(tx):
+    if "coinbase" in tx["vin"][0]:
+        return '<span class="tag dim">coinbase</span>'
+    for o in tx["vout"]:
+        hx = op_return_hex(o["scriptPubKey"])
+        if hx and hx.startswith("53484254"):
+            return f'<span class=tag>training {"commit" if hx[10:12] == "43" else "verdict"}</span>'
+    return ""
+
+
+def addr_of(spk):
+    return spk.get("address")
+
+
+def addr_link(a):
+    return f'<a class=mono href="/address/{html.escape(a)}">{html.escape(a)}</a>'
+
+
+def page_explorer():
+    tip = main_rpc("getblockcount")
+    rows = []
+    for h in range(tip, max(-1, tip - 20), -1):
+        b = block_verbose(main_rpc("getblockhash", h))
+        cb = b["tx"][0]
+        paid = sum(sats(o["value"]) for o in cb["vout"])
+        rows.append(f'<tr><td><a href="/block/{h}">{h:,}</a></td><td>{ago(b["time"])} ago</td>'
+                    f'<td class=num>{len(b["tx"])}</td><td class=num>{b["size"]:,} B</td>'
+                    f'<td class=num>{amt(paid)}</td></tr>')
+    L = stats.get("main", {}).get("training", {}).get("length", 60)
+    cur = tip // L
+    rounds = []
+    for e in range(cur, max(-1, cur - 6), -1):
+        try:
+            t = main_rpc("gettraininginfo", e)
+        except NotFound:
+            continue
+        state = "in progress" if not t["complete"] else f'{len(t["accepted"])} paid'
+        rounds.append(f'<tr><td><a href="/round/{e}">Round {e}</a></td><td>{t["first_height"]:,}–{t["first_height"] + L - 1:,}</td>'
+                      f'<td class=num>{len(t["commits"])}</td><td>{state}</td>'
+                      f'<td class=mono>{t["next_model"][:16]}…</td></tr>')
+    body = (f'<h1 class=page>Explorer</h1>{search_form()}'
+            f'<section><h2>Latest blocks</h2><table class=list><tr><th>Height</th><th>Mined</th>'
+            f'<th class=num>Txs</th><th class=num>Size</th><th class=num>Coinbase pays</th></tr>{"".join(rows)}</table></section>'
+            f'<section><h2>Training rounds</h2><p class=note>Every {L} blocks trainers improve the shared model and '
+            f'check each other\'s work.</p><table class=list><tr><th>Round</th><th>Blocks</th><th class=num>Commits</th>'
+            f'<th>Result</th><th>Model after</th></tr>{"".join(rounds)}</table></section>')
+    return shell("Explorer", body)
+
+
+def page_block(ref):
+    h = main_rpc("getblockhash", int(ref)) if re.fullmatch(r"\d{1,9}", ref) else ref
+    if not re.fullmatch(r"[0-9a-f]{64}", h):
+        raise NotFound("not a block")
+    b = block_verbose(h)
+    tip = main_rpc("getblockcount")
+    prev = f'<a href="/block/{b["height"] - 1}">&larr; {b["height"] - 1:,}</a>' if b["height"] > 0 else "<span></span>"
+    nxt = f'<a href="/block/{b["height"] + 1}">{b["height"] + 1:,} &rarr;</a>' if b["height"] < tip else "<span></span>"
+    txrows = []
+    for tx in b["tx"]:
+        out = sum(sats(o["value"]) for o in tx["vout"])
+        txrows.append(f'<tr><td class=mono><a href="/tx/{tx["txid"]}?b={h}">{tx["txid"]}</a>{tx_kind(tx)}</td>'
+                      f'<td class=num>{amt(out)}</td></tr>')
+    L = stats.get("main", {}).get("training", {}).get("length", 60)
+    body = (f'<h1 class=page>Block {b["height"]:,}</h1><div class=pager>{prev}{nxt}</div>'
+            f'<table class=net><tr><th>Hash</th><td class=mono>{h}</td></tr>'
+            f'<tr><th>Mined</th><td>{when(b["time"])} ({ago(b["time"])} ago)</td></tr>'
+            f'<tr><th>Confirmations</th><td>{b["confirmations"]:,}</td></tr>'
+            f'<tr><th>Training round</th><td><a href="/round/{b["height"] // L}">{b["height"] // L}</a></td></tr>'
+            f'<tr><th>Difficulty</th><td>{b["difficulty"]:.6g}</td></tr>'
+            f'<tr><th>Bits / nonce</th><td class=mono>{b["bits"]} / {b["nonce"]}</td></tr>'
+            f'<tr><th>Merkle root</th><td class=mono>{b["merkleroot"]}</td></tr>'
+            f'<tr><th>Size</th><td>{b["size"]:,} bytes, {b["weight"]:,} weight</td></tr></table>'
+            f'<section><h2>{len(b["tx"])} transaction{"s" if len(b["tx"]) != 1 else ""}</h2><table class=list>'
+            f'<tr><th>Transaction</th><th class=num>Output total</th></tr>{"".join(txrows)}</table></section>')
+    return shell(f"Block {b['height']}", body, f' / Block {b["height"]:,}')
+
+
+def page_tx(txid, blockhash=None):
+    if not re.fullmatch(r"[0-9a-f]{64}", txid) or (blockhash and not re.fullmatch(r"[0-9a-f]{64}", blockhash)):
+        raise NotFound("not a transaction ID")
+    tx = main_rpc("getrawtransaction", txid, 2, *([blockhash] if blockhash else []))
+    ins = []
+    for i in tx["vin"]:
+        if "coinbase" in i:
+            ins.append('<tr><td>New coins (block reward and fees)</td><td class=num></td></tr>')
+            continue
+        po = i.get("prevout", {})
+        who = addr_link(addr_of(po["scriptPubKey"])) if po and addr_of(po["scriptPubKey"]) else ""
+        ins.append(f'<tr><td class=mono><a href="/tx/{i["txid"]}">{i["txid"][:16]}…:{i["vout"]}</a> {who}</td>'
+                   f'<td class=num>{amt(sats(po["value"])) if po else ""}</td></tr>')
+    outs = []
+    for o in tx["vout"]:
+        spk = o["scriptPubKey"]
+        hx = op_return_hex(spk)
+        what = describe_data(hx)[0] if hx is not None else (addr_link(addr_of(spk)) if addr_of(spk) else
+                                                            f'<span class=mono>{html.escape(spk.get("type", ""))}</span>')
+        outs.append(f'<tr><td class=num>{o["n"]}</td><td>{what}</td><td class=num>{amt(sats(o["value"]))}</td></tr>')
+    bh = tx.get("blockhash")
+    where = (f'<a href="/block/{bh}">block {block_verbose(bh)["height"]:,}</a>, {tx.get("confirmations", 0):,} confirmations'
+             if bh else "waiting in the mempool")
+    fee = f'<tr><th>Fee</th><td>{amt(sats(tx["fee"]))}</td></tr>' if "fee" in tx else ""
+    body = (f'<h1 class=page>Transaction</h1><table class=net><tr><th>ID</th><td class=mono>{txid}</td></tr>'
+            f'<tr><th>Status</th><td>{where}</td></tr>{fee}'
+            f'<tr><th>Size</th><td>{tx["size"]:,} bytes ({tx["vsize"]:,} vbytes)</td></tr></table>'
+            f'<section><h2>From</h2><table class=list>{"".join(ins)}</table></section>'
+            f'<section><h2>To</h2><table class=list><tr><th class=num>#</th><th>Destination</th><th class=num>Amount</th></tr>'
+            f'{"".join(outs)}</table></section>')
+    return shell("Transaction", body, " / Transaction")
+
+
+def page_address(a):
+    if not re.fullmatch(r"[A-Za-z0-9]{20,90}", a) or not main_rpc("validateaddress", a).get("isvalid"):
+        raise NotFound("not a Shbeeb address")
+    hit = scan_cache.get(a)
+    if not hit or time.time() - hit[0] > 60:
+        if not scan_lock.acquire(timeout=20):
+            raise NotFound("the explorer is busy; try again in a moment")
+        try:
+            res = main_rpc("scantxoutset", "start", [f"addr({a})"])
+        finally:
+            scan_lock.release()
+        scan_cache[a] = hit = (time.time(), res)
+        if len(scan_cache) > 500:
+            scan_cache.pop(next(iter(scan_cache)))
+    res = hit[1]
+    utxos = sorted(res["unspents"], key=lambda u: -u["height"])
+    rows = "".join(f'<tr><td class=mono><a href="/tx/{u["txid"]}?b={u["blockhash"]}">{u["txid"][:24]}…:{u["vout"]}</a>'
+                   f'{MINED_TAG if u.get("coinbase") else ""}</td>'
+                   f'<td><a href="/block/{u["height"]}">{u["height"]:,}</a></td><td class=num>{amt(sats(u["amount"]))}</td></tr>'
+                   for u in utxos[:200])
+    more = f'<p class=note>Showing the newest 200 of {len(utxos):,}.</p>' if len(utxos) > 200 else ""
+    body = (f'<h1 class=page>{html.escape(a)}</h1><table class=net><tr><th>Balance</th><td>{amt(sats(res["total_amount"]))}</td></tr>'
+            f'<tr><th>Unspent outputs</th><td>{len(utxos):,}</td></tr></table>'
+            f'<section><h2>Unspent outputs</h2><table class=list><tr><th>Output</th><th>Block</th><th class=num>Amount</th></tr>'
+            f'{rows}</table>{more}<p class=note>Mined coins can be spent 100 blocks after the block that made them.</p></section>')
+    return shell("Address", body, " / Address")
+
+
+def page_round(e):
+    t = main_rpc("gettraininginfo", e)
+    L = t["length"]
+    accepted = set(t["accepted"])
+    short = {c["txid"]: f'T{i + 1}' for i, c in enumerate(t["commits"])}
+    rows = []
+    for c in t["commits"]:
+        checks = " ".join(
+            f'<span class="tag {"ok" if k["status"] == "pass" else "bad" if k["status"] in ("fail", "forged") else "dim"}">'
+            f'{short.get(k["checker"], "?")} {k["status"]}</span>' for k in c.get("checks", []))
+        paid = '<span class="tag ok">paid</span>' if c["txid"] in accepted else ""
+        rows.append(f'<tr><td><b>{short[c["txid"]]}</b> <a class=mono href="/tx/{c["txid"]}">{c["txid"][:16]}…</a>{paid}</td>'
+                    f'<td>{checks or "<span class=note>no checks assigned</span>"}</td>'
+                    f'<td class=num>{c.get("score", 0) or ""}</td></tr>')
+    half = L // 2
+    phase = ("finished" if t["complete"] else "commit window: trainers are training and committing"
+             if stats.get("main", {}).get("height", 0) < t["first_height"] + half else
+             "check window: trainers are replaying each other's work")
+    body = (f'<h1 class=page>Training round {e}</h1><div class=pager>'
+            f'{f"<a href=/round/{e - 1}>&larr; Round {e - 1}</a>" if e > 0 else "<span></span>"}'
+            f'{f"<a href=/round/{e + 1}>Round {e + 1} &rarr;</a>" if t["complete"] else "<span></span>"}</div>'
+            f'<table class=net><tr><th>Blocks</th><td><a href="/block/{t["first_height"]}">{t["first_height"]:,}</a>–'
+            f'{t["first_height"] + L - 1:,}</td></tr><tr><th>Status</th><td>{phase}</td></tr>'
+            f'<tr><th>Rules</th><td>v{t.get("version", 1)}</td></tr>'
+            f'<tr><th>Trained from</th><td class=mono>{t["base_model"]}</td></tr>'
+            f'<tr><th>Model after</th><td class=mono>{t["next_model"]}</td></tr>'
+            f'<tr><th>Trainers paid</th><td>{len(accepted)} of {len(t["commits"])}'
+            f'{" (each gets a share of 25% of every block reward next round)" if accepted else ""}</td></tr></table>'
+            f'<section><h2>Trainers</h2><table class=list><tr><th>Commit</th><th>Checks by other trainers</th>'
+            f'<th class=num>Score</th></tr>{"".join(rows) or "<tr><td colspan=3 class=note>No trainers committed this round.</td></tr>"}'
+            f'</table><p class=note>A pass only counts if the checker revealed a value it could get only by redoing the '
+            f'training. A trainer is paid when most of its checkers pass it and it did its own checks honestly.</p></section>')
+    return shell(f"Training round {e}", body, f" / Round {e}")
+
+
+def page_search(q):
+    q = q.strip()
+    if re.fullmatch(r"\d{1,9}", q):
+        return ("302", f"/block/{int(q)}")
+    if re.fullmatch(r"[0-9a-fA-F]{64}", q):
+        q = q.lower()
+        try:
+            main_rpc("getblockheader", q)
+            return ("302", f"/block/{q}")
+        except NotFound:
+            return ("302", f"/tx/{q}")
+    if re.fullmatch(r"[A-Za-z0-9]{20,90}", q):
+        return ("302", f"/address/{q}")
+    return ("200", shell("Search", f'<h1 class=page>Nothing found</h1>{search_form(q)}'
+                         f'<p>Try a block height, a 64-character block hash or transaction ID, or an address.</p>', " / Search"))
+
+
+def explore(path, query):
+    """(status, body or redirect target) for explorer URLs, or None if the path isn't one."""
+    qs = dict(x.split("=", 1) for x in query.split("&") if "=" in x)
+    unq = lambda v: urllib.parse.unquote_plus(v)[:200]
+    try:
+        if path == "/explorer":
+            return "200", page_explorer()
+        if path == "/search":
+            return page_search(unq(qs.get("q", "")))
+        m = re.fullmatch(r"/(block|tx|address|round)/([A-Za-z0-9]{1,90})", path)
+        if not m:
+            return None
+        kind, ref = m.groups()
+        if kind == "block":
+            return "200", page_block(ref.lower())
+        if kind == "tx":
+            return "200", page_tx(ref.lower(), unq(qs["b"]).lower() if "b" in qs else None)
+        if kind == "address":
+            return "200", page_address(ref)
+        if not ref.isdigit():
+            raise NotFound("not a round")
+        return "200", page_round(int(ref))
+    except (NotFound, KeyError, ValueError) as e:
+        msg = str(e)
+        if "No such mempool" in msg:
+            msg = "No transaction with that ID. (This node only finds transactions it has an index for; open it from its block instead.)"
+        return "404", shell("Not found", f'<h1 class=page>Not found</h1>{search_form()}<p>{html.escape(msg)}</p>', " / Not found")
+
+
 def respond(status, body, ctype="text/html; charset=utf-8", extra=""):
     head = (f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n"
-            "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n"
+            "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'\r\n"
             f"Referrer-Policy: no-referrer\r\n{extra}\r\n")
     return head.encode() + body
 
@@ -315,7 +645,7 @@ async def serve_http(first, reader, writer):
         writer.write(respond("400 Bad Request", b"bad request\n", "text/plain"))
         return
     method, path = m.groups()
-    path = path.split("?", 1)[0]
+    path, _, query = path.partition("?")
     ck = re.fullmatch(r"/ckpt/([0-9a-f]{64})\.npz", path)
     if method == "POST":
         if not ck:
@@ -363,7 +693,24 @@ async def serve_http(first, reader, writer):
         writer.write(respond("200 OK", blob, "application/octet-stream") if method == "GET"
                      else respond("200 OK", b"", "application/octet-stream"))
         return
-    if path == "/":
+    if path in ("/explorer", "/search") or re.match(r"/(block|tx|address|round)/", path):
+        ip = writer.get_extra_info("peername")[0]
+        now = time.time()
+        hits = [t for t in explorer_hits.get(ip, []) if now - t < 60]
+        if len(hits) >= EXPLORER_PER_MIN:
+            writer.write(respond("429 Too Many Requests", b"slow down\n", "text/plain"))
+            return
+        explorer_hits[ip] = hits + [now]
+        if len(explorer_hits) > 5000:
+            explorer_hits.clear()
+        res = await asyncio.to_thread(explore, path, query)
+        if res is None:
+            out = respond("404 Not Found", b"not found\n", "text/plain")
+        elif res[0] == "302":
+            out = respond("302 Found", b"", "text/plain", f"Location: {res[1]}\r\n")
+        else:
+            out = respond("200 OK" if res[0] == "200" else "404 Not Found", res[1].encode())
+    elif path == "/":
         out = respond("200 OK", page().encode())
     elif path == "/api/status":
         out = respond("200 OK", json.dumps(stats).encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
