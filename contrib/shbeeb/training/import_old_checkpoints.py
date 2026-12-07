@@ -10,7 +10,7 @@ import argparse
 import glob
 import os
 import sys
-import tempfile
+import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -27,8 +27,11 @@ def main():
     chain = "testnet4" if a.testnet4 else "main"
     rpc = make_rpc(PORTS[chain], a.datadir, "testnet4" if a.testnet4 else "", None, None, None)
     n = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        for folder in a.folders:
+    for folder in a.folders:
+        # next to the checkpoints, not in the temp folder: on Windows the temp folder may not be readable by the node
+        tmp = os.path.join(folder, "_import")
+        os.makedirs(tmp, exist_ok=True)
+        try:
             for path in sorted(glob.glob(os.path.join(folder, "*.npz"))):
                 try:
                     m = ptrain.load(path)
@@ -39,7 +42,10 @@ def main():
                 out = os.path.join(tmp, fp)
                 open(out, "wb").write(ptrain.to_bytes(m))
                 assert rpc("importtrainingfile", out)["hash"] == fp
+                os.remove(out)
                 n += 1
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     print(f"{chain}: imported {n} checkpoints")
 
 

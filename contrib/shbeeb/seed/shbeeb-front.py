@@ -325,6 +325,10 @@ on-chain disputes of verdicts.</p></div></div>{model_box()}</section>
 <div class=dls>{links}</div>
 <p class=note>Your node finds the network on its own through this seed. To add it by hand:
 <code>addnode=3.144.30.100:80</code></p>
+<p class=note>Rather share blocks with others? Point the miner at the
+<a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> and pick solo or public mode.
+More of my projects, including the Shbeeb AI desktop app and web chat, are at
+<a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p>
 </section>
 
 <section id=network><h2>Network</h2><div class=nets>{nets}</div></section>
@@ -534,7 +538,8 @@ def page_tx(txid, blockhash=None):
     return shell("Transaction", body, " / Transaction")
 
 
-def page_address(a):
+def address_scan(a):
+    """scantxoutset result for one address, cached for a minute."""
     if not re.fullmatch(r"[A-Za-z0-9]{20,90}", a) or not main_rpc("validateaddress", a).get("isvalid"):
         raise NotFound("not a Shbeeb address")
     hit = scan_cache.get(a)
@@ -548,7 +553,19 @@ def page_address(a):
         scan_cache[a] = hit = (time.time(), res)
         if len(scan_cache) > 500:
             scan_cache.pop(next(iter(scan_cache)))
-    res = hit[1]
+    return hit[1]
+
+
+def api_address(a):
+    """JSON balance of one address (watch-only wallets, e.g. the Shbeeb AI phone app)."""
+    res = address_scan(a)
+    return {"address": a, "height": res["height"], "balance": sats(res["total_amount"]),
+            "utxos": [{"txid": u["txid"], "vout": u["vout"], "height": u["height"], "amount": sats(u["amount"]),
+                       "coinbase": bool(u.get("coinbase"))} for u in sorted(res["unspents"], key=lambda u: -u["height"])[:100]]}
+
+
+def page_address(a):
+    res = address_scan(a)
     utxos = sorted(res["unspents"], key=lambda u: -u["height"])
     rows = "".join(f'<tr><td class=mono><a href="/tx/{u["txid"]}?b={u["blockhash"]}">{u["txid"][:24]}…:{u["vout"]}</a>'
                    f'{MINED_TAG if u.get("coinbase") else ""}</td>'
@@ -627,6 +644,9 @@ def explore(path, query):
             return "200", page_explorer()
         if path == "/search":
             return page_search(unq(qs.get("q", "")))
+        m = re.fullmatch(r"/api/address/([A-Za-z0-9]{20,90})", path)
+        if m:
+            return "json", json.dumps(api_address(m.group(1)))
         m = re.fullmatch(r"/(block|tx|address|round)/([A-Za-z0-9]{1,90})", path)
         if not m:
             return None
@@ -698,7 +718,7 @@ async def serve_http(first, reader, writer):
         writer.write(respond("200 OK", blob, "application/octet-stream", name) if method == "GET"
                      else respond("200 OK", b"", "application/octet-stream", name))
         return
-    if path in ("/explorer", "/search") or re.match(r"/(block|tx|address|round)/", path):
+    if path in ("/explorer", "/search") or re.match(r"/(block|tx|address|round|api/address)/", path):
         ip = writer.get_extra_info("peername")[0]
         now = time.time()
         hits = [t for t in explorer_hits.get(ip, []) if now - t < 60]
@@ -711,6 +731,11 @@ async def serve_http(first, reader, writer):
         res = await asyncio.to_thread(explore, path, query)
         if res is None:
             out = respond("404 Not Found", b"not found\n", "text/plain")
+        elif res[0] == "json":
+            out = respond("200 OK", res[1].encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
+        elif path.startswith("/api/"):
+            out = respond("404 Not Found", json.dumps({"error": "not a Shbeeb address"}).encode(), "application/json",
+                          "Access-Control-Allow-Origin: *\r\n")
         elif res[0] == "302":
             out = respond("302 Found", b"", "text/plain", f"Location: {res[1]}\r\n")
         else:
