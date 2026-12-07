@@ -33,7 +33,7 @@ import protocol as P            # noqa: E402
 import ptrain as P_TRAIN        # noqa: E402
 
 NAMES = ("alice", "bob", "carol", "dave", "erin")
-FIRST = 10                      # first v3 round (regtest L = 12: height 120)
+FIRST = 11                      # first v3 round (regtest L = 12: height 132); round 10 is the last v2 one
 
 
 def main():
@@ -78,7 +78,7 @@ def main():
         people = {w: part.Participant(w, E.rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), rpc, wait=30),
                                       audit=10)
                   for w in NAMES}
-        R1, R2, R3, R4 = FIRST, FIRST + 1, FIRST + 2, FIRST + 3
+        R0, R1, R2, R3, R4 = FIRST - 1, FIRST, FIRST + 1, FIRST + 2, FIRST + 3
         assert P.version_for(R1 - 1, p) == 2 and P.version_for(R1, p) == 3
 
         def train(e, cheats=()):
@@ -123,6 +123,7 @@ def main():
                 assert nf["outcomes"] == fin["outcome"], (nf, fin)
 
         def check_coinbase(h):
+            mine_to(h - 1)
             want = ledger.payouts(h)
             if node_rules:
                 tpl = rpc("getblocktemplate", {"rules": ["segwit"]})
@@ -134,6 +135,19 @@ def main():
             got = [(o["scriptPubKey"]["hex"], round(o["value"] * P.COIN)) for o in cb["vout"][1:1 + len(want)]]
             assert got == want, (got, want)
             return want
+
+        # ---- round 0: the last v2 round (no deposits), paid in round 1 as before
+        mine_to(R0 * L - 1)
+        for pp in people.values():
+            pp.train_and_commit(R0)
+        name0 = {pp.commits[R0]: w for w, pp in people.items()}
+        assert all(len(rpc("getrawtransaction", t, True)["vout"]) <= 3 for t in name0), "v2 commits carry no deposit"
+        print(f"round {R0} (v2): 5 trainers committed, no deposit")
+        info0 = check(R0, name0)
+        assert sorted(name0[t] for t in info0["accepted"]) == sorted(NAMES), info0["accepted"]
+        out = check_coinbase(R1 * L)
+        assert len(out) == len(NAMES), out
+        print(f"  block {R1 * L} (first v3 round) still pays round {R0}'s five v2 trainers")
 
         # ---- round 1: a cheater with colluding checkers, an honest trainer with griefing checkers
         name1 = train(R1, cheats=("carol",))
@@ -156,6 +170,8 @@ def main():
         # ---- round 2: disputes and juries
         for pp in people.values():
             pp.override = {}
+        assert check_coinbase(R2 * L) == [], "round 2 pays no trainers: round 1's pay waits for disputes"
+        print(f"  block {R2 * L}: no trainer pay (round {R1}'s pay waits a round for disputes)")
         name2 = train(R2)
         found = people["dave"].watch(R1)
         assert (carol, "fake") in found, found
@@ -217,6 +233,28 @@ def main():
         assert sorted(name2[t] for t in fin2["paid"]) == sorted(NAMES), fin2
         assert len(out) == 2 * len(NAMES)
         print(f"block {R4 * L} pays all five of round {R2} and returns their deposits")
+
+        # ---- until the schedule completes; the first parked round still makes the round before it final
+        e = R4
+        while ledger.state_for(e)["phase"] < P.COMPLETE:
+            assert e < R4 + 6, "schedule never completed"
+            train(e)
+            check(e, {})
+            compare_node(e)
+            e += 1
+            check_coinbase(e * L)
+        parked = e
+        mine_to((parked + 1) * L - 1)
+        assert all(pp.train_and_commit(parked) is None for pp in people.values())
+        fin_last = ledger.round(parked)["final_prev"]
+        assert fin_last and sorted(fin_last["paid"]) == sorted(ledger.round(parked - 1)["commits"]), fin_last
+        compare_node(parked)
+        out = check_coinbase((parked + 1) * L)
+        assert len(out) == 2 * len(NAMES), out
+        print(f"round {parked}: schedule complete; it still made round {parked - 1} final, paid in block "
+              f"{(parked + 1) * L} with deposits back")
+        assert check_coinbase((parked + 2) * L) == []
+        print(f"  block {(parked + 2) * L}: nothing left to pay")
         if node_rules:
             # a later block may not re-issue the refunds again
             h = rpc("getblockcount") + 1
