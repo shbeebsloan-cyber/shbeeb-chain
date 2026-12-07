@@ -263,6 +263,21 @@ footer a{color:var(--soft)}
   header nav a{margin:0 18px 0 0}}
 @media (max-width:760px){.cards,.fcols{grid-template-columns:1fr}}
 @media (min-width:761px) and (max-width:980px){.cards{grid-template-columns:1fr 1fr}}
+div.cmd{background:var(--ink);color:var(--paper);margin:8px 0 18px}
+div.cmd .bar{display:flex;justify-content:flex-end;padding:6px 6px 0}
+pre.cmd{margin:0;padding:12px 16px 14px;overflow-x:auto;font:14px/1.55 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre}
+div.cmd .bar + pre.cmd{padding-top:2px}
+pre.cmd code{background:none;padding:0;color:inherit}
+button.copy{font:600 12px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;
+  background:var(--paper);color:var(--ink);border:0;padding:7px 10px;cursor:pointer}
+button.copy:hover{background:var(--accent);color:var(--paper)}
+.guide h3{margin-top:8px} .guide h4{font:600 15px ui-sans-serif,system-ui,sans-serif;margin:26px 0 4px}
+.guide h4 span{color:var(--accent);font-family:ui-monospace,monospace;margin-right:8px}
+.oslinks{display:flex;flex-wrap:wrap;gap:0;border:1px solid var(--ink);margin:22px 0 0}
+.oslinks a{flex:1;min-width:140px;padding:12px 16px;color:var(--ink);text-decoration:none;border-left:1px solid var(--ink);
+  font:600 14px ui-sans-serif,system-ui,sans-serif} .oslinks a:first-child{border-left:0}
+.oslinks a:hover{background:var(--ink);color:var(--paper)} .oslinks a span{display:block;font-weight:400;opacity:.7;font-size:12px}
+table.trouble td{vertical-align:top} table.trouble td:first-child{width:38%}
 """
 DOWNLOAD_NAMES = [("macos", "macOS", "Apple silicon"), ("windows", "Windows", "10 and 11, x64"),
                   ("linux", "Linux", "x86-64, systemd")]
@@ -361,7 +376,7 @@ REWARD = 10
 TARGET = 120                  # seconds a block
 
 
-def layout(title, body, active="", refresh=False, wide_title=None):
+def layout(title, body, active="", refresh=False, wide_title=None, script=False):
     nav = "".join(f'<a href="{u}"{" class=on" if u == active else ""}>{n}</a>' for u, n in NAV)
     meta = "<meta http-equiv=refresh content=60>" if refresh else ""
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
@@ -374,7 +389,7 @@ def layout(title, body, active="", refresh=False, wide_title=None):
 promised value; mine it because it's interesting.</div><div><b>Site</b><br>{" &middot; ".join(f'<a href="{u}">{n}</a>' for u, n in NAV)}</div>
 <div><b>This server</b><br>A seed node: an ordinary Shbeeb node that new nodes contact first. Main network only.
 Numbers update every 20 seconds. <a href="/api/status">JSON</a></div></div></footer>
-</div></body></html>"""
+</div>{'<script src="/copy.js?v=2" defer></script>' if script else ""}</body></html>"""
 
 
 def page_route(path, active=None, refresh=False):
@@ -816,6 +831,174 @@ three checkers, and checkers who fake or grief go unpaid.</p></div></div></secti
     return layout("Proof of training", body, "/training")
 
 
+PUBLIC_URL = "http://16.58.177.144"     # this seed, reachable from anywhere (until sloanshbeeb.com points here)
+WIN_PY = "& $env:USERPROFILE\\shbeeb-node\\venv\\Scripts\\python.exe"
+WIN_HOME = "$env:USERPROFILE\\shbeeb-node"
+
+
+def cmd(text):
+    """A shell command in a box; /copy.js adds the Copy button."""
+    return '<div class=cmd><pre class=cmd><code>' + html.escape(text.strip()) + '</code></pre></div>'
+
+
+def step(n, title, text, *cmds):
+    return f'<h4><span>{n}</span>{title}</h4><p>{text}</p>' + "".join(cmd(c) for c in cmds)
+
+
+def section(anchor, label, title, *parts):
+    return f'<section class=guide id={anchor}><h2>{label}</h2><h3>{title}</h3>' + "".join(parts) + '</section>'
+
+
+def guide_mac():
+    z = "shbeeb-mainnet-macos-apple-silicon"
+    miner = "~/shbeeb-node/venv/bin/python ~/shbeeb-node/miner/gpu_miner.py --address $(~/shbeeb-node/bin/shbeeb-cli getnewaddress mining)"
+    return section("mac", "macOS (Apple silicon)", "Mine on a Mac with an M1, M2, M3 or M4 chip.",
+        "<p>Open <b>Terminal</b> (press &#8984; Space, type Terminal, press Return) and paste each box in turn.</p>",
+        step(1, "Download and unzip the package", "This puts the node, miner and trainer in your Downloads folder.",
+             f"cd ~/Downloads\ncurl -LO {PUBLIC_URL}/downloads/{z}.zip\nunzip -o {z}.zip"),
+        step(2, "Run the installer", "It starts the node in the background (and again at every login), creates your "
+             "wallet and prints your mining address.", f"cd ~/Downloads/{z}\n./install-mac.sh"),
+        step(3, "Check Python", "You need Python 3.10 or newer. If this prints an older version or asks to install "
+             "developer tools, get the macOS installer from <a href=\"https://www.python.org/downloads/\">python.org</a> "
+             "first.", "python3 --version"),
+        step(4, "Install the miner&rsquo;s libraries", "A private Python environment in your shbeeb-node folder, so "
+             "nothing else on your Mac changes.",
+             "python3 -m venv ~/shbeeb-node/venv\n~/shbeeb-node/venv/bin/pip install --upgrade pip numpy pyopencl"),
+        step(5, "Start mining", "Mines on the Mac&rsquo;s GPU and pays a new address in your wallet. Leave the window "
+             "open; press Ctrl+C to stop.", miner),
+        step(6, "Or keep it mining after you close Terminal", "The first box starts it in the background and shows its "
+             "log (Ctrl+C stops watching, not mining). The second box stops it.",
+             f"nohup {miner} > ~/shbeeb-node/logs/miner.log 2>&1 &\ntail -f ~/shbeeb-node/logs/miner.log",
+             "pkill -f shbeeb-node/miner/gpu_miner.py"))
+
+
+def guide_windows():
+    z = "shbeeb-mainnet-windows"
+    return section("windows", "Windows 10 and 11", "Mine on a PC with an NVIDIA, AMD or Intel graphics card.",
+        "<p>Open <b>PowerShell</b> (press the Windows key, type PowerShell, press Enter) and paste each box in turn. "
+        "No admin rights needed.</p>",
+        step(1, "Download and unzip the package", "This puts the node, miner and trainer in your Downloads folder.",
+             f"cd $env:USERPROFILE\\Downloads\n$ProgressPreference = 'SilentlyContinue'\n"
+             f"Invoke-WebRequest {PUBLIC_URL}/downloads/{z}.zip -OutFile {z}.zip\n"
+             f"Expand-Archive {z}.zip -DestinationPath . -Force"),
+        step(2, "Run the installer", "It starts the node in the background (and again at every logon), creates your "
+             "wallet and prints your mining address.",
+             f"powershell -ExecutionPolicy Bypass -File .\\{z}\\install-windows.ps1"),
+        step(3, "Install Python", "Skip this if <code>python --version</code> already shows 3.10 or newer. When it "
+             "finishes, <b>close PowerShell and open a new one</b>.", "winget install -e --id Python.Python.3.12"),
+        step(4, "Install the miner&rsquo;s libraries", "A private Python environment in your shbeeb-node folder. "
+             "Everyone runs the first box; then run the second for an NVIDIA card or the third for AMD or Intel.",
+             f"python -m venv {WIN_HOME}\\venv\n{WIN_PY} -m pip install --upgrade pip numpy",
+             f"{WIN_PY} -m pip install cupy-cuda12x",
+             f"{WIN_PY} -m pip install pyopencl"),
+        step(5, "Start mining", "Pays a new address in your wallet. Leave the window open; press Ctrl+C to stop.",
+             f"$addr = & {WIN_HOME}\\bin\\shbeeb-cli.exe getnewaddress mining\n"
+             f"{WIN_PY} {WIN_HOME}\\miner\\gpu_miner.py --address $addr"))
+
+
+def guide_linux():
+    z = "shbeeb-mainnet-linux-x86_64"
+    miner = ("~/shbeeb-node/venv/bin/python ~/shbeeb-node/miner/gpu_miner.py --datadir ~/.shbeeb "
+             "--address $(~/shbeeb-node/bin/shbeeb-cli -datadir=$HOME/.shbeeb getnewaddress mining)")
+    return section("linux", "Linux (x86-64)", "Ubuntu, Debian and other systemd distributions.",
+        "<p>Open a terminal and paste each box in turn. The installer asks for your password once, to add the node as "
+        "a system service.</p>",
+        step(1, "Get the tools", "For Ubuntu and Debian; other distributions have the same packages under similar names.",
+             "sudo apt update\nsudo apt install -y curl unzip python3-venv"),
+        step(2, "Download, unzip and install", "Starts the node in the background (and again at every boot), creates "
+             "your wallet and prints your mining address.",
+             f"cd ~\ncurl -LO {PUBLIC_URL}/downloads/{z}.zip\nunzip -o {z}.zip\ncd {z} && ./install-linux.sh"),
+        step(3, "Install the miner&rsquo;s libraries", "A private Python environment. Everyone runs the first box; then "
+             "the second for an NVIDIA card (needs the NVIDIA driver) or the third for AMD or Intel (needs the card&rsquo;s "
+             "OpenCL driver, such as ROCm or <code>intel-opencl-icd</code>).",
+             "python3 -m venv ~/shbeeb-node/venv\n~/shbeeb-node/venv/bin/pip install --upgrade pip numpy",
+             "~/shbeeb-node/venv/bin/pip install cupy-cuda12x",
+             "~/shbeeb-node/venv/bin/pip install pyopencl"),
+        step(4, "Start mining", "Pays a new address in your wallet. Press Ctrl+C to stop.", miner),
+        step(5, "Or keep it mining in the background", "Survives closing the terminal. The second box watches the log; "
+             "the third stops the miner.",
+             f"nohup {miner} > ~/shbeeb-node/miner.log 2>&1 &", "tail -f ~/shbeeb-node/miner.log",
+             "pkill -f shbeeb-node/miner/gpu_miner.py"))
+
+
+def guide_pool():
+    tail = "--pool https://shbeebpool.com/coin --mode public --address YOUR_SHB1_ADDRESS"
+    return section("pool", "Pool mining", "Mine without running a node.",
+        '<p>The <a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> runs the node for you. You still need the '
+        'miner from the package (step 1 for your system), Python and the miner&rsquo;s libraries, and an SHBC address '
+        'to be paid at: make one in the <a href="/wallet/">web wallet</a>, or use the one your installer printed.</p>'
+        '<p><b>Solo mode:</b> a block you find pays you. <b>Public mode:</b> every block the pool finds is shared by '
+        'everyone&rsquo;s work, so pay arrives steadily in small amounts.</p>',
+        "<h4><span>Mac &amp; Linux</span></h4>",
+        cmd(f"~/shbeeb-node/venv/bin/python ~/shbeeb-node/miner/gpu_miner.py {tail}"),
+        "<h4><span>Windows</span></h4>",
+        cmd(f"{WIN_PY} {WIN_HOME}\\miner\\gpu_miner.py {tail}"),
+        "<p class=note>Replace YOUR_SHB1_ADDRESS with your address (it starts with shb1). Use <code>--mode solo</code> "
+        "for solo mode, and add <code>--worker NAME</code> to name this computer on the pool&rsquo;s page.</p>")
+
+
+def guide_check():
+    mac = "~/shbeeb-node/bin/shbeeb-cli"
+    lin = "~/shbeeb-node/bin/shbeeb-cli -datadir=$HOME/.shbeeb"
+    win = f"& {WIN_HOME}\\bin\\shbeeb-cli.exe"
+    rows = [("Is the node synced and connected?", "getblockchaininfo",
+             "<code>blocks</code> should match the height on the home page."),
+            ("How many other nodes it&rsquo;s connected to", "getconnectioncount", "1 or more is fine."),
+            ("Spendable balance", "getbalance", "Mined coins count once they are 100 blocks old (about three hours)."),
+            ("Balance including coins still maturing", "getbalances", "<code>immature</code> is mined coins still waiting."),
+            ("A fresh address to receive SHBC", "getnewaddress", "")]
+    out = []
+    for q, c, note in rows:
+        out.append(f'<h4>{q}</h4>' + cmd(f"{mac} {c}") +
+                   f'<p class=note>Linux: <code>{html.escape(lin)} {c}</code><br>Windows: <code>{html.escape(win)} {c}</code>'
+                   f'{"<br>" + note if note else ""}</p>')
+    return section("check", "Check it&rsquo;s working", "Your node, your balance, your blocks.",
+        '<p>The miner prints its speed every few seconds and a line each time it finds a block. You can also look up '
+        'your address in the <a href="/explorer">explorer</a>. The box shows the Mac command; Linux and Windows '
+        'versions are underneath.</p>', *out)
+
+
+def guide_trainer():
+    return section("train", "Earn by training (optional)", "Get paid from the 25% trainer share.",
+        '<p>The trainer trains the network&rsquo;s shared AI model each round (60 blocks) and earns SHBC when other '
+        'trainers check its work and agree. It needs a little SHBC in your node wallet for a 0.001 SHBC ticket per '
+        'round, so mine first. It runs alongside the miner. More on <a href="/training">proof of training</a>.</p>',
+        "<h4><span>Mac</span>uses the Mac&rsquo;s GPU</h4>",
+        cmd("~/shbeeb-node/venv/bin/pip install torch\n~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py"),
+        "<h4><span>Linux</span></h4>",
+        cmd("~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py --datadir ~/.shbeeb"),
+        "<h4><span>Windows</span></h4>",
+        cmd(f"{WIN_PY} {WIN_HOME}\\trainer\\shbeeb_trainer.py"))
+
+
+def guide_trouble():
+    rows = [("<code>Could not connect to the server</code> or <code>Connection refused</code>",
+             "The node isn&rsquo;t running yet or is still starting. Wait a minute, or run the installer again. Its log: "
+             "<code>~/shbeeb-node/logs/node.err</code> (Mac) or <code>journalctl -u shbeebd</code> (Linux)."),
+            ("<code>externally-managed-environment</code> from pip",
+             "Use the private environment from the steps (<code>python3 -m venv</code> &hellip;) instead of plain "
+             "<code>pip</code>."),
+            ("No GPU found, or <code>clGetPlatformIDs</code> errors",
+             "Install or update your graphics driver, then restart. To test without a GPU, add <code>--device cpu</code>."),
+            ("Pick a specific card", "<code>--device cuda</code> (NVIDIA) or <code>--device opencl</code> (any GPU). With "
+             "several OpenCL drivers, add <code>--platform AMD</code> or <code>--platform Intel</code>."),
+            ("Windows: <code>running scripts is disabled</code>",
+             "Use the exact installer line from step 2; it allows the script just this once."),
+            ("<code>Multiple wallets are loaded</code>",
+             "Name the wallet: put <code>-rpcwallet=main</code> right after <code>shbeeb-cli</code> (or the name "
+             "<code>listwallets</code> shows)."),
+            ("Mined a block but the balance is 0",
+             "Newly mined coins wait 100 blocks. <code>getbalances</code> shows them under immature."),
+            ("Remove the node service", "Run the installer again with <code>--uninstall</code> (Mac and Linux) or "
+             "<code>-Uninstall</code> (Windows). Your wallet and blocks are kept.")]
+    body = "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows)
+    return section("help", "If something goes wrong", "Common problems.",
+        f'<table class="list trouble"><tr><th>You see</th><th>Do this</th></tr>{body}</table>'
+        '<p class=note>Back up your wallet folder: <code>~/Library/Application Support/Shbeeb/wallets</code> (Mac), '
+        '<code>%LOCALAPPDATA%\\Shbeeb\\wallets</code> (Windows) or <code>~/.shbeeb/wallets</code> (Linux). '
+        'Anyone with a copy can spend your coins, so keep it private.</p>')
+
+
 @page_route("/mine")
 def page_mine():
     m = stats.get("main") or {}
@@ -835,14 +1018,26 @@ def page_mine():
                 f'<th class=num>Miner pay a day (75%)</th></tr>{"".join(rows)}</table>'
                 f'<p class=note>Averages only; luck swings a lot. The miner gets 75% of each block&rsquo;s reward. The miner '
                 f'prints your real speed. Numbers update with the network.</p></section>')
+    oslinks = ('<div class=oslinks><a href="#mac">macOS<span>Apple silicon</span></a>'
+               '<a href="#windows">Windows<span>10 and 11</span></a><a href="#linux">Linux<span>x86-64</span></a>'
+               '<a href="#pool">Pool<span>no node needed</span></a><a href="#help">Help<span>common problems</span></a></div>')
     body = f"""<h1 class=page>Start mining</h1>
-<section class=first><h3>One download, a few minutes.</h3>
+<section class=first><h3>From nothing to mining in about ten minutes.</h3>
 <ol class=steps>
-<li>Download the package for your computer and unzip it.</li>
-<li>Run the installer inside. It starts a node in the background and creates your wallet.</li>
-<li>Copy the mining command it prints. Optionally start the trainer too.</li>
+<li>Install the package for your computer. It runs a node in the background and creates your wallet.</li>
+<li>Install Python and the miner&rsquo;s libraries for your graphics card.</li>
+<li>Start the miner. Rewards go to your own wallet; optionally run the trainer too.</li>
 </ol>
-<div class=dls>{links}</div></section>
+<p style="margin-top:28px">Pick your system below and paste the commands one box at a time; each box has a Copy button. Prefer to click? Download here
+and run the installer inside the zip:</p>
+<div class=dls>{links}</div>
+{oslinks}</section>
+{guide_mac()}
+{guide_windows()}
+{guide_linux()}
+{guide_pool()}
+{guide_check()}
+{guide_trainer()}
 {calc}
 <section><h2>Hardware</h2><div class=cols><div>
 <p><b>Any modern graphics card.</b> ShbeebHash is integer matrix math, so NVIDIA, AMD, Intel and Apple GPUs all work.
@@ -851,14 +1046,13 @@ The CPU path works too, just slower.</p>
 <p><b>Mined coins wait 100 blocks</b> (about three hours) before they can be spent.</p>
 <p><b>Training is separate.</b> The trainer earns from the 25% trainer share and runs alongside mining or on its own.
 See <a href="/training">proof of training</a>.</p></div></div></section>
-<section><h2>Pool or solo</h2>
-<p>Solo mining pays you the whole miner share when you find a block. To share blocks with others, point the miner at the
-<a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> and pick solo or public mode.</p>
-<p class=note>Your node finds the network on its own through this seed. To add it by hand:
-<code>addnode=16.58.177.144:80</code></p>
+{guide_trouble()}
+<section><h2>Finding the network</h2>
+<p class=note>Your node finds the network on its own through this seed. To add it by hand, put this line in
+<code>shbeeb.conf</code>: <code>addnode=16.58.177.144:9733</code></p>
 <p class=note>More projects, including the Shbeeb AI desktop app and web chat, are at
 <a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p></section>"""
-    return layout("Start mining", body, "/mine")
+    return layout("Start mining", body, "/mine", script=True)
 
 
 @page_route("/network", refresh=True)
@@ -1368,6 +1562,32 @@ LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 
 
 DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+# Pages with copy buttons may run this site's own /copy.js and nothing else.
+SCRIPT_CSP = DEFAULT_CSP + "; script-src 'self'"
+SCRIPT_PAGES = {"/mine"}
+COPY_JS = b"""document.querySelectorAll("div.cmd").forEach(function (box) {
+  var code = box.querySelector("code"), bar = document.createElement("div"), b = document.createElement("button");
+  bar.className = "bar"; bar.appendChild(b);
+  b.type = "button"; b.className = "copy"; b.textContent = "Copy";
+  function done(ok) {
+    b.textContent = ok ? "Copied" : "Select + copy";
+    setTimeout(function () { b.textContent = "Copy"; }, 1600);
+  }
+  function fallback() {
+    var r = document.createRange(), sel = window.getSelection(), ok = false;
+    r.selectNodeContents(code); sel.removeAllRanges(); sel.addRange(r);
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    done(ok);
+  }
+  b.addEventListener("click", function () {
+    var text = code.textContent;
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else { fallback(); }
+  });
+  box.insertBefore(bar, box.firstChild);
+});
+"""
 
 
 def respond(status, body, ctype="text/html; charset=utf-8", extra="", csp=None):
@@ -1460,8 +1680,11 @@ async def serve_http(first, reader, writer):
         else:
             out = respond("200 OK" if res[0] == "200" else "404 Not Found", res[1].encode())
     elif path in PAGES or (path.endswith("/") and path[:-1] in PAGES):
-        fn = PAGES[path if path in PAGES else path[:-1]][0]
-        out = respond("200 OK", (await asyncio.to_thread(fn)).encode())
+        key = path if path in PAGES else path[:-1]
+        out = respond("200 OK", (await asyncio.to_thread(PAGES[key][0])).encode(),
+                      csp=SCRIPT_CSP if key in SCRIPT_PAGES else None)
+    elif path == "/copy.js":
+        out = respond("200 OK", COPY_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
     elif path == "/api/chain":
         out = respond("200 OK", json.dumps(api_chain()).encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
     elif path == "/api/status":
