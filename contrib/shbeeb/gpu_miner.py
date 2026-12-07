@@ -29,7 +29,21 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    exe = sys.executable
+    sys.exit(f"""The miner needs numpy, which this Python ({exe}) doesn't have. Install it into this same Python:
+
+  {exe} -m pip install numpy pyopencl        (NVIDIA cards: numpy cupy-cuda12x)
+
+If pip says "externally-managed-environment", use a private environment instead:
+
+  {exe} -m venv ~/shbeeb-node/venv
+  ~/shbeeb-node/venv/bin/pip install numpy pyopencl
+  ~/shbeeb-node/venv/bin/python {os.path.abspath(__file__)} <same options as before>
+
+(On Windows the last two are venv\\Scripts\\pip.exe and venv\\Scripts\\python.exe.)""")
 
 try:
     import torch
