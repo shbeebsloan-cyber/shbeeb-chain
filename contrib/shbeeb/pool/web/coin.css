@@ -22,6 +22,11 @@ code{color:#e9d9bb}
 .bar nav a:hover{color:var(--ink)}
 .bar nav a.on{color:var(--ink);border-bottom-color:var(--accent)}
 .bar nav a.btc{color:var(--faint)}
+.bar nav a.acct{color:var(--ink);max-width:14em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar nav a.signin{color:var(--accent-ink);background:var(--accent);border-radius:6px;padding:4px 12px;font-weight:600}
+.bar nav a.signin:hover{color:var(--accent-ink);background:#f5b552}
+#acct h2{margin-top:1.6em}
+#acct form.look{margin:10px 0 6px}
 .bar nav a.btc:hover{color:var(--ink)}
 
 /* type */

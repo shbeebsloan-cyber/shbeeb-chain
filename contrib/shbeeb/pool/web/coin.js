@@ -10,6 +10,21 @@
   const pill = (mode) => { const td = document.createElement("td"); const s = document.createElement("span"); s.className = "pill " + mode; s.textContent = mode; td.appendChild(s); return td; };
   const status = (c) => c < 0 ? "orphaned" : c >= 100 ? "spendable" : `${c} confirmations`;
   async function get(url) { const r = await fetch(url, { cache: "no-store" }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; }
+  const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+  // Same Shbeeb Pool account as the Bitcoin pool: the session cookie is shared across shbeebpool.com.
+  const me = fetch("/auth/me", { cache: "no-store", credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const signInUrl = () => "/account?next=" + encodeURIComponent(location.pathname);
+
+  async function header() {
+    const nav = document.querySelector(".bar nav");
+    if (!nav) return;
+    const u = await me;
+    const a = u ? el("a", { href: "/coin/miner", className: "acct", textContent: u.displayName || u.email, title: "Signed in as " + u.email })
+                : el("a", { href: signInUrl(), className: "acct signin", textContent: "Sign in" });
+    nav.insertBefore(a, nav.querySelector(".btc"));
+  }
 
   async function home() {
     try {
@@ -68,8 +83,49 @@
     $("look").addEventListener("submit", (ev) => { ev.preventDefault(); const a = $("addr").value.trim(); if (a) look(a); });
     const q = new URLSearchParams(location.search).get("address");
     if (q) { $("addr").value = q; look(q); }
+    accountPanel(q, look);
   }
 
+  async function accountPanel(q, look) {
+    const box = $("acct");
+    if (!box) return;
+    const u = await me;
+    if (!u) {
+      box.replaceChildren(el("p", { className: "note" }, "Have a Shbeeb Pool account? ",
+        el("a", { href: signInUrl(), textContent: "Sign in" }), " with the same login as the Bitcoin pool to keep your Shbeeb Coin address and see your miners here every time."));
+      return;
+    }
+    let saved = null;
+    try { saved = (await get("/auth/shbc-address")).shbcAddress; } catch (e) { /* shown as unsaved */ }
+    const input = el("input", { value: saved || q || "", placeholder: "shb1…", autocomplete: "off", spellcheck: false });
+    const msg = el("span", { className: "note" });
+    const save = el("button", { type: "submit", textContent: "Save" });
+    const form = el("form", { className: "look" }, input, save);
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      save.disabled = true; msg.className = "note"; msg.textContent = "Saving…";
+      try {
+        const r = await fetch("/auth/shbc-address", { method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: input.value.trim() }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || r.status);
+        saved = j.shbcAddress;
+        msg.textContent = saved ? "Saved to your account." : "Removed from your account.";
+        if (saved) { $("addr").value = saved; look(saved); }
+      } catch (e) { msg.className = "err"; msg.textContent = e.message; }
+      save.disabled = false;
+    });
+    box.replaceChildren(
+      el("h2", { textContent: "Your account" }),
+      el("p", { className: "note" }, "Signed in as ", el("b", { textContent: u.displayName || u.email }),
+        " (same Shbeeb Pool account as the Bitcoin pool). Your Shbeeb Coin address:"),
+      form, msg,
+      el("p", { className: "note" }, "Use this address in your miner (", el("code", { textContent: "--address" }),
+        "). Pool rewards are paid straight to it from each block."));
+    if (saved && !q) { $("addr").value = saved; look(saved); }
+  }
+
+  header();
   const p = document.body.dataset.page;
   if (p === "/coin/") { home(); setInterval(home, 30000); }
   if (p === "miner") miner();

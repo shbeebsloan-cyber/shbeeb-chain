@@ -16,6 +16,7 @@ API (all JSON):
   POST /api/submit  {"job", "nonce"}                                 -> {"ok", "block"?: hash, "error"?}
   GET  /api/stats                                                    -> pool, network, blocks, window
   GET  /api/miner?address=...                                        -> that address's workers, shares, blocks
+  GET  /api/validate?address=...                                     -> {"isvalid": true|false} (asks the node)
 
   shbc_pool.py --fee-address ADDR [--rpcport 9732] [--datadir ~/.shbeeb] [--listen 127.0.0.1:8096] [--db pool.db]
 """
@@ -29,6 +30,7 @@ import sqlite3
 import struct
 import threading
 import time
+import urllib.parse
 import traceback
 import urllib.error
 import urllib.request
@@ -365,6 +367,11 @@ def make_handler(pool):
                 if path == "/api/miner":
                     q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
                     return self.reply(200, pool.miner(q.get("address", "")))
+                if path == "/api/validate":           # used by the website's account page (SHBC address)
+                    q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+                    a = urllib.parse.unquote(q.get("address", ""))[:100]
+                    ok = bool(re.fullmatch(r"[A-Za-z0-9]{20,90}", a)) and pool.node.call("validateaddress", a).get("isvalid", False)
+                    return self.reply(200, {"address": a, "isvalid": bool(ok)})
             except ValueError as e:
                 return self.reply(400, {"error": str(e)})
             except Exception as e:
