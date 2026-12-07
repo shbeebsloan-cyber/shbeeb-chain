@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""shbeeb-trainer: earn SHBC by training the network's shared AI model (proof of training v1).
+
+Runs next to your Shbeeb node. Every round (60 blocks, about 2 hours) it:
+  1. downloads the shared model and trains it on your GPU (or CPU),
+  2. publishes its checkpoints and posts a commit (costs a 0.001 SHBC ticket plus a tiny fee),
+  3. replays a random slice of another trainer's work when the chain assigns it, and posts the verdict.
+Trainers who pass their check and do their own check split 25% of every block reward of the next round.
+Blocks only come while someone mines, so rounds move at the network's pace.
+
+  python shbeeb_trainer.py --testnet4                  (reads the node's cookie from the usual data folder)
+  python shbeeb_trainer.py --testnet4 --wallet main --device cpu
+"""
+import argparse
+import base64
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import participant as part   # noqa: E402
+import protocol as P         # noqa: E402
+import ptrain                # noqa: E402
+
+SEED_MIRRORS = {"testnet4": ["http://3.144.30.100/ckpt"], "main": ["http://3.144.30.100/ckpt"], "regtest": []}
+PORTS = {"main": 9732, "testnet4": 19732, "regtest": 19743}
+
+
+def default_datadir():
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Shbeeb")
+    if os.name == "nt":
+        return os.path.join(os.environ["LOCALAPPDATA"], "Shbeeb")
+    return os.path.expanduser("~/.shbeeb")
+
+
+def make_rpc(port, datadir, sub, wallet, user=None, password=None):
+    def call(method, *params):
+        creds = f"{user}:{password}" if user else open(os.path.join(datadir, sub, ".cookie")).read().strip()
+        url = f"http://127.0.0.1:{port}/" + (f"wallet/{wallet}" if wallet else "")
+        req = urllib.request.Request(url, json.dumps({"jsonrpc": "1.0", "id": 0, "method": method,
+                                                      "params": list(params)}).encode(),
+                                     {"Authorization": "Basic " + base64.b64encode(creds.encode()).decode()})
+        try:
+            r = json.load(urllib.request.urlopen(req, timeout=300))
+        except urllib.error.HTTPError as e:
+            r = json.load(e)
+        if r.get("error"):
+            raise RuntimeError(f"{method}: {r['error'].get('message')}")
+        return r["result"]
+    return call
+
+
+def pick_backend(name):
+    if name == "cpu":
+        return ptrain.CPU()
+    if name != "auto":
+        return ptrain.Torch(name)
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return ptrain.Torch("cuda")
+        if torch.backends.mps.is_available():
+            return ptrain.Torch("mps")
+    except ImportError:
+        pass
+    return ptrain.CPU()   # DirectML is slower than numpy for this small model, so Windows uses the CPU
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    net = ap.add_mutually_exclusive_group()
+    net.add_argument("--testnet4", action="store_true")
+    net.add_argument("--regtest", action="store_true")
+    ap.add_argument("--datadir", default=default_datadir())
+    ap.add_argument("--rpcport", type=int)
+    ap.add_argument("--rpcuser")
+    ap.add_argument("--rpcpassword")
+    ap.add_argument("--wallet", help="wallet name (needed when the node has several loaded)")
+    ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps or dml")
+    ap.add_argument("--store", default=os.path.expanduser("~/shbeeb-node/checkpoints"))
+    ap.add_argument("--mirror", action="append", help="where to publish checkpoints (default: the seed node)")
+    ap.add_argument("--serve-port", type=int, help="also serve checkpoints yourself on this port")
+    ap.add_argument("--poll", type=float, default=10)
+    ap.add_argument("--once", action="store_true", help="exit after the first round you complete (for tests)")
+    a = ap.parse_args()
+    chain = "regtest" if a.regtest else "testnet4" if a.testnet4 else "main"
+    sub = {"main": "", "testnet4": "testnet4", "regtest": "regtest"}[chain]
+    rpc = make_rpc(a.rpcport or PORTS[chain], a.datadir, sub, None, a.rpcuser, a.rpcpassword)
+    wallet = a.wallet
+    if not wallet:
+        loaded = rpc("listwallets")
+        if len(loaded) != 1:
+            sys.exit(f"the node has {len(loaded)} wallets loaded; pick one with --wallet")
+        wallet = loaded[0]
+    wrpc = make_rpc(a.rpcport or PORTS[chain], a.datadir, sub, wallet, a.rpcuser, a.rpcpassword)
+    mirrors = a.mirror if a.mirror is not None else SEED_MIRRORS[chain]
+    store = part.Store(os.path.join(a.store, chain), a.serve_port, mirrors=mirrors)
+    backend = pick_backend(a.device)
+    me = part.Participant(wallet, wrpc, store, backend)
+    me.ledger = P.Ledger(rpc)
+    p = me.ledger.p
+    L, half = p["L"], p["L"] // 2
+    state_path = os.path.join(a.store, chain, f"state-{wallet}.json")
+    state = json.load(open(state_path)) if os.path.exists(state_path) else {"commits": {}, "checked": [], "reported": []}
+    me.commits = {int(k): v for k, v in state["commits"].items()}
+
+    def save():
+        state["commits"] = {str(k): v for k, v in me.commits.items()}
+        json.dump(state, open(state_path + ".tmp", "w"))
+        os.replace(state_path + ".tmp", state_path)
+
+    log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints -> "
+        f"{', '.join(mirrors) or store.url}")
+    log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round")
+    last = None
+    while True:
+        try:
+            h = rpc("getblockcount")
+            e, off = h // L, h % L
+            if h != last:
+                last = h
+                phase = "commit" if off < half else "check"
+                log(f"block {h}: round {e}, {phase} window ({off + 1}/{L})")
+            # report finished rounds we took part in
+            for k in sorted(me.commits):
+                if k < e and k not in state["reported"]:
+                    info = me.ledger.round(k)
+                    if info["end_hash"]:
+                        mine = me.commits[k]
+                        if mine in info["accepted"]:
+                            each = P.subsidy(h, p) * P.SHARE_PCT // 100 // len(info["accepted"])
+                            log(f"round {k}: ACCEPTED - you get {each / P.COIN:g} SHBC in each block of round {k + 1}")
+                        else:
+                            res = info["result"].get(mine)
+                            why = ("not enough trainers to check each other" if mine not in info["assign"] else
+                                   "your checker hasn't posted" if res is None else
+                                   "failed its check" if not res["ok"] else "you didn't post your own check")
+                            log(f"round {k}: not paid ({why})")
+                        state["reported"].append(k)
+                        save()
+            # commit early in the round (leave 2 blocks of margin so it confirms inside the window)
+            if e not in me.commits and off <= half - 3:
+                bal = wrpc("getbalance")
+                if bal < 0.002:
+                    log(f"wallet balance {bal} SHBC is too low for a ticket (0.001) and fees; mine or receive some")
+                else:
+                    t = time.time()
+                    txid = me.train_and_commit(e)
+                    save()
+                    log(f"round {e}: trained {p['STEPS']} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
+            # our check, once the assignment exists
+            if off >= half and e in me.commits and e not in state["checked"] and off <= L - 2:
+                job = me.check(e)
+                if job:
+                    target, ok, score = job
+                    log(f"round {e}: checked {target[:16]} - {'PASS' if ok else 'FAIL'}"
+                        + (f", held-out score {score:,}" if ok else ""))
+                else:
+                    log(f"round {e}: no check assigned (fewer than 2 trainers this round)")
+                state["checked"].append(e)
+                save()
+            if a.once and any(k < e for k in state["reported"]):
+                return
+        except Exception as ex:   # keep going; the next poll retries
+            log(f"error: {ex}")
+        time.sleep(a.poll)
+
+
+if __name__ == "__main__":
+    main()

@@ -13,10 +13,15 @@ import ptrain
 
 
 class Store:
-    def __init__(self, folder, port, host="127.0.0.1"):
+    """Checkpoints on disk, optionally served on a local port and copied to public mirrors (e.g. the seed node)."""
+
+    def __init__(self, folder, port=None, host="127.0.0.1", mirrors=()):
         self.dir = folder
         os.makedirs(folder, exist_ok=True)
-        self.url = f"http://{host}:{port}"
+        self.mirrors = [m.rstrip("/") for m in mirrors]
+        self.url = self.mirrors[0] if self.mirrors else f"http://{host}:{port}"
+        if port is None:
+            return
         store = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -41,16 +46,22 @@ class Store:
     def path(self, fp):
         return os.path.join(self.dir, fp + ".npz")
 
-    def put(self, model):
+    def put(self, model, publish=False):
         fp = model.fingerprint()
         if not os.path.exists(self.path(fp)):
             ptrain.save(model, self.path(fp))
+        if publish:
+            body = open(self.path(fp), "rb").read()
+            for m in self.mirrors:
+                req = urllib.request.Request(f"{m}/{fp}.npz", data=body, method="POST",
+                                             headers={"Content-Type": "application/octet-stream"})
+                urllib.request.urlopen(req, timeout=60).read()
         return fp
 
     def get(self, fp, urls=()):
         """Model with fingerprint fp, from disk or any URL; verified."""
         if not os.path.exists(self.path(fp)):
-            for url in urls:
+            for url in list(urls) + self.mirrors:
                 try:
                     data = urllib.request.urlopen(f"{url}/{fp}.npz", timeout=30).read()
                 except OSError:
@@ -82,7 +93,8 @@ class Participant:
 
     def _send(self, inputs, outputs, change_pos):
         raw = self.rpc("createrawtransaction", inputs, outputs)
-        funded = self.rpc("fundrawtransaction", raw, {"add_inputs": True, "changePosition": change_pos})
+        funded = self.rpc("fundrawtransaction", raw, {"add_inputs": True, "changePosition": change_pos, "fee_rate": 2,
+                                                      "lockUnspents": False})
         signed = self.rpc("signrawtransactionwithwallet", funded["hex"])
         assert signed["complete"], signed
         return self.rpc("sendrawtransaction", signed["hex"])
@@ -90,8 +102,10 @@ class Participant:
     def train_and_commit(self, e, peers_urls=()):
         p = self.ledger.p
         base_fp = self.ledger.model_for(e)
+        if e > 0:   # the shared model came from one of last round's commits; any of their copies will do
+            peers_urls = list(peers_urls) + [c["url"] for c in self.ledger.round(e - 1)["commits"].values()]
         model = self.store.get(base_fp, peers_urls) if base_fp != self.ledger.genesis_fp() else ptrain.Model(P.GENESIS_MODEL_SEED)
-        self.store.put(model)
+        self.store.put(model, publish=True)
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
         seed = f"{self.ledger.epoch_seed(e)}:{script}"
@@ -99,9 +113,11 @@ class Participant:
         for s in range(p["STEPS"] // p["SLICE"]):
             steps = p["SLICE"] // 2 if self.cheat else p["SLICE"]    # the cheater skips half of every slice
             ptrain.train(model, self.backend, self.train_data, seed, s * p["SLICE"], steps)
-            fps.append(self.store.put(model))
+            fps.append(self.store.put(model, publish=True))
         payload = P.encode_commit(e, base_fp, fps, self.store.url)
         txid = self._send([], [{"data": payload.hex()}, {ticket_addr: P.MIN_TICKET / P.COIN}], 2)
+        # keep the ticket for our verdict: the wallet must not spend it on anything else
+        self.rpc("lockunspent", False, [{"txid": txid, "vout": 1}], True)
         self.commits[e] = txid
         return txid
 
@@ -125,5 +141,6 @@ class Participant:
             final = self.store.get(c["fps"][-1], [c["url"]])
             score = ptrain.score(final, self.backend, self.held_data, f"{info['mid_hash']}:heldout", p["HELDOUT"])
         payload = P.encode_verdict(e, target, s, ok, score)
+        self.rpc("lockunspent", True, [{"txid": mine, "vout": 1}], True)
         self._send([{"txid": mine, "vout": 1}], [{"data": payload.hex()}], 1)
         return target, ok, score

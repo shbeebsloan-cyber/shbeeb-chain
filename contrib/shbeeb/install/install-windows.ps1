@@ -30,11 +30,12 @@ if ($Uninstall) {
 }
 
 "==> Installing to $Home_"
-foreach ($d in 'bin','miner','logs') { New-Item -ItemType Directory -Force (Join-Path $Home_ $d) | Out-Null }
+foreach ($d in 'bin','miner','trainer','logs') { New-Item -ItemType Directory -Force (Join-Path $Home_ $d) | Out-Null }
 New-Item -ItemType Directory -Force $Data | Out-Null
 Stop-Node
 Copy-Item (Join-Path $Here 'bin\*') (Join-Path $Home_ 'bin') -Force
 Copy-Item (Join-Path $Here 'miner\*') (Join-Path $Home_ 'miner') -Force
+if (Test-Path (Join-Path $Here 'trainer')) { Copy-Item (Join-Path $Here 'trainer\*') (Join-Path $Home_ 'trainer') -Force }
 Get-ChildItem $Home_ -Recurse | Unblock-File   # downloaded zips are marked as from the internet
 
 $Conf = Join-Path $Data 'shbeeb.conf'
@@ -65,7 +66,9 @@ for ($i = 0; $i -lt 30 -and -not $Addr; $i++) {
   $loaded = Invoke-Shbeeb listwallets 2>$null | ConvertFrom-Json
   if ($LASTEXITCODE -eq 0 -and $loaded.Count -eq 0) {
     $onDisk = (Invoke-Shbeeb listwalletdir 2>$null | ConvertFrom-Json).wallets.name | Select-Object -First 1
-    if ($onDisk) { Invoke-Shbeeb loadwallet $onDisk 2>&1 | Out-Null } else { Invoke-Shbeeb createwallet main 2>&1 | Out-Null }
+    # load_on_startup: the node reopens the wallet by itself after restarts
+    if ($onDisk) { Invoke-Shbeeb -named loadwallet "filename=$onDisk" load_on_startup=true 2>&1 | Out-Null }
+    else { Invoke-Shbeeb -named createwallet wallet_name=main load_on_startup=true 2>&1 | Out-Null }
   }
   $Addr = Invoke-Shbeeb getnewaddress mining 2>$null
   if ($LASTEXITCODE -ne 0) { $Addr = $null; Start-Sleep 1 }
@@ -79,4 +82,8 @@ $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 "  NVIDIA:     python -m pip install numpy cupy-cuda12x"
 "  AMD/Intel:  python -m pip install numpy pyopencl"
 "  python `"$Home_\miner\gpu_miner.py`" $(if (-not $Mainnet) {'--testnet4 '})--address $Addr"
+""
+"To earn SHBC by training the network's AI model (needs some SHBC for a 0.001 ticket per round):"
+"  python -m pip install numpy"
+"  python `"$Home_\trainer\shbeeb_trainer.py`" $(if (-not $Mainnet) {'--testnet4'})"
 "Check your balance:  `"$Cli`" $NetFlag getbalance"

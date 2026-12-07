@@ -12,6 +12,8 @@ checked way to earn.
 | **v1 rules in consensus** | ✅ built: rounds, commit and verdict transactions, block-hash checker/slice assignment, ticket-signed verdicts, shared-model chain, coinbase payouts. Reference `protocol.py`; node `src/node/training.{h,cpp}`, enforced in block validation (`bad-cb-training`), paid by the built-in miner and `getblocktemplate` (`trainingpayouts`), inspected with `gettraininginfo`. |
 | Participants (train, share, check, post) | ✅ `participant.py`: checkpoints served over HTTP by fingerprint, verified on download from any source |
 | End-to-end test | ✅ `e2e_test.py`: 3 trainers (one skips half its work) over 3 rounds on regtest; the cheater is caught and unpaid, honest trainers are paid every block of the next round, node ledger = reference, a block that skips trainers is rejected |
+| Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
+| Checkpoint mirror | ✅ the seed's port 80 accepts `POST /ckpt/<fingerprint>.npz` (checked, ≤ 4 MB, 600/hour per IP, kept 24 h, 3 GB cap) and serves `GET` |
 | Deposits and slashing, disputes of verdicts | not built (v2) |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
 

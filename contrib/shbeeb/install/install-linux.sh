@@ -29,10 +29,11 @@ if command -v apt-get >/dev/null && ! ldconfig -p | grep -q libevent_pthreads; t
 fi
 
 echo "==> Installing to $HOME_DIR"
-mkdir -p "$HOME_DIR/bin" "$HOME_DIR/miner" "$DATA"
+mkdir -p "$HOME_DIR/bin" "$HOME_DIR/miner" "$HOME_DIR/trainer" "$DATA"
 sudo systemctl stop shbeebd 2>/dev/null || true
 cp "$HERE/bin/shbeebd" "$HERE/bin/shbeeb-cli" "$HOME_DIR/bin/"; chmod +x "$HOME_DIR"/bin/*
 cp "$HERE"/miner/* "$HOME_DIR/miner/"
+[ -d "$HERE/trainer" ] && cp "$HERE"/trainer/* "$HOME_DIR/trainer/"
 
 CONF="$DATA/shbeeb.conf"
 if [ ! -f "$CONF" ]; then
@@ -71,7 +72,9 @@ ADDR=""
 for i in $(seq 1 30); do
   if ! $CLI listwallets 2>/dev/null | grep -q '"'; then
     W=$($CLI listwalletdir 2>/dev/null | python3 -c 'import json,sys; w=json.load(sys.stdin)["wallets"]; print(w[0]["name"] if w else "")' 2>/dev/null || true)
-    if [ -n "$W" ]; then $CLI loadwallet "$W" >/dev/null 2>&1 || true; else $CLI createwallet main >/dev/null 2>&1 || true; fi
+    # load_on_startup: the node reopens the wallet by itself after restarts
+    if [ -n "$W" ]; then $CLI -named loadwallet filename="$W" load_on_startup=true >/dev/null 2>&1 || true
+    else $CLI -named createwallet wallet_name=main load_on_startup=true >/dev/null 2>&1 || true; fi
   fi
   ADDR=$($CLI getnewaddress "mining" 2>/dev/null) && break
   sleep 1
@@ -84,4 +87,8 @@ echo "To mine on your GPU:"
 echo "  NVIDIA:     python3 -m pip install numpy cupy-cuda12x"
 echo "  AMD/Intel:  python3 -m pip install numpy pyopencl"
 echo "  python3 $HOME_DIR/miner/gpu_miner.py ${NETFLAG:+--testnet4 }--datadir $DATA --address $ADDR"
+echo
+echo "To earn SHBC by training the network's AI model (needs some SHBC for a 0.001 ticket per round):"
+echo "  python3 -m pip install numpy        (plus torch for NVIDIA)"
+echo "  python3 $HOME_DIR/trainer/shbeeb_trainer.py ${NETFLAG:+--testnet4 }--datadir $DATA"
 echo "Check your balance:  $CLI getbalance"

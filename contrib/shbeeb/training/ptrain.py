@@ -202,16 +202,17 @@ def merkle(leaves):
     return level[0].hex()
 
 
+CORPUS_FILE = "corpus-v1.txt"   # frozen training text (Bitcoin Core docs, MIT); every trainer must have the same bytes
+CORPUS_SHA256 = "b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a98"
+
+
 def load_corpus():
-    import glob
     import os
     here = os.path.dirname(os.path.abspath(__file__))
-    for docs in (os.path.join(here, "..", "..", "..", "doc"), os.path.join(here, "doc")):  # source tree, or a copy
-        files = sorted(glob.glob(os.path.join(docs, "*.md")), key=os.path.basename)
-        if files:
-            break
-    text = b"".join(open(f, "rb").read() for f in files)
-    return np.frombuffer(text, dtype=np.uint8).astype(np.int64)
+    data = open(os.path.join(here, CORPUS_FILE), "rb").read()
+    if hashlib.sha256(data).hexdigest() != CORPUS_SHA256:
+        raise SystemExit(f"{CORPUS_FILE} is not the v1 training text (wrong download?)")
+    return np.frombuffer(data, dtype=np.uint8).astype(np.int64)
 
 
 def gpu_backend():
