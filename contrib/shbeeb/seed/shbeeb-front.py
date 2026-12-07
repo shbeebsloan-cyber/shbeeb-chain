@@ -192,10 +192,46 @@ form.search input{flex:1;font:15px ui-monospace,"SF Mono",Menlo,monospace;paddin
   background:#fbfaf6;color:var(--ink);border-right:0;min-width:0}
 form.search button{font:600 13px ui-sans-serif,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;
   padding:0 18px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);cursor:pointer}
+a.btn{display:inline-block;font:600 13px ui-sans-serif,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;
+  padding:12px 18px;background:var(--ink);color:var(--paper);text-decoration:none;margin:6px 0 10px}
+a.btn:hover{background:var(--accent)}
+.model{border:1px solid var(--ink);padding:18px 20px;margin:28px 0 0}
+.model h4{margin:0 0 6px;font-size:20px}
 .pager{display:flex;justify-content:space-between;font:14px ui-sans-serif,system-ui,sans-serif;margin:0 0 20px}
 """
 DOWNLOAD_NAMES = [("macos", "macOS", "Apple silicon"), ("windows", "Windows", "10 and 11, x64"),
                   ("linux", "Linux", "x86-64, systemd")]
+
+
+def model_file(fp):
+    """Size in bytes of checkpoint fp on this mirror, or None."""
+    if not fp or not re.fullmatch(r"[0-9a-f]{64}", fp):
+        return None
+    try:
+        return os.path.getsize(os.path.join(ARGS.checkpoints, fp + ".npz"))
+    except OSError:
+        return None
+
+
+def model_download(fp, label="Download"):
+    size = model_file(fp)
+    if size is None:
+        return '<span class=note>not on this mirror right now (trainers re-upload it each round)</span>'
+    return f'<a class=btn href="/ckpt/{fp}.npz" download="shbeeb-model-{fp[:12]}.npz">{label} &middot; {size / 1e6:.1f} MB</a>'
+
+
+def model_box():
+    t = stats.get("main", {}).get("training")
+    if not t:
+        return ""
+    fp = t["model"]
+    return (f'<div class=model id=model><h4>Current model</h4>'
+            f'<p>The shared model every trainer starts from in round {t["round"]:,}. Anyone can download it; '
+            f'its fingerprint is recorded on chain, so you can check your copy is the network\'s.</p>'
+            f'<p class=mono>{fp}</p>{model_download(fp, "Download current model")}'
+            f'<p class=note>A NumPy .npz file of integer weights (tiny byte-level text model, ~410k parameters). Load it '
+            f'with <code>ptrain.load()</code> from the <code>trainer</code> folder in any download package. '
+            f'<a href="/round/{t["round"]}">This round&rsquo;s trainers</a></p></div>')
 
 
 def fmt_speed(g):
@@ -294,8 +330,9 @@ paired to re-run a slice of that work and check it.</p></div><div>
 <p>Trainers whose work checks out split 25% of the next round's block rewards, and the best-scoring model
 becomes the starting point for the next round. Because training is done in integers, a Mac, a Windows
 PC and a Linux server produce bit-for-bit identical results.</p>
-<p class=note>This is version 1: there are no deposits or penalties yet, and checkpoints are hosted on this
-seed node.</p></div></div></section>
+<p class=note>Rules v2: a checker must reveal a value it can only get by redoing the training, each trainer
+gets up to three checkers, and checkers who fake or grief go unpaid. Not yet: deposits that can be lost, and
+storage beyond this seed node.</p></div></div>{model_box()}</section>
 
 <section id=mine><h2>Start mining</h2>
 <h3>One download, a few minutes.</h3>
@@ -569,7 +606,7 @@ def page_round(e):
             f'{t["first_height"] + L - 1:,}</td></tr><tr><th>Status</th><td>{phase}</td></tr>'
             f'<tr><th>Rules</th><td>v{t.get("version", 1)}</td></tr>'
             f'<tr><th>Trained from</th><td class=mono>{t["base_model"]}</td></tr>'
-            f'<tr><th>Model after</th><td class=mono>{t["next_model"]}</td></tr>'
+            f'<tr><th>Model after</th><td class=mono>{t["next_model"]}<br>{model_download(t["next_model"])}</td></tr>'
             f'<tr><th>Trainers paid</th><td>{len(accepted)} of {len(t["commits"])}'
             f'{" (each gets a share of 25% of every block reward next round)" if accepted else ""}</td></tr></table>'
             f'<section><h2>Trainers</h2><table class=list><tr><th>Commit</th><th>Checks by other trainers</th>'
@@ -690,8 +727,9 @@ async def serve_http(first, reader, writer):
             writer.write(respond("404 Not Found", b"not found\n", "text/plain"))
             return
         blob = open(fpath, "rb").read()
-        writer.write(respond("200 OK", blob, "application/octet-stream") if method == "GET"
-                     else respond("200 OK", b"", "application/octet-stream"))
+        name = f'Content-Disposition: attachment; filename="shbeeb-model-{ck.group(1)[:12]}.npz"\r\n'
+        writer.write(respond("200 OK", blob, "application/octet-stream", name) if method == "GET"
+                     else respond("200 OK", b"", "application/octet-stream", name))
         return
     if path in ("/explorer", "/search") or re.match(r"/(block|tx|address|round)/", path):
         ip = writer.get_extra_info("peername")[0]
