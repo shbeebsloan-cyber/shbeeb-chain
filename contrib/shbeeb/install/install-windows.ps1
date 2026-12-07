@@ -1,9 +1,10 @@
 # Shbeeb Chain one-step installer for Windows 10/11 (x64). No admin needed.
 #   powershell -ExecutionPolicy Bypass -File install-windows.ps1
-#   ... -Peer 1.2.3.4:19733      also connect to this node (repeatable: -Peer a,b)
-#   ... -Mainnet                 main network (after launch)
+#   ... -Peer 1.2.3.4:9733       also connect to this node (repeatable: -Peer a,b)
+#   ... -Testnet                 the test network instead (main network is the default)
 #   ... -Uninstall               stop and remove the logon task (keeps your wallet and data)
-param([string[]]$Peer = @(), [switch]$Mainnet, [switch]$Uninstall)
+param([string[]]$Peer = @(), [switch]$Testnet, [switch]$Mainnet, [switch]$Uninstall)
+$Mainnet = -not $Testnet   # -Mainnet is still accepted; main is the default
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Home_ = Join-Path $env:USERPROFILE 'shbeeb-node'

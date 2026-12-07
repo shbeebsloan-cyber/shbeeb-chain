@@ -1,19 +1,20 @@
 #!/bin/bash
 # Shbeeb Chain one-step installer for Linux x86_64 (systemd). Runs the node as a system service under your user.
-#   ./install-linux.sh                       join the test network
-#   ./install-linux.sh --peer HOST:19733     also connect to this node (repeatable)
-#   ./install-linux.sh --mainnet             main network (after launch)
+#   ./install-linux.sh                       join the Shbeeb main network
+#   ./install-linux.sh --peer HOST:9733      also connect to this node (repeatable)
+#   ./install-linux.sh --testnet             the test network instead
 #   ./install-linux.sh --low-memory          small caches for 1 GB servers (e.g. a seed node)
 #   ./install-linux.sh --uninstall           stop and remove the service (keeps your wallet and data)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ME=$(id -un); HOME_DIR="$HOME/shbeeb-node"; DATA="$HOME/.shbeeb"
 UNIT=/etc/systemd/system/shbeebd.service
-NET=testnet4; PEERS=(); LOWMEM=0
+NET=main; PEERS=(); LOWMEM=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --peer) PEERS+=("$2"); shift 2 ;;
     --mainnet) NET=main; shift ;;
+    --testnet|--testnet4) NET=testnet4; shift ;;
     --low-memory) LOWMEM=1; shift ;;
     --uninstall) sudo systemctl disable --now shbeebd 2>/dev/null || true; sudo rm -f "$UNIT"; sudo systemctl daemon-reload
                  echo "Node service removed. Wallets and blocks are still in $DATA"; exit 0 ;;

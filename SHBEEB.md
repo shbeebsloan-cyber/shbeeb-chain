@@ -4,8 +4,9 @@ Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose g
 **mining that trains AI**. It has its own proof of work, **ShbeebHash**, built on the matrix math AI models run on,
 so graphics cards do the mining. Later the same work becomes real training of the Shbeeb AI model. The coin is **SHBC**.
 
-> Status: **experimental test network.** The base chain, ShbeebHash and a GPU miner are done. The training layer
-> is not built yet. Don't treat SHBC as having value.
+> Status: **main network live since 7 Dec 2026** (genesis `994dc3af…a104`), with a test network alongside it.
+> ShbeebHash, the GPU miner and proof of training v1 are working; v1 still has known gaps (no deposits or
+> slashing, no dispute of a checker's verdict, checkpoints are hosted on the seed node). Not security-reviewed.
 
 ## Chain settings
 
@@ -18,6 +19,7 @@ so graphics cards do the mining. Later the same work becomes real training of th
 | Soft forks | all active from block 1 (P2SH, SegWit, Taproot, CSV, CLTV) | activated over the years |
 | Proof of work | ShbeebHash (matrix multiply, GPU) | SHA-256 (ASICs) |
 | Minimum difficulty | about 4,096 guesses per block (`powLimit` 000fffff…, nBits 0x1f0fffff) | about 4.3 billion |
+| Starting difficulty (main) | about 8.4 million guesses per block (genesis nBits 0x1e020000) | — |
 | Genesis message | `Shbeeb Chain 06/Dec/2026 Bitcoin-style mining that trains AI` | The Times 03/Jan/2009… |
 
 | Network | Flag | P2P port | RPC port | Address prefix | Network ID bytes |
@@ -186,9 +188,12 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
 6. **Peer-to-peer model sharing** (BitTorrent-style, fingerprints on chain) — no central file server.
 7. **Shbeeb 3B** trained by the network.
 8. **Wallets in the Shbeeb AI apps** and **buying Shbeeb AI credits with SHBC**.
-9. Security review before any public launch. Known launch item: a brand-new main network's genesis is more than a
-   day old, so nodes think they're still syncing and refuse to give out mining work; the first miners need
-   `-maxtipage` raised until the first blocks exist.
+9. **Main network launch** ✅ 7 Dec 2026. The genesis block was re-mined at launch time (nTime 1796603400,
+   nonce 15450220) so nodes don't think they're still syncing, and at a starting difficulty of ~8.4M guesses
+   per block (nBits 0x1e020000) instead of `powLimit`: ASERT is anchored on genesis, and starting at the floor
+   would have let the first GPUs mine hundreds of blocks in minutes. ASERT lowers it from there if the network
+   is slower. Seed node `3.144.30.100:80` is built in (`contrib/seeds/nodes_main.txt`); installers now join
+   the main network by default (`--testnet` / `-Testnet` for the test network). Still to do: a security review.
 
 Merge-mining with Bitcoin (AuxPoW) was built and then removed, because it brings in SHA-256 ASICs. It's in the git
 history (commit ea9609e).

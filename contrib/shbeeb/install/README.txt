@@ -6,8 +6,9 @@ Windows: right-click install-windows.ps1 > Run with PowerShell
          (or: powershell -ExecutionPolicy Bypass -File install-windows.ps1)
 
 The installer runs the node in the background (it restarts at login), creates a wallet, and prints your
-mining address and the exact command to start the GPU miner. It joins the test network by default.
-Add a node to connect to with  --peer HOST:19733  (Mac)  or  -Peer HOST:19733  (Windows).
+mining address and the exact command to start the GPU miner. It joins the Shbeeb main network (launched 7 Dec 2026); add --testnet (Mac/Linux) or -Testnet (Windows)
+for the test network. It finds the network by itself through the seed node at 3.144.30.100.
+Add a node to connect to with  --peer HOST:9733  (Mac/Linux)  or  -Peer HOST:9733  (Windows).
 Remove the background service with --uninstall / -Uninstall; your wallet and blocks are kept.
 
 Trainer: trainer/shbeeb_trainer.py earns SHBC by training the network's shared AI model (proof of training).

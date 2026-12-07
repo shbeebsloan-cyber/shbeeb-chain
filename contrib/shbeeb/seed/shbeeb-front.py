@@ -22,8 +22,8 @@ import urllib.request
 import zipfile
 
 NETWORKS = {  # network ID bytes -> (name, local P2P port, RPC port, data subfolder)
+    bytes.fromhex("d3c8c2b1"): ("main", 9733, 9732, ""),  # listed first on the status page
     bytes.fromhex("d3c8c2f4"): ("test", 19733, 19732, "testnet4"),
-    bytes.fromhex("d3c8c2b1"): ("main", 9733, 9732, ""),
 }
 MAX_CLIENTS = 300
 HTTP_LIMIT = 8192

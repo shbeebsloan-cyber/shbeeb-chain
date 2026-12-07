@@ -1,9 +1,9 @@
 #!/bin/bash
 # Shbeeb Chain one-step installer for macOS (Apple Silicon or Intel builds).
 # Installs the node as a login service and the GPU miner, creates a wallet, prints how to mine.
-#   ./install-mac.sh                       join the test network
-#   ./install-mac.sh --peer 1.2.3.4:19733  also connect to this node (repeatable)
-#   ./install-mac.sh --mainnet             main network (after launch)
+#   ./install-mac.sh                       join the Shbeeb main network
+#   ./install-mac.sh --peer 1.2.3.4:9733   also connect to this node (repeatable)
+#   ./install-mac.sh --testnet             the test network instead
 #   ./install-mac.sh --uninstall           stop and remove the service (keeps your wallet and data)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -11,11 +11,12 @@ HOME_DIR="$HOME/shbeeb-node"
 DATA="$HOME/Library/Application Support/Shbeeb"
 LABEL=com.shbeeb.chain-node
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-NET=testnet4; PEERS=()
+NET=main; PEERS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --peer) PEERS+=("$2"); shift 2 ;;
     --mainnet) NET=main; shift ;;
+    --testnet|--testnet4) NET=testnet4; shift ;;
     --uninstall) launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true; rm -f "$PLIST"
                  echo "Node service removed. Wallets and blocks are still in $DATA"; exit 0 ;;
     *) echo "unknown option $1"; exit 1 ;;

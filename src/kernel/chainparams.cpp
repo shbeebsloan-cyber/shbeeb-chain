@@ -163,15 +163,17 @@ public:
         m_assumed_blockchain_size = 1;
         m_assumed_chain_state_size = 1;
 
-        genesis = CreateShbeebGenesisBlock(1796515200, 3261, 0x1f0fffff);
+        // Mainnet launch, 7 Dec 2026. Starts at ~8M guesses per block (not powLimit) so the first GPUs
+        // don't instamine; ASERT (anchored here) moves it from there.
+        genesis = CreateShbeebGenesisBlock(1796603400, 15450220, 0x1e020000);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"abda39dffb1c3e56557ffee005833cc0ce0ef83079c7e4cb6a7771ba48b553f9"});
+        assert(consensus.hashGenesisBlock == uint256{"994dc3afc0041c0994c6c221995c4c9db245b2053a683b2de7261d45d248a104"});
         // ShbeebHash of genesis, from contrib/shbeeb/shbeebhash.py: checks the node and the reference agree.
-        assert(genesis.GetPoWHash() == uint256{"0006ee4cb964dbc357f2345cd763700a996bdfe00be56d0b5c18424a0d59d780"});
+        assert(genesis.GetPoWHash() == uint256{"000001f1c49f1aa5801e65f28478ad79e734e2b4cb81f96fa41f4c64394ffd24"});
         assert(genesis.hashMerkleRoot == uint256{"c3b3548869a9206a0f555b7bab95b637e7c14071264d102f0ac2898f39a8a376"});
 
-        // No public seed nodes yet: connect with -addnode / -connect.
-        vFixedSeeds.clear();
+        // Seed node 3.144.30.100:80 (its front routes the main magic to port 9733).
+        vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_main), std::end(chainparams_seed_main));
         vSeeds.clear();
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,63);   // addresses start with S
@@ -187,7 +189,7 @@ public:
 
         m_assumeutxo_data = {};
         chainTxData = ChainTxData{
-            .nTime    = 1796515200,
+            .nTime    = 1796603400,
             .tx_count = 1,
             .dTxRate  = 0.01,
         };
