@@ -299,10 +299,17 @@ class Pool:
         return {"ok": True, "block": bhash}
 
     # stats
+    @staticmethod
+    def rate(guesses, first, now, span=600):
+        """Guesses/s for one worker over the last `span` s. A worker that started less than `span` ago is timed from
+        its first share (plus one share interval, the work before that share), so a new miner shows its real speed."""
+        return guesses / max(30, min(span, now - first + SHARE_SECONDS))
+
     def hashrate(self, where="", args=(), span=600):
-        g, = self.db.execute(f"SELECT COALESCE(SUM(guesses),0) FROM shares WHERE t > ? {where}",
-                             (time.time() - span, *args)).fetchone()
-        return g / span
+        now = time.time()
+        return sum(self.rate(g, first, now, span) for g, first in self.db.execute(
+            f"SELECT SUM(guesses), MIN(t) FROM shares WHERE t > ? {where} GROUP BY address, worker, mode",
+            (now - span, *args)))
 
     def stats(self):
         tpl = self.template()
@@ -334,9 +341,11 @@ class Pool:
     def miner(self, address):
         if len(address) > 100 or not re.fullmatch(r"[A-Za-z0-9]+", address):
             raise ValueError("bad address")
-        workers = [{"worker": w, "mode": m, "hashrate": g / 600, "shares": n, "last": last} for w, m, g, n, last in self.db.execute(
-            "SELECT worker, mode, SUM(guesses), COUNT(*), MAX(t) FROM shares WHERE address=? AND t > ? GROUP BY worker, mode",
-            (address, time.time() - 600))]
+        now = time.time()
+        workers = [{"worker": w, "mode": m, "hashrate": self.rate(g, first, now), "shares": n, "last": last}
+                   for w, m, g, n, first, last in self.db.execute(
+            "SELECT worker, mode, SUM(guesses), COUNT(*), MIN(t), MAX(t) FROM shares WHERE address=? AND t > ? "
+            "GROUP BY worker, mode", (address, now - 600))]
         blocks = [dict(zip(("height", "hash", "time", "mode", "worker", "reward"), r)) for r in self.db.execute(
             "SELECT height, hash, t, mode, worker, reward FROM blocks WHERE finder=? ORDER BY t DESC LIMIT 50", (address,))]
         tpl = self.template()
