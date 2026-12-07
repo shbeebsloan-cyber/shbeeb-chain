@@ -2,7 +2,7 @@
 // Keys come from one 12-word phrase, encrypted with the user's password and kept only on this device (localStorage).
 import QRCode from 'qrcode';
 import { hex } from '@scure/base';
-import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, decryptPhrase, SHBC_NETS, BTC_NETS } from './keys.js';
+import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, encryptSecret, decryptPhrase, parseNodeKey, nodeKeys, SHBC_NETS, BTC_NETS } from './keys.js';
 import { UtxoWallet, validAddress } from './utxo.js';
 import { ShbeebApi, EsploraApi } from './backends.js';
 import { EvmWallet, evmAdapter } from './evm.js';
@@ -86,7 +86,12 @@ const busy = async (btn, fn) => {
 // ------------------------------------------------------------------ session
 const S = { acc: null, wallets: null, engine: null, view: 'wallet', balances: {}, errors: {}, offers: [], pair: 'btc', timers: [], logs: [] };
 
-function connect(phrase) {
+// What the vault holds: the recovery phrase, or JSON { phrase, shbcKey } once a node wallet's SHBC keys are imported.
+const unpack = text => text.trim().startsWith('{') ? JSON.parse(text) : { phrase: text, shbcKey: null };
+const NODE_KEYS = 200;                 // addresses per branch scanned for an imported node wallet (receive and change)
+
+function connect(secret) {
+  const { phrase, shbcKey } = unpack(secret);
   const cfg = settings();
   const net = cfg.network;
   const acc = accounts(phrase, net === 'main' ? 'main' : net);
@@ -94,7 +99,7 @@ function connect(phrase) {
   // On regtest (development) a second Shbeeb regtest chain stands in for Bitcoin, served by the same wallet API.
   const btcBackend = net === 'regtest' ? new ShbeebApi(cfg.btcApi) : new EsploraApi(cfg.btcApi, BTC_NETS[net] || BTC_NETS.main);
   const w = {
-    shbc: new UtxoWallet('shbc', SHBC_NETS[net] || SHBC_NETS.main, shbcApi, acc.shbc),
+    shbc: shbcWallet(shbcKey, SHBC_NETS[net] || SHBC_NETS.main, shbcApi, acc.shbc),
     btc: net === 'regtest'
       ? new UtxoWallet('btc', SHBC_NETS.regtest, btcBackend, { ...acc.btc, address: p2wpkhAddress(acc.btc.pub, SHBC_NETS.regtest) })
       : new UtxoWallet('btc', BTC_NETS[net] || BTC_NETS.main, btcBackend, acc.btc),
@@ -107,10 +112,19 @@ function connect(phrase) {
   if (cfg.contracts.eth) chains.eth = evmAdapter(w.eth);
   if (cfg.contracts.bnb) chains.bnb = evmAdapter(w.bnb);
   if (cfg.contracts.tron) chains.tron = tronAdapter(w.tron);
-  const swapStore = { get: k => store.get(`${acc.shbc.address}.${k}`), set: (k, v) => store.set(`${acc.shbc.address}.${k}`, v) };
+  const me = w.shbc.account.address;
+  const swapStore = { get: k => store.get(`${me}.${k}`), set: (k, v) => store.set(`${me}.${k}`, v) };
   const engine = new SwapEngine({ shbc: w.shbc, chains, store: swapStore,
     log: m => { S.logs.unshift({ t: Date.now(), m }); S.logs.length = Math.min(S.logs.length, 50); if (S.view === 'exchange') softRender(); } });
-  Object.assign(S, { acc, wallets: w, engine, phrase });
+  Object.assign(S, { acc, wallets: w, engine, secret, shbcSource: shbcKey ? 'node' : 'phrase' });
+}
+
+/** SHBC wallet: the phrase's own address, or (imported) a node wallet's whole key chain with its first address as ours. */
+function shbcWallet(shbcKey, net, api, phraseAccount) {
+  if (!shbcKey) return new UtxoWallet('shbc', net, api, phraseAccount);
+  const { root, origin } = parseNodeKey(shbcKey);
+  const receive = nodeKeys(root, 0, NODE_KEYS, net, origin), change = nodeKeys(root, 1, NODE_KEYS, net, origin);
+  return new UtxoWallet('shbc', net, api, receive[0], [...receive, ...change]);
 }
 
 /** Re-render after a background refresh, unless the user is typing in a form (then wait until they finish). */
@@ -118,13 +132,76 @@ function softRender() {
   const busyForm = [...document.querySelectorAll('main input, main textarea')].some(i => i.value) ||
     ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (busyForm) { S.pending = true; return; }
-  S.pending = false; render();
+  S.pending = false; // ------------------------------------------------------------------ SHBC keys from the user's own node wallet
+async function saveSecret(next, password) {
+  await decryptPhrase(store.get('vault'), password);            // checks the password
+  const text = next.shbcKey ? JSON.stringify(next) : next.phrase;
+  store.set('vault', await encryptSecret(text, password));
+  connect(text); S.panel = null; render(); refreshBalances(); refreshOffers();
+}
+
+function shbcSourceCard() {
+  const w = S.wallets.shbc, node = S.shbcSource === 'node';
+  const useNode = h('button', { class: 'btn primary' }, node ? 'Re-import from my node' : 'Use my Shbeeb Coin node wallet');
+  useNode.onclick = () => busy(useNode, async () => {
+    let desc = null;
+    if (globalThis.shbeebDesktop?.nodeWalletKey) {
+      const r = await globalThis.shbeebDesktop.nodeWalletKey();
+      if (r.error) throw new Error(r.error);
+      desc = r.desc;
+      confirmNodeImport(desc, r.wallet);
+    } else pasteNodeKey();
+  });
+  const back = node ? h('button', { class: 'btn', onclick: () => {
+    const pw = prompt('Type your password to switch SHBC back to your recovery-phrase address');
+    if (pw != null) saveSecret({ phrase: unpack(S.secret).phrase }, pw).then(() => toast('Using your recovery-phrase address')).catch(() => toast('Wrong password', true));
+  } }, 'Use my recovery-phrase address instead') : null;
+  return card(h('h3', {}, 'Your Shbeeb Coin address'),
+    h('div', { class: 'addr' }, w.account.address),
+    h('p', { class: 'muted small' }, node
+      ? `This is the very first address of your node wallet (${w.account.path || 'm/84h/0h/0h/0/0'}). The wallet also holds the coins on the next ${NODE_KEYS} receive and change addresses of that wallet, and new coins and change come here.`
+      : 'Made from your recovery phrase. If you already have SHBC in a Shbeeb Coin node wallet (from mining or training), you can use that wallet’s keys instead: its very first address becomes yours here and all its coins show up.'),
+    h('div', { class: 'row' }, useNode, back));
+}
+
+function confirmNodeImport(desc, walletName) {
+  const net = SHBC_NETS[settings().network] || SHBC_NETS.main;
+  let first;
+  try { const { root, origin } = parseNodeKey(desc); first = nodeKeys(root, 0, 1, net, origin)[0]; } catch (e) { return toast(e.message, true); }
+  const pw = h('input', { class: 'inp', type: 'password', placeholder: 'Your wallet password' });
+  const go = h('button', { class: 'btn primary' }, 'Use this address');
+  go.onclick = () => busy(go, async () => {
+    try { await saveSecret({ phrase: unpack(S.secret).phrase, shbcKey: desc }, pw.value); toast('Your node wallet’s first address is now your SHBC address'); }
+    catch (e) { if (/password/i.test(e.message)) toast('Wrong password', true); else throw e; }
+  });
+  setPanel(card(h('h2', {}, 'Use your node wallet'),
+    h('p', { class: 'muted' }, walletName ? `From the node wallet “${walletName}” on this computer. Your SHBC address will be its very first address:` : 'Your SHBC address will be:'),
+    h('div', { class: 'addr' }, first.address),
+    h('p', { class: 'muted small' }, 'The key is stored encrypted with your password on this device, like your recovery phrase. Your node keeps working as before; both can spend the same coins, so avoid spending from both at the same moment. Coins the node keeps on Taproot addresses (shb1p…) stay in the node.'),
+    pw, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Cancel'), go)));
+  setTimeout(() => pw.focus());
+}
+
+function pasteNodeKey() {
+  const ta = h('textarea', { class: 'inp mono', rows: 5, placeholder: 'wpkh([…/84h/0h/0h]xprv…/0/*)#…', spellcheck: 'false', autocapitalize: 'off' });
+  const err = h('div', { class: 'err' });
+  setPanel(card(h('h2', {}, 'Use your node wallet'),
+    h('p', { class: 'muted' }, 'In a terminal on the computer running your Shbeeb Coin node, run the command below and paste its output here. It contains your private keys: paste it only into this wallet, never anywhere else. (The desktop app does this for you.)'),
+    h('div', { class: 'addr' }, 'shbeeb-cli -rpcwallet=<your wallet> listdescriptors true'),
+    ta, err,
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Cancel'),
+      h('button', { class: 'btn primary', onclick: () => {
+        try { const { desc } = parseNodeKey(ta.value); ta.value = ''; confirmNodeImport(desc); } catch (e) { err.textContent = e.message; }
+      } }, 'Continue'))));
+}
+
+render();
 }
 document.addEventListener('focusout', () => setTimeout(() => { if (S.pending) softRender(); }, 300));
 
 function lock() {
   S.timers.forEach(clearInterval); S.timers = [];
-  Object.assign(S, { acc: null, wallets: null, engine: null, phrase: null, balances: {}, errors: {}, offers: [] });
+  Object.assign(S, { acc: null, wallets: null, engine: null, secret: null, balances: {}, errors: {}, offers: [] });
   render();
 }
 
@@ -250,7 +327,7 @@ function unlockScreen() {
   const err = h('div', { class: 'err' });
   const go = h('button', { class: 'btn primary big' }, 'Unlock');
   const submit = () => busy(go, async () => {
-    try { const phrase = await decryptPhrase(store.get('vault'), pw.value); connect(phrase); S.view = 'wallet'; render(); startTimers(); }
+    try { const secret = await decryptPhrase(store.get('vault'), pw.value); connect(secret); S.view = 'wallet'; render(); startTimers(); }
     catch { err.textContent = 'Wrong password.'; pw.select(); }
   });
   go.onclick = submit;
@@ -293,6 +370,8 @@ function walletView() {
       h('div', { class: 'coin-top' }, h('div', { class: `badge c-${c}` }, SYMBOL[c].slice(0, 1)), h('div', {}, h('b', {}, NAMES[c]), h('small', {}, SYMBOL[c]))),
       h('div', { class: 'amount' }, bal != null ? fmtBase(c, bal) : err ? '—' : '…', h('span', {}, ' ' + SYMBOL[c])),
       err ? h('div', { class: 'err small', title: err }, 'Could not load the balance') : null,
+      c === 'shbc' && S.wallets.shbc.immature > 0n ? h('div', { class: 'muted small' }, `+ ${fmtBase('shbc', S.wallets.shbc.immature)} from mining, spendable after 100 blocks`) : null,
+      c === 'shbc' && S.shbcSource === 'node' ? h('div', { class: 'muted small' }, 'Using your node wallet’s keys') : null,
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => showReceive(c) }, 'Receive'),
         h('button', { class: 'btn', onclick: () => showSend(c) }, 'Send'))));
@@ -395,7 +474,7 @@ function exchangeView() {
         ? 'Solana swaps need the Shbeeb swap program on Solana, which has not been deployed yet. You can already hold, send and receive SOL in the Wallet tab.'
         : `${NAMES[c]} swaps use the ShbeebSwap contract, which has not been deployed on ${NAMES[c]} yet. Once it is, its address goes in Settings and this market opens.`)));
   } else {
-    const mine = hex.encode(S.acc.shbc.pub);
+    const mine = hex.encode(S.wallets.shbc.account.pub);
     const book = S.offers.filter(o => o.chain === c && o.expires > Date.now() / 1000);
     const price = o => Number(o.other) / UNITS[c] / (Number(o.shbc) / 1e8);
     const asks = book.filter(o => o.side === 0).sort((a, b) => price(a) - price(b));
@@ -529,14 +608,14 @@ function settingsView() {
       if (k.includes('.')) next.contracts[k.split('.')[1]] = v; else next[k] = v || DEFAULTS[k];
     }
     store.set('settings', next);
-    connect(S.phrase); toast('Saved'); render(); refreshBalances(); refreshOffers();
+    connect(S.secret); toast('Saved'); render(); refreshBalances(); refreshOffers();
   } }, 'Save');
   const reveal = h('button', { class: 'btn', onclick: () => {
     const pw = prompt('Type your password to show the recovery phrase');
     if (pw == null) return;
     decryptPhrase(store.get('vault'), pw).then(p => setPanel(card(h('div', { class: 'head' }, h('h2', {}, 'Recovery phrase'), h('button', { class: 'x', onclick: () => setPanel(null) }, '×')),
       h('p', { class: 'warn-text' }, 'Never share these words. Anyone who has them can take your coins.'),
-      h('ol', { class: 'words' }, p.split(' ').map(w => h('li', {}, w)))))).catch(() => toast('Wrong password', true));
+      h('ol', { class: 'words' }, unpack(p).phrase.split(' ').map(w => h('li', {}, w)))))).catch(() => toast('Wrong password', true));
   } }, 'Show recovery phrase');
   const remove = h('button', { class: 'btn danger', onclick: () => {
     if (!confirm('Remove this wallet from this device? Make sure you have your recovery phrase written down, or the coins are lost for good.')) return;
@@ -547,6 +626,7 @@ function settingsView() {
   wrap.append(
     card(h('h3', {}, 'Security'), h('div', { class: 'row' }, reveal, remove),
       h('p', { class: 'muted small' }, 'Your recovery phrase is stored encrypted on this device only. Swap secrets for trades in progress are kept here too, so do not clear this site\'s data while a trade is running.')),
+    shbcSourceCard(),
     card(h('h3', {}, 'Servers'), h('div', { class: 'fields' }, fields), save),
     card(h('h3', {}, 'About'), h('p', { class: 'muted small' }, `Shbeeb Wallet ${DESKTOP ? 'desktop' : 'web'} · network ${cfg.network}. Open source, in contrib/shbeeb/wallet of the Shbeeb Coin repository.`)));
   return wrap;

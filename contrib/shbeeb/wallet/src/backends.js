@@ -13,7 +13,11 @@ async function j(url, opts) {
 
 export class ShbeebApi {
   constructor(base) { this.base = base.replace(/\/+$/, ''); }
-  utxos(address) { return j(`${this.base}/api/w/utxos/${address}`).then(r => r.utxos); }
+  utxos(address) { return j(`${this.base}/api/w/utxos/${address}`).then(r => Object.assign(r.utxos, { tip: r.height })); }
+  /** Unspent outputs of many addresses in one scan: { height, utxos: [{…, address}] }. */
+  utxosMany(addresses) {
+    return j(`${this.base}/api/w/utxos`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(addresses) });
+  }
   tip() { return j(`${this.base}/api/w/tip`); }
   tx(txid) { return j(`${this.base}/api/w/tx/${txid}`); }
   async broadcast(rawHex) { return (await j(`${this.base}/api/w/broadcast`, { method: 'POST', body: rawHex })).txid; }

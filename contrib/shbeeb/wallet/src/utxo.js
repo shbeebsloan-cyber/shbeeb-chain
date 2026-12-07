@@ -56,15 +56,44 @@ const vbytes = { overhead: 11, p2wpkhIn: 68, htlcIn: 140, out: 31 };
  * A wallet on one Bitcoin-style chain. backend: { utxos(address), tip(), broadcast(hex), htlc(scriptHex, address) }.
  * account: { priv, pub, address }.
  */
+export const COINBASE_MATURITY = 100;
+
 export class UtxoWallet {
-  constructor(name, net, backend, account) {
+  /**
+   * account: the key that receives, gets change and signs swaps. keys: optional extra keys whose coins this wallet
+   * also holds and spends (e.g. every address of a node wallet's key chain); account should be one of them.
+   */
+  constructor(name, net, backend, account, keys = null) {
     Object.assign(this, { name, net, backend, account });
     this.script = p2wpkhScript(account.pub);
+    this.keys = (keys && keys.length ? keys : [account]).map(k => ({ ...k, script: p2wpkhScript(k.pub) }));
+    this.byScript = new Map(this.keys.map(k => [hex.encode(k.script), k]));
+    this.immature = 0n;                      // mined coins not spendable yet (from the last utxos() call)
+  }
+
+  /** Spendable outputs of all this wallet's keys, each with its `key`. Young mined (coinbase) outputs are left out. */
+  async utxos() {
+    const addrs = this.keys.map(k => k.address);
+    let list, tip = null;
+    if (addrs.length > 1 && this.backend.utxosMany) ({ utxos: list, height: tip } = await this.backend.utxosMany(addrs));
+    else if (addrs.length > 1) list = (await Promise.all(addrs.map(a => this.backend.utxos(a)))).flat();
+    else list = await this.backend.utxos(addrs[0]);
+    tip = tip ?? list.tip ?? null;
+    let immature = 0n;
+    const out = [];
+    for (const u of list) {
+      const key = this.byScript.get(u.script) || this.byScript.get(hex.encode(scriptForAddress(u.address || this.account.address, this.net)));
+      if (!key) continue;
+      // mined coins: spendable at 101 confirmations, like the node wallet counts them
+      if (u.coinbase && tip != null && u.height > 0 && tip - u.height + 1 <= COINBASE_MATURITY) { immature += BigInt(u.amount); continue; }
+      out.push({ ...u, key });
+    }
+    this.immature = immature;
+    return out;
   }
 
   async balance() {
-    const u = await this.backend.utxos(this.account.address);
-    return u.reduce((a, x) => a + BigInt(x.amount), 0n);
+    return (await this.utxos()).reduce((a, x) => a + BigInt(x.amount), 0n);
   }
 
   /**
@@ -78,7 +107,7 @@ export class UtxoWallet {
     const have = extraInputs.reduce((a, i) => a + BigInt(i.amount), 0n);
     const outBytes = outs.reduce((a, o) => a + 9 + o.script.length, 0);
     const inc = new Set(include.map(u => `${u.txid}:${u.vout}`));
-    const utxos = have >= need + 10_000n && !include.length ? [] : (await this.backend.utxos(this.account.address))
+    const utxos = have >= need + 10_000n && !include.length ? [] : (await this.utxos())
       .filter(u => !inc.has(`${u.txid}:${u.vout}`)).sort((a, b) => Number(BigInt(b.amount) - BigInt(a.amount)));
     const chosen = [...include];
     let total = have + include.reduce((a, u) => a + BigInt(u.amount), 0n), fee = 0n;
@@ -99,7 +128,7 @@ export class UtxoWallet {
     }
     for (const u of chosen) {
       tx.addInput({ txid: u.txid, index: u.vout, sequence: locktime ? 0xfffffffe : 0xffffffff,
-        witnessUtxo: { script: this.script, amount: BigInt(u.amount) } });
+        witnessUtxo: { script: (u.key || this.account).script || this.script, amount: BigInt(u.amount) } });
     }
     for (const o of outs) tx.addOutput({ script: o.script, amount: o.amount });
     if (change > 0n) tx.addOutput({ script: this.script, amount: change });
@@ -107,7 +136,7 @@ export class UtxoWallet {
       const h = tx.preimageWitnessV0(idx, inp.witnessScript, SigHash.ALL, BigInt(inp.amount));
       tx.updateInput(idx, { finalScriptWitness: [...inp.witness(derSig(h, this.account.priv)), inp.witnessScript] }, true);
     });
-    for (let k = 0; k < chosen.length; k++) tx.signIdx(this.account.priv, extraInputs.length + k);
+    for (let k = 0; k < chosen.length; k++) tx.signIdx((chosen[k].key || this.account).priv, extraInputs.length + k);
     for (let k = 0; k < chosen.length; k++) tx.finalizeIdx(extraInputs.length + k);
     return { hex: tx.hex, txid: tx.id, fee, change };
   }

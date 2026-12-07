@@ -6,6 +6,7 @@ an offer book and follow each swap (takes, fills, and the HTLC spends that revea
 
   GET  /api/w/tip                     height, median time, fee rate (sat/vB)
   GET  /api/w/utxos/<address>         unspent outputs of an address (with scriptPubKey)
+  POST /api/w/utxos                   body = JSON list of up to 1000 addresses -> unspent outputs of all of them
   GET  /api/w/tx/<txid>               a transaction (verbose) with confirmations, or 404
   POST /api/w/broadcast               body = raw transaction hex -> {"txid"}
   GET  /api/w/offers                  open offers (ticket unspent, not expired)
@@ -213,6 +214,7 @@ class Index:
 class Api:
     def __init__(self, rpc):
         self.rpc = rpc
+        self.scan_lock = threading.Lock()   # the node runs one scantxoutset at a time
         self.index = Index(rpc)
         self.last_refresh = 0
 
@@ -221,12 +223,44 @@ class Api:
             self.index.refresh()
             self.last_refresh = time.time()
 
+    def utxos(self, addrs):
+        """Confirmed unspent outputs of these addresses plus unconfirmed ones paying them, minus those already spent
+        in the mempool. Each has its address, scriptPubKey, height (0 = unconfirmed) and whether it is mined (coinbase)."""
+        with self.scan_lock:
+            res = self.rpc("scantxoutset", "start", [f"addr({a})" for a in addrs])
+        if not res.get("success", True):
+            raise RpcError("scan failed")
+        want = set(addrs)
+        spent_in_mempool, pending = set(), []
+        for txid in self.rpc("getrawmempool"):
+            tx = self.rpc("getrawtransaction", txid, True)
+            for vin in tx["vin"]:
+                spent_in_mempool.add(f'{vin.get("txid")}:{vin.get("vout")}')
+            for o in tx["vout"]:          # unconfirmed outputs to these addresses (change, incoming): height 0
+                if o["scriptPubKey"].get("address") in want:
+                    pending.append({"txid": txid, "vout": o["n"], "amount": sats(o["value"]), "address": o["scriptPubKey"]["address"],
+                                    "script": o["scriptPubKey"]["hex"], "height": 0, "coinbase": False})
+        confirmed = [{"txid": u["txid"], "vout": u["vout"], "amount": sats(u["amount"]), "script": u["scriptPubKey"],
+                      "address": u["desc"][5:].split(")")[0] if u.get("desc", "").startswith("addr(") else None,
+                      "height": u["height"], "coinbase": bool(u.get("coinbase"))} for u in res["unspents"]]
+        return {"height": res["height"], "utxos": [u for u in confirmed + pending
+                                                   if f'{u["txid"]}:{u["vout"]}' not in spent_in_mempool]}
+
     def handle(self, method, path, body=b""):
         """(status, JSON-able) for /api/w/... paths, or None if not ours."""
         if not path.startswith("/api/w/"):
             return None
         p = path[len("/api/w/"):]
         try:
+            if method == "POST" and p == "utxos":
+                try:
+                    addrs = json.loads(body.decode() or "[]")
+                except ValueError:
+                    return 400, {"error": "body must be a JSON list of addresses"}
+                if (not isinstance(addrs, list) or not 0 < len(addrs) <= 1000
+                        or not all(isinstance(a, str) and re.fullmatch(r"[A-Za-z0-9]{20,90}", a) for a in addrs)):
+                    return 400, {"error": "body must be a JSON list of 1 to 1000 addresses"}
+                return 200, self.utxos(list(dict.fromkeys(addrs)))
             if method == "POST" and p == "broadcast":
                 raw = body.decode().strip()
                 if not re.fullmatch(r"[0-9a-fA-F]{20,400000}", raw):
@@ -243,23 +277,9 @@ class Api:
                              "fee_rate": max(2, round((fee or 0) * 1e8 / 1000))}
             m = re.fullmatch(r"utxos/([A-Za-z0-9]{20,90})", p)
             if m:
-                a = m.group(1)
-                if not self.rpc("validateaddress", a).get("isvalid"):
+                if not self.rpc("validateaddress", m.group(1)).get("isvalid"):
                     return 400, {"error": "not a Shbeeb address"}
-                res = self.rpc("scantxoutset", "start", [f"addr({a})"])
-                spent_in_mempool, pending = set(), []
-                for txid in self.rpc("getrawmempool"):
-                    tx = self.rpc("getrawtransaction", txid, True)
-                    for vin in tx["vin"]:
-                        spent_in_mempool.add(f'{vin.get("txid")}:{vin.get("vout")}')
-                    for o in tx["vout"]:          # unconfirmed outputs to this address (change, incoming): height 0
-                        if o["scriptPubKey"].get("address") == a:
-                            pending.append({"txid": txid, "vout": o["n"], "amount": sats(o["value"]),
-                                            "script": o["scriptPubKey"]["hex"], "height": 0, "coinbase": False})
-                confirmed = [{"txid": u["txid"], "vout": u["vout"], "amount": sats(u["amount"]), "script": u["scriptPubKey"],
-                              "height": u["height"], "coinbase": bool(u.get("coinbase"))} for u in res["unspents"]]
-                return 200, {"height": res["height"], "utxos": [
-                    u for u in confirmed + pending if f'{u["txid"]}:{u["vout"]}' not in spent_in_mempool]}
+                return 200, self.utxos([m.group(1)])
             m = re.fullmatch(r"tx/([0-9a-f]{64})", p)
             if m:
                 try:
