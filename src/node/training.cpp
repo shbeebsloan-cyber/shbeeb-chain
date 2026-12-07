@@ -183,7 +183,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
             if (!msg || msg->epoch != uint32_t(e) || msg->ver != r.version) continue;
             if (msg->kind == 'C' && in_commit) {
                 if (msg->base != base || int(msg->fps.size()) != nslices || tx.vout.size() < 2 ||
-                    tx.vout[1].nValue < TRAINING_MIN_TICKET ||
+                    tx.vout[1].nValue < TRAINING_MIN_TICKET || tx.vout[1].scriptPubKey.size() > TRAINING_MAX_TICKET_SCRIPT ||
                     (!tx.vout[1].scriptPubKey.empty() && tx.vout[1].scriptPubKey[0] == OP_RETURN)) continue;
                 r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h};
             } else if (msg->kind == 'V' && !in_commit) {
@@ -280,6 +280,14 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
         }
         r.result[t] = {passed.count(t) > 0, score};
     }
+    if (r.accepted.size() > TRAINING_MAX_PAYOUTS) {
+        // Keep the best-scoring ones (ties: lowest txid), then back to txid order.
+        std::stable_sort(r.accepted.begin(), r.accepted.end(), [&](const std::string& a, const std::string& b) {
+            return r.result[a].second > r.result[b].second;
+        });
+        r.accepted.resize(TRAINING_MAX_PAYOUTS);
+        std::sort(r.accepted.begin(), r.accepted.end());
+    }
     r.canonical = best ? r.commits[*best].fps.back() : base;
     r.complete = tip->nHeight >= (e + 1) * L - 1;
     return r;
@@ -289,7 +297,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, BlockM
 
 TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& blockman, const Consensus::Params& p)
 {
-    if (p.training_epoch <= 0 || epoch < 0 || !tip || epoch * p.training_epoch > tip->nHeight) return {};
+    if (p.training_epoch <= 0 || epoch < 0 || !tip || epoch > tip->nHeight / p.training_epoch) return {};
     const int L = p.training_epoch;
     LOCK(g_training_mutex);
     // Find the newest finished round at or before `epoch - 1` that is cached on this chain, then roll forward.

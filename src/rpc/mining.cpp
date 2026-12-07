@@ -692,7 +692,7 @@ static RPCMethod gettraininginfo()
     if (p.training_epoch <= 0) throw JSONRPCError(RPC_MISC_ERROR, "proof of training is not enabled on this network");
     const CBlockIndex* tip = chainman.ActiveChain().Tip();
     const int epoch = request.params[0].isNull() ? tip->nHeight / p.training_epoch : request.params[0].getInt<int>();
-    if (epoch < 0 || epoch * p.training_epoch > tip->nHeight) throw JSONRPCError(RPC_INVALID_PARAMETER, "round has not started");
+    if (epoch < 0 || epoch > tip->nHeight / p.training_epoch) throw JSONRPCError(RPC_INVALID_PARAMETER, "round has not started");
     const node::TrainingRound r = node::GetTrainingRound(tip, epoch, chainman.m_blockman, p);
     UniValue out(UniValue::VOBJ);
     out.pushKV("epoch", epoch);

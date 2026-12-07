@@ -34,6 +34,9 @@ v1 trusted the verdict: a lazy checker could post "pass" without replaying, and 
   pass, and no fail on a commit that the majority proved honest (a griefing fail).
 - **Score.** The score of an accepted commit is the lowest score among its valid passes, so one friendly checker
   can't inflate it. Highest score (ties: lowest txid) becomes the next shared model.
+- **Size limits** (all versions): at most 1,000 trainers are paid per round (highest scores, ties to the lowest
+  txid) and a ticket's scriptPubKey is at most 34 bytes, so the coinbase every block must carry stays under ~43 KB.
+  Without them, enough colluding commits could require a coinbase bigger than a block, halting the chain.
 - Limits: with 2 trainers (k = 1) a fail can't be outvoted, and with 3 (k = 2) one griefer blocks a commit; it
   gets robust at 4+. Collusion between a trainer and a majority of its checkers still needs v3 (deposits and
   on-chain disputes).

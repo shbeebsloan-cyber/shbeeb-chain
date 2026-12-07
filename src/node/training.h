@@ -37,6 +37,10 @@ namespace node {
 static constexpr CAmount TRAINING_MIN_TICKET{100'000};
 static constexpr int TRAINING_SHARE_PCT{25};
 static constexpr int TRAINING_MAX_CHECKERS{3}; // v2
+/** At most this many trainers are paid per round (highest scores first, ties to the lowest txid), and a ticket's
+ *  scriptPubKey may be at most TRAINING_MAX_TICKET_SCRIPT bytes, so the required coinbase stays small (~43 KB). */
+static constexpr size_t TRAINING_MAX_PAYOUTS{1000};
+static constexpr size_t TRAINING_MAX_TICKET_SCRIPT{34};
 
 struct TrainingCommit {
     std::vector<uint256> fps; // checkpoint fingerprints (display byte order)

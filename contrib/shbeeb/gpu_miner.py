@@ -24,6 +24,7 @@ import os
 import struct
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -43,20 +44,35 @@ GOLDEN, C1, C2 = np.uint64(sh.GOLDEN), np.uint64(0xBF58476D1CE4E5B9), np.uint64(
 
 # ---------------------------------------------------------------- node RPC
 class Node:
+    """auth is a header value, or a function returning one (re-read each try, e.g. a cookie that changes when
+    the node restarts). While the node is down or starting up, calls wait and retry instead of failing."""
+
     def __init__(self, url, auth):
         self.url, self.auth = url, auth
 
     def call(self, method, *params):
         body = json.dumps({"jsonrpc": "1.0", "id": "miner", "method": method, "params": list(params)}).encode()
-        req = urllib.request.Request(self.url, body, {"Content-Type": "application/json", "Authorization": self.auth})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                out = json.load(r)
-        except urllib.error.HTTPError as e:
-            out = json.load(e)
-        if out.get("error"):
-            raise RuntimeError(f"{method}: {out['error'].get('message')}")
-        return out["result"]
+        for attempt in range(10**9):
+            auth = self.auth() if callable(self.auth) else self.auth
+            req = urllib.request.Request(self.url, body, {"Content-Type": "application/json", "Authorization": auth})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    out = json.load(r)
+            except urllib.error.HTTPError as e:
+                try:
+                    out = json.load(e)
+                except ValueError:          # 401 after a restart (new cookie), or 503 while starting
+                    out = None
+            except (OSError, ValueError):   # node down or restarting
+                out = None
+            if out is None or (out.get("error") or {}).get("code") == -28:   # -28: still loading
+                if attempt % 12 == 0:
+                    print(f"waiting for the node ({method})...", flush=True)
+                time.sleep(5)
+                continue
+            if out.get("error"):
+                raise RuntimeError(f"{method}: {out['error'].get('message')}")
+            return out["result"]
 
 
 # ---------------------------------------------------------------- block building
@@ -459,12 +475,17 @@ def main():
 
     port = a.rpcport or (19743 if a.regtest else 19732 if a.testnet4 else 9732)
     if a.rpcuser:
-        creds = f"{a.rpcuser}:{a.rpcpassword}"
+        auth = "Basic " + base64.b64encode(f"{a.rpcuser}:{a.rpcpassword}".encode()).decode()
     else:
         sub = "regtest" if a.regtest else "testnet4" if a.testnet4 else ""
-        datadir = a.datadir or default_datadir()
-        creds = open(os.path.join(datadir, sub, ".cookie")).read().strip()
-    node = Node(f"http://{a.rpchost}:{port}/", "Basic " + base64.b64encode(creds.encode()).decode())
+        cookie = os.path.join(a.datadir or default_datadir(), sub, ".cookie")
+
+        def auth():   # re-read: the node writes a new cookie every time it starts
+            try:
+                return "Basic " + base64.b64encode(open(cookie).read().strip().encode()).decode()
+            except OSError:
+                return ""
+    node = Node(f"http://{a.rpchost}:{port}/", auth)
     payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
     if a.batch is None:

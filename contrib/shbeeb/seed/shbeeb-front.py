@@ -615,7 +615,7 @@ def explore(path, query):
             return "200", page_tx(ref.lower(), unq(qs["b"]).lower() if "b" in qs else None)
         if kind == "address":
             return "200", page_address(ref)
-        if not ref.isdigit():
+        if not ref.isdigit() or len(ref) > 7:
             raise NotFound("not a round")
         return "200", page_round(int(ref))
     except (NotFound, KeyError, ValueError) as e:

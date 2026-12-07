@@ -32,6 +32,8 @@ import struct
 
 MAGIC, VERSION = b"SHBT", 1
 MAX_CHECKERS = 3                # v2
+MAX_PAYOUTS = 1000              # paid per round: highest scores first, ties to the lowest txid
+MAX_TICKET_SCRIPT = 34          # bytes of the ticket's scriptPubKey
 MIN_TICKET = 100_000            # sats; also the cost of spamming commits
 SHARE_PCT = 25                  # of the block subsidy (fees always go to the miner)
 COIN = 100_000_000
@@ -225,6 +227,7 @@ class Ledger:
                 if msg["kind"] == "C" and in_commit:
                     if (msg["base"] != base or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
                             or round(tx["vout"][1]["value"] * COIN) < MIN_TICKET
+                            or len(tx["vout"][1]["scriptPubKey"]["hex"]) > 2 * MAX_TICKET_SCRIPT
                             or tx["vout"][1]["scriptPubKey"]["hex"].startswith("6a")):
                         continue
                     commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],
@@ -281,6 +284,8 @@ class Ledger:
         for t in accepted:                                   # highest score; ties go to the lowest txid
             if best is None or score[t] > score[best]:
                 best = t
+        if len(accepted) > MAX_PAYOUTS:
+            accepted = sorted(sorted(accepted, key=lambda t: -score[t])[:MAX_PAYOUTS])   # stable: ties keep txid order
         result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
         info = {"epoch": e, "version": ver, "base": base, "commits": commits, "order": order, "assign": assign,
                 "mid_hash": mid_hash, "result": result, "accepted": accepted,
