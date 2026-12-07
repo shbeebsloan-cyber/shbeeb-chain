@@ -31,6 +31,7 @@
 #include <node/mining_args.h>
 #include <node/mining_types.h>
 #include <node/warnings.h>
+#include <node/blobs.h>
 #include <policy/feerate.h>
 #include <policy/policy.h>
 #include <pow.h>
@@ -770,6 +771,102 @@ static RPCMethod gettraininginfo()
     };
 }
 
+static UniValue FileObj(const uint256& h)
+{
+    node::BlobManager& b = node::Blobs();
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("hash", h.GetHex());
+    o.pushKV("have", b.Have(h));
+    if (auto n = b.SizeOf(h)) o.pushKV("size", uint64_t{*n});
+    o.pushKV("path", fs::PathToString(b.PathOf(h)));
+    return o;
+}
+
+static RPCMethod importtrainingfile()
+{
+    return RPCMethod{
+        "importtrainingfile",
+        "Add a local file (a model checkpoint or training text) to this node's training files, named by its SHA256,\n"
+        "so peers can fetch it. Trainers call this for their checkpoints; no server is involved.",
+        {{"path", RPCArg::Type::STR, RPCArg::Optional::NO, "file on this machine"}},
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "hash", "SHA256 of the file"},
+            {RPCResult::Type::BOOL, "have", "true"},
+            {RPCResult::Type::NUM, "size", "bytes"},
+            {RPCResult::Type::STR, "path", "where the node keeps it"},
+        }},
+        RPCExamples{HelpExampleCli("importtrainingfile", "\"/tmp/model.bin\"")},
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    std::string err;
+    auto h = node::Blobs().Import(fs::u8path(request.params[0].get_str()), err);
+    if (!h) throw JSONRPCError(RPC_INVALID_PARAMETER, err);
+    return FileObj(*h);
+},
+    };
+}
+
+static RPCMethod gettrainingfile()
+{
+    return RPCMethod{
+        "gettrainingfile",
+        "Where this node keeps a training file (by SHA256), and whether it has it yet. Files the chain needs are\n"
+        "fetched from peers automatically.",
+        {{"hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "SHA256 (a checkpoint's fingerprint)"}},
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "hash", "SHA256"},
+            {RPCResult::Type::BOOL, "have", "the file is on disk"},
+            {RPCResult::Type::NUM, "size", /*optional=*/true, "bytes"},
+            {RPCResult::Type::STR, "path", "where it is (or will be)"},
+        }},
+        RPCExamples{HelpExampleCli("gettrainingfile", "\"607520611571fa99...\"")},
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    return FileObj(ParseHashV(request.params[0], "hash"));
+},
+    };
+}
+
+static RPCMethod listtrainingfiles()
+{
+    return RPCMethod{
+        "listtrainingfiles",
+        "Training files the network needs right now (training text, recent checkpoints) and this node's progress\n"
+        "fetching them from peers.",
+        {},
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR, "dir", "folder"},
+            {RPCResult::Type::NUM, "peers", "connected peers that share files"},
+            {RPCResult::Type::ARR, "files", "", {{RPCResult::Type::OBJ, "", "", {
+                {RPCResult::Type::STR_HEX, "hash", "SHA256"},
+                {RPCResult::Type::NUM, "size", "bytes"},
+                {RPCResult::Type::BOOL, "have", "on disk"},
+                {RPCResult::Type::NUM, "received", "bytes downloaded so far (if fetching)"},
+                {RPCResult::Type::NUM, "peer", "peer id fetching from, or -1"},
+            }}}},
+        }},
+        RPCExamples{HelpExampleCli("listtrainingfiles", "")},
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    node::BlobManager& b = node::Blobs();
+    UniValue out(UniValue::VOBJ), files(UniValue::VARR);
+    out.pushKV("dir", fs::PathToString(b.Dir()));
+    out.pushKV("peers", uint64_t(b.PeerCount()));
+    for (const auto& s : b.Status()) {
+        UniValue o(UniValue::VOBJ);
+        o.pushKV("hash", s.hash.GetHex());
+        o.pushKV("size", uint64_t{s.size});
+        o.pushKV("have", s.have);
+        o.pushKV("received", uint64_t{s.received});
+        o.pushKV("peer", s.peer);
+        files.push_back(std::move(o));
+    }
+    out.pushKV("files", std::move(files));
+    return out;
+},
+    };
+}
+
 static RPCMethod getblocktemplate()
 {
     return RPCMethod{
@@ -1328,6 +1425,9 @@ void RegisterMiningRPCCommands(CRPCTable& t)
         {"mining", &getnetworkhashps},
         {"mining", &getmininginfo},
         {"mining", &gettraininginfo},
+        {"mining", &importtrainingfile},
+        {"mining", &gettrainingfile},
+        {"mining", &listtrainingfiles},
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
         {"mining", &getblocktemplate},

@@ -33,14 +33,19 @@ import gpu_miner as gm          # noqa: E402
 import shbeebhash as sh         # noqa: E402
 import participant as part      # noqa: E402
 import protocol as P            # noqa: E402
+import ptrain as P_TRAIN        # noqa: E402
 
 RPCPORT, P2PPORT = 29752, 29753
 
 
 def rpc_for(datadir, wallet=None):
+    return rpc_for_port(datadir, RPCPORT, wallet)
+
+
+def rpc_for_port(datadir, port, wallet=None):
     def call(method, *params):
         cookie = open(os.path.join(datadir, "regtest", ".cookie")).read().strip()
-        url = f"http://127.0.0.1:{RPCPORT}/" + (f"wallet/{wallet}" if wallet else "")
+        url = f"http://127.0.0.1:{port}/" + (f"wallet/{wallet}" if wallet else "")
         req = urllib.request.Request(url, json.dumps({"jsonrpc": "1.0", "id": 0, "method": method,
                                                       "params": list(params)}).encode(),
                                      {"Authorization": "Basic " + base64.b64encode(cookie.encode()).decode()})
@@ -115,8 +120,10 @@ def main():
         mine(rpc, ledger, miner_script, 1, node_rules)
         people = {}
         for i, w in enumerate(("alice", "bob", "carol", "dave")):
-            people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), 29760 + i))
-        urls = [p.store.url for p in people.values()]
+            people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), rpc, wait=30))
+        urls = []
+        for name in ("v1", "ft-v1"):     # the first node on a network brings the training text; peers fetch it
+            rpc("importtrainingfile", os.path.join(HERE, P_TRAIN.CORPORA[name][0]))
         first = rpc("getblockcount") // L + 1
         plan = [  # (who skips training, {who: check_mode}, expected paid); later rounds: everyone honest
             ({"carol"}, {"dave": "fail_all"}, ["alice", "bob"]),

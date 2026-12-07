@@ -1,0 +1,288 @@
+// Copyright (c) 2026 Shbeeb Chain
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/blobs.h>
+
+#include <common/args.h>
+#include <crypto/sha256.h>
+#include <logging.h>
+#include <util/strencodings.h>
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+
+namespace node {
+
+using Clock = std::chrono::steady_clock;
+static constexpr auto REQUEST_TIMEOUT{std::chrono::seconds{30}};
+static constexpr auto RETRY_AFTER{std::chrono::seconds{15}};       // ask peers that said "no" again (they may have it by now)
+static constexpr auto KEEP_NEW{std::chrono::hours{3}};             // files added recently are kept even if not yet referenced
+static constexpr auto PRUNE_EVERY{std::chrono::minutes{10}};
+
+uint256 BlobHash(const unsigned char* data, size_t len)
+{
+    unsigned char digest[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write(data, len).Finalize(digest);
+    uint256 r;
+    std::reverse_copy(digest, digest + 32, r.begin()); // GetHex() prints reversed, so this gives the usual digest
+    return r;
+}
+
+BlobManager::BlobManager(fs::path dir) : m_dir{std::move(dir)}
+{
+    std::error_code ec;
+    fs::create_directories(m_dir, ec);
+}
+
+bool BlobManager::Have(const uint256& h) const
+{
+    std::error_code ec;
+    return fs::is_regular_file(PathOf(h), ec);
+}
+
+std::optional<uint32_t> BlobManager::SizeOf(const uint256& h) const
+{
+    std::error_code ec;
+    const auto n = fs::file_size(PathOf(h), ec);
+    if (ec || n > BLOB_MAX_SIZE) return std::nullopt;
+    return uint32_t(n);
+}
+
+static bool WriteAtomic(const fs::path& path, const std::vector<unsigned char>& data)
+{
+    const fs::path tmp = path + ".tmp";
+    {
+        std::ofstream f{tmp.std_path(), std::ios::binary | std::ios::trunc};
+        if (!f) return false;
+        f.write(reinterpret_cast<const char*>(data.data()), data.size());
+        if (!f) return false;
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    return !ec;
+}
+
+std::optional<uint256> BlobManager::Import(const fs::path& src, std::string& err)
+{
+    std::ifstream f{src.std_path(), std::ios::binary};
+    if (!f) {
+        err = "cannot open file";
+        return std::nullopt;
+    }
+    std::vector<unsigned char> data{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    if (data.empty() || data.size() > BLOB_MAX_SIZE) {
+        err = "file is empty or too big";
+        return std::nullopt;
+    }
+    const uint256 h = BlobHash(data.data(), data.size());
+    if (!Have(h) && !WriteAtomic(PathOf(h), data)) {
+        err = "cannot write to " + fs::PathToString(m_dir);
+        return std::nullopt;
+    }
+    LOCK(m_mutex);
+    m_downloads.erase(h);
+    return h;
+}
+
+void BlobManager::Prune(const std::map<uint256, uint32_t>& wanted)
+{
+    std::error_code ec;
+    const auto now = fs::file_time_type::clock::now();
+    for (const auto& ent : fs::directory_iterator(m_dir, ec)) {
+        const std::string name = fs::PathToString(ent.path().filename());
+        const bool tmp = name.size() == 68 && name.ends_with(".tmp");
+        if (name.size() != 64 && !tmp) continue;
+        if (!tmp) {
+            auto h = uint256::FromHex(name);
+            if (!h || wanted.count(*h)) continue;
+        }
+        std::error_code ec2;
+        const auto age = now - fs::last_write_time(ent.path(), ec2);
+        if (ec2 || age < KEEP_NEW) continue;
+        fs::remove(ent.path(), ec2);
+        if (!ec2) LogDebug(BCLog::NET, "training files: removed %s (no longer needed)\n", name);
+    }
+}
+
+void BlobManager::Update(const std::map<uint256, uint32_t>& wanted)
+{
+    LOCK(m_mutex);
+    m_wanted = wanted;
+    for (auto it = m_downloads.begin(); it != m_downloads.end();) {
+        auto w = wanted.find(it->first);
+        if (w == wanted.end() || w->second != it->second.size) {
+            it = m_downloads.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    size_t n = m_downloads.size();
+    for (const auto& [h, size] : wanted) {
+        if (n >= BLOB_MAX_WANTED) break;
+        if (size == 0 || size > BLOB_MAX_SIZE || m_downloads.count(h) || Have(h)) continue;
+        m_downloads[h].size = size;
+        ++n;
+    }
+    if (Clock::now() - m_last_prune > PRUNE_EVERY) {
+        m_last_prune = Clock::now();
+        Prune(wanted);
+    }
+}
+
+void BlobManager::AddPeer(BlobPeer peer)
+{
+    LOCK(m_mutex);
+    m_peers.insert(peer);
+}
+
+bool BlobManager::IsPeer(BlobPeer peer) const
+{
+    LOCK(m_mutex);
+    return m_peers.count(peer) > 0;
+}
+
+size_t BlobManager::PeerCount() const
+{
+    LOCK(m_mutex);
+    return m_peers.size();
+}
+
+void BlobManager::Reset(Download& d, bool tried)
+{
+    if (tried && d.peer >= 0) {
+        if (d.tried.empty()) d.tried_since = Clock::now();
+        d.tried.insert(d.peer);
+    }
+    d.peer = -1;
+    d.awaiting = false;
+    d.buf.clear();
+    d.buf.shrink_to_fit();
+}
+
+void BlobManager::RemovePeer(BlobPeer peer)
+{
+    LOCK(m_mutex);
+    m_peers.erase(peer);
+    m_served.erase(peer);
+    for (auto& [h, d] : m_downloads) {
+        if (d.peer == peer) Reset(d, false);
+        d.tried.erase(peer);
+    }
+}
+
+std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer peer)
+{
+    LOCK(m_mutex);
+    if (!m_peers.count(peer) || m_downloads.empty()) return std::nullopt;
+    const auto now = Clock::now();
+    size_t inflight = 0;
+    for (auto& [h, d] : m_downloads) {
+        if (d.peer >= 0 && d.awaiting && now - d.last > REQUEST_TIMEOUT) Reset(d, true);
+        if (!d.tried.empty() && now - d.tried_since > RETRY_AFTER) d.tried.clear();
+        if (d.peer >= 0) ++inflight;
+    }
+    for (auto& [h, d] : m_downloads) { // continue our download from this peer
+        if (d.peer != peer) continue;
+        if (d.awaiting) return std::nullopt; // one outstanding request per peer
+        d.awaiting = true;
+        d.last = now;
+        return std::pair{h, uint32_t(d.buf.size())};
+    }
+    if (inflight >= BLOB_MAX_INFLIGHT) return std::nullopt;
+    for (auto& [h, d] : m_downloads) {
+        if (d.peer >= 0 || d.tried.count(peer)) continue;
+        d.peer = peer;
+        d.awaiting = true;
+        d.last = now;
+        return std::pair{h, uint32_t{0}};
+    }
+    return std::nullopt;
+}
+
+void BlobManager::OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data)
+{
+    LOCK(m_mutex);
+    auto it = m_downloads.find(h);
+    if (it == m_downloads.end()) return;
+    Download& d = it->second;
+    if (d.peer != peer || !d.awaiting || offset != d.buf.size()) return; // unsolicited or stale
+    if (total != d.size || data.empty() || data.size() > BLOB_CHUNK || d.buf.size() + data.size() > total) {
+        Reset(d, true);
+        return;
+    }
+    d.buf.insert(d.buf.end(), data.begin(), data.end());
+    d.awaiting = false;
+    d.last = Clock::now();
+    if (d.buf.size() < total) return;
+    if (BlobHash(d.buf.data(), d.buf.size()) != h) {
+        LogInfo("training files: peer=%d sent a wrong copy of %s; asking someone else\n", peer, h.GetHex());
+        Reset(d, true);
+        return;
+    }
+    if (!WriteAtomic(PathOf(h), d.buf)) {
+        Reset(d, false);
+        return;
+    }
+    LogInfo("training files: got %s (%u bytes) from peer=%d\n", h.GetHex(), total, peer);
+    m_downloads.erase(it);
+}
+
+void BlobManager::OnNone(BlobPeer peer, const uint256& h)
+{
+    LOCK(m_mutex);
+    auto it = m_downloads.find(h);
+    if (it != m_downloads.end() && it->second.peer == peer) Reset(it->second, true);
+}
+
+std::optional<std::pair<uint32_t, std::vector<unsigned char>>> BlobManager::Serve(BlobPeer peer, const uint256& h, uint32_t offset)
+{
+    const auto size = SizeOf(h);
+    if (!size || offset >= *size) return std::nullopt;
+    const uint32_t n = std::min(BLOB_CHUNK, *size - offset);
+    {
+        LOCK(m_mutex);
+        Served& s = m_served[peer];
+        const auto now = Clock::now();
+        if (now - s.window > std::chrono::minutes{1}) {
+            s.window = now;
+            s.bytes = 0;
+        }
+        if (s.bytes + n > BLOB_SERVE_PER_MINUTE) return std::nullopt;
+        s.bytes += n;
+    }
+    std::ifstream f{PathOf(h).std_path(), std::ios::binary};
+    if (!f) return std::nullopt;
+    f.seekg(offset);
+    std::vector<unsigned char> data(n);
+    f.read(reinterpret_cast<char*>(data.data()), n);
+    if (f.gcount() != std::streamsize(n)) return std::nullopt;
+    return std::pair{*size, std::move(data)};
+}
+
+std::vector<BlobStatus> BlobManager::Status() const
+{
+    LOCK(m_mutex);
+    std::vector<BlobStatus> out;
+    for (const auto& [h, size] : m_wanted) {
+        BlobStatus s;
+        s.hash = h;
+        s.size = size;
+        s.have = Have(h);
+        if (auto it = m_downloads.find(h); it != m_downloads.end()) {
+            s.received = it->second.buf.size();
+            s.peer = it->second.peer;
+        }
+        out.push_back(s);
+    }
+    return out;
+}
+
+BlobManager& Blobs()
+{
+    static BlobManager g{gArgs.GetDataDirNet() / "trainingfiles"};
+    return g;
+}
+
+} // namespace node

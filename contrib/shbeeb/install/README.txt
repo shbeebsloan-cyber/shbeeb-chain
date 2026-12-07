@@ -12,5 +12,6 @@ Add a node to connect to with  --peer HOST:9733  (Mac/Linux)  or  -Peer HOST:973
 Remove the background service with --uninstall / -Uninstall; your wallet and blocks are kept.
 
 Trainer: trainer/shbeeb_trainer.py earns SHBC by training the network's shared AI model (proof of training).
+The node downloads the training text and models from other nodes by itself; no server or open port needed.
 GPU miner engines: NVIDIA (CuPy + cuBLAS), any OpenCL GPU (AMD, Intel, Apple), or PyTorch.
 More: SHBEEB.md in the source.

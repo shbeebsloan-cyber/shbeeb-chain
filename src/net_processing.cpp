@@ -83,6 +83,8 @@
 #include <queue>
 #include <ranges>
 #include <ratio>
+#include <node/blobs.h>
+#include <node/training.h>
 #include <set>
 #include <span>
 #include <typeinfo>
@@ -852,6 +854,7 @@ private:
     /** Pointer to this node's banman. May be nullptr - check existence before dereferencing. */
     BanMan* const m_banman;
     ChainstateManager& m_chainman;
+    uint256 m_blob_tip GUARDED_BY(cs_main);
     CTxMemPool& m_mempool;
 
     /** Synchronizes tx download including TxRequestTracker, rejection filters, and TxOrphanage.
@@ -1777,6 +1780,7 @@ void PeerManagerImpl::ReattemptPrivateBroadcast(CScheduler& scheduler)
 void PeerManagerImpl::FinalizeNode(const CNode& node)
 {
     NodeId nodeid = node.GetId();
+    node::Blobs().RemovePeer(nodeid);
     {
     LOCK(cs_main);
     {
@@ -2162,6 +2166,30 @@ void PeerManagerImpl::StartScheduledTasks(CScheduler& scheduler)
     // timer.
     static_assert(EXTRA_PEER_CHECK_INTERVAL < STALE_CHECK_INTERVAL, "peer eviction timer should be less than stale tip check timer");
     scheduler.scheduleEvery([this] { this->CheckForStaleTipAndEvictPeers(); }, std::chrono::seconds{EXTRA_PEER_CHECK_INTERVAL});
+    // Shbeeb: work out which training files the network needs (node/blobs.h) whenever the tip moves.
+    scheduler.scheduleEvery([this] {
+        std::map<uint256, uint32_t> wanted;
+        {
+            LOCK(cs_main);
+            const CBlockIndex* tip = m_chainman.ActiveChain().Tip();
+            if (!tip) return;
+            if (m_chainman.IsInitialBlockDownload()) { // still syncing: just the training text
+                for (const auto& t : node::TRAINING_TEXT) wanted[uint256::FromHex(t.sha256).value()] = t.size;
+            } else if (tip->GetBlockHash() == m_blob_tip) {
+                return;
+            } else {
+                m_blob_tip = tip->GetBlockHash();
+            m_blob_tip = tip->GetBlockHash();
+                try {
+                    wanted = node::TrainingWantedFiles(tip, m_chainman.m_blockman, m_chainparams.GetConsensus());
+                } catch (const std::exception& e) {
+                    LogInfo("training files: %s\n", e.what());
+                    return;
+                }
+            }
+        }
+        node::Blobs().Update(wanted);
+    }, std::chrono::seconds{5});
 
     // schedule next run for 10-15 minutes in the future
     const auto delta = 10min + FastRandomContext().randrange<std::chrono::milliseconds>(5min);
@@ -4134,6 +4162,8 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             MakeAndPushMessage(pfrom, NetMsgType::SENDCMPCT, /*high_bandwidth=*/false, /*version=*/CMPCTBLOCKS_VERSION);
         }
 
+        MakeAndPushMessage(pfrom, "sendblobs"); // Shbeeb: we share training files (node/blobs.h)
+
         if (m_txreconciliation) {
             if (!peer.m_wtxid_relay || !m_txreconciliation->IsPeerRegistered(pfrom.GetId())) {
                 // We could have optimistically pre-registered/registered the peer. In that case,
@@ -4159,6 +4189,37 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
 
     if (msg_type == NetMsgType::SENDHEADERS) {
         peer.m_prefers_headers = true;
+        return;
+    }
+
+    // Shbeeb: training files (node/blobs.h).
+    if (msg_type == "sendblobs") {
+        node::Blobs().AddPeer(pfrom.GetId());
+        return;
+    }
+    if (msg_type == "getblobpart") {
+        uint256 h;
+        uint32_t offset;
+        vRecv >> h >> offset;
+        if (auto part = node::Blobs().Serve(pfrom.GetId(), h, offset)) {
+            MakeAndPushMessage(pfrom, "blobpart", h, part->first, offset, part->second);
+        } else {
+            MakeAndPushMessage(pfrom, "noblob", h);
+        }
+        return;
+    }
+    if (msg_type == "blobpart") {
+        uint256 h;
+        uint32_t total, offset;
+        std::vector<unsigned char> data;
+        vRecv >> h >> total >> offset >> data;
+        node::Blobs().OnPart(pfrom.GetId(), h, total, offset, data);
+        return;
+    }
+    if (msg_type == "noblob") {
+        uint256 h;
+        vRecv >> h;
+        node::Blobs().OnNone(pfrom.GetId(), h);
         return;
     }
 
@@ -6082,6 +6143,10 @@ bool PeerManagerImpl::SendMessages(CNode& node)
 
     const auto now{NodeClock::now()};
     const auto current_time{GetTime<std::chrono::microseconds>()};
+
+    if (auto req = node::Blobs().NextRequest(node.GetId())) { // Shbeeb: fetch training files
+        MakeAndPushMessage(node, "getblobpart", req->first, req->second);
+    }
 
     // The logic below does not apply to private broadcast peers, so skip it.
     // Also in CConnman::PushMessage() we make sure that unwanted messages are

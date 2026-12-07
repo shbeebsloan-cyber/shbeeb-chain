@@ -409,6 +409,23 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
     return Compute(tip, epoch, base, state, blockman, p);
 }
 
+std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& p)
+{
+    std::map<uint256, uint32_t> out;
+    for (const TrainingText& t : TRAINING_TEXT) out[uint256::FromHex(t.sha256).value()] = t.size;
+    if (p.training_epoch <= 0 || !tip) return out;
+    const int e = tip->nHeight / p.training_epoch;
+    for (int k = std::max(0, e - 1); k <= e; ++k) {
+        const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
+        out[r.base] = TRAINING_CHECKPOINT_SIZE;
+        if (r.complete) out[r.canonical] = TRAINING_CHECKPOINT_SIZE;
+        for (const auto& [_, c] : r.commits) {
+            for (const uint256& fp : c.fps) out[fp] = TRAINING_CHECKPOINT_SIZE;
+        }
+    }
+    return out;
+}
+
 std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& p)
 {
     if (p.training_epoch <= 0 || !prev) return {};

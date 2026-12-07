@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Peer-to-peer training files, no server: three regtest nodes, A - S - B (A and B never connect to each other,
+like two home computers that can only reach a public node).
+
+  1. A brings the training text (importtrainingfile); S and B fetch it automatically.
+  2. A posts a training commit whose checkpoints only A has; once it is in a block, S and B fetch every checkpoint
+     it points to (B through S), checked against the fingerprints on chain.
+  3. A file nobody needs is not fetched.
+
+  p2p_files_test.py [--bin build/bin]
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import protocol as P   # noqa: E402
+import ptrain          # noqa: E402
+from e2e_test import rpc_for_port  # noqa: E402
+
+BASE = 29800
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=os.path.join(HERE, "..", "..", "..", "build", "bin"))
+    a = ap.parse_args()
+    root = tempfile.mkdtemp(prefix="shbeeb-p2p-")
+    procs, rpcs = [], {}
+    names = ("A", "S", "B")
+    try:
+        for i, n in enumerate(names):
+            d = os.path.join(root, n)
+            os.makedirs(d)
+            args = [os.path.join(a.bin, "shbeebd"), f"-datadir={d}", "-regtest", f"-rpcport={BASE + 10 * i}",
+                    f"-port={BASE + 10 * i + 1}", "-fallbackfee=0.0001", "-printtoconsole=0", "-debug=net", "-natpmp=0", "-listenonion=0", "-dnsseed=0"]
+            if n != "S":
+                args += [f"-connect=127.0.0.1:{BASE + 11}"]        # only to S
+            else:
+                args += ["-listen=1"]
+            procs.append(subprocess.Popen(args))
+            rpcs[n] = rpc_for_port(d, BASE + 10 * i)
+        for r in rpcs.values():
+            for _ in range(120):
+                try:
+                    r("getblockcount")
+                    break
+                except Exception:
+                    time.sleep(0.5)
+        A, S, B = rpcs["A"], rpcs["S"], rpcs["B"]
+
+        def wait(cond, what, t=120):
+            t0 = time.time()
+            while not cond():
+                if time.time() - t0 > t:
+                    raise AssertionError(f"timed out: {what}")
+                time.sleep(1)
+
+        wait(lambda: S("getconnectioncount") == 2, "A and B connect to S")
+        assert A("getconnectioncount") == 1 and B("getconnectioncount") == 1
+        texts = [ptrain.CORPORA[n][1] for n in ("v1", "ft-v1")]
+        for n in ("v1", "ft-v1"):
+            assert A("importtrainingfile", os.path.join(HERE, ptrain.CORPORA[n][0]))["hash"] == ptrain.CORPORA[n][1]
+        t0 = time.time()
+        wait(lambda: all(B("gettrainingfile", h)["have"] for h in texts), "B fetches the training text through S")
+        print(f"1. training text: A had it, B fetched it through S in {time.time() - t0:.1f}s (A and B not connected)")
+        for h in texts:   # the copy is exact
+            assert ptrain.hashlib.sha256(open(B("gettrainingfile", h)["path"], "rb").read()).hexdigest() == h
+
+        # 2. a commit pointing to checkpoints only A has
+        A("createwallet", "w")
+        aw = rpc_for_port(os.path.join(root, "A"), BASE, "w")
+        A("generatetoaddress", 110, aw("getnewaddress"), 1000000)
+        L = P.PARAMS["regtest"]["L"]
+        h = A("getblockcount")
+        if h % L >= L // 2 - 2:                                   # get to the start of a round's commit window
+            A("generatetoaddress", L - h % L, aw("getnewaddress"), 1000000)
+        e = (A("getblockcount") + 1) // L
+        model = ptrain.Model(P.GENESIS_MODEL_SEED)
+        base = model.fingerprint()
+        store = os.path.join(root, "ckpt")
+        os.makedirs(store)
+
+        def put(m):
+            path = os.path.join(store, m.fingerprint())
+            open(path, "wb").write(ptrain.to_bytes(m))
+            assert A("importtrainingfile", path)["hash"] == m.fingerprint()
+
+        put(model)
+        fps = []
+        for s in range(P.PARAMS["regtest"]["STEPS"] // P.PARAMS["regtest"]["SLICE"]):
+            model.m["W2"][0, s] += 1 << 8                         # stand-in checkpoints (only fingerprints matter here)
+            put(model)
+            fps.append(model.fingerprint())
+        payload = P.encode_commit(e, base, fps, "p2p", ["00" * 32] * len(fps))
+        raw = aw("createrawtransaction", [], [{"data": payload.hex()}, {aw("getnewaddress"): P.MIN_TICKET / P.COIN}])
+        funded = aw("fundrawtransaction", raw, {"changePosition": 2})
+        txid = aw("sendrawtransaction", aw("signrawtransactionwithwallet", funded["hex"])["hex"])
+        A("generatetoaddress", 1, aw("getnewaddress"), 1000000)
+        wait(lambda: B("getblockcount") == A("getblockcount"), "B syncs")
+        info = B("gettraininginfo", e)
+        assert [c["txid"] for c in info["commits"]] == [txid], info
+        t0 = time.time()
+        need = fps + [base]
+        wait(lambda: all(B("gettrainingfile", f)["have"] and S("gettrainingfile", f)["have"] for f in need),
+             "S and B fetch the commit's checkpoints", 180)
+        print(f"2. a commit pointing to {len(fps)} checkpoints (+ the starting model) that only A had: S and B fetched "
+              f"all {len(need)} ({len(need) * ptrain.to_bytes(model).__len__() / 1e6:.1f} MB) in {time.time() - t0:.1f}s")
+        for f in need:
+            m = ptrain.from_bytes(open(B("gettrainingfile", f)["path"], "rb").read())
+            assert m.fingerprint() == f
+        print("   every copy matches its on-chain fingerprint")
+        listed = {x["hash"]: x for x in B("listtrainingfiles")["files"]}
+        assert all(listed[f]["have"] for f in need + texts)
+
+        # 3. a file nobody points to stays where it is
+        extra = os.path.join(store, "extra")
+        open(extra, "wb").write(b"not part of training")
+        hx = A("importtrainingfile", extra)["hash"]
+        time.sleep(10)
+        assert not B("gettrainingfile", hx)["have"] and hx not in listed
+        print("3. a file no commit points to is not copied around")
+        print("PASS")
+    finally:
+        for r in rpcs.values():
+            try:
+                r("stop")
+            except Exception:
+                pass
+        for p in procs:
+            try:
+                p.wait(timeout=60)
+            except Exception:
+                p.kill()
+        if os.environ.get("KEEP"):
+            print("kept", root)
+        else:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -8,12 +8,10 @@ the installer downloads. Standard library only.
   shbeeb-front.py --listen 0.0.0.0:8090 --datadir ~/.shbeeb --downloads ~/shbeeb-downloads
 """
 import argparse
-import ast
 import asyncio
 import base64
 import hashlib
 import html
-import io
 import json
 import os
 import re
@@ -22,7 +20,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 
 NETWORKS = {  # network ID bytes -> (name, local P2P port, RPC port, data subfolder)
     bytes.fromhex("d3c8c2b1"): ("main", 9733, 9732, ""),  # listed first on the status page
@@ -30,14 +27,8 @@ NETWORKS = {  # network ID bytes -> (name, local P2P port, RPC port, data subfol
 }
 MAX_CLIENTS = 300
 HTTP_LIMIT = 8192
-# Proof-of-training checkpoints (contrib/shbeeb/training): content-addressed by fingerprint, so a copy here is as
-# good as the trainer's own. Uploads are checked, capped, rate-limited and pruned.
-CKPT_SHAPES = {"E": (256, 64), "W1": (512, 512), "W2": (512, 256)}
-CKPT_MAX_BYTES = 4 << 20
-CKPT_STORE_CAP = 3 << 30
-CKPT_KEEP_SECONDS = 24 * 3600
-UPLOADS_PER_HOUR = 600
-uploads = {}         # ip -> [timestamps]
+# Models are not stored here: this page serves the main node's own copy of the shared training files
+# (<datadir>/trainingfiles, named by SHA256 = model fingerprint), which nodes fetch from each other.
 stats = {}           # network name -> latest numbers
 active = 0
 
@@ -77,37 +68,6 @@ async def refresher():
     while True:
         await asyncio.to_thread(refresh)
         await asyncio.sleep(20)
-
-
-def ckpt_fingerprint(blob):
-    """Fingerprint of a checkpoint .npz (same as ptrain.Model.fingerprint), using only the standard library."""
-    with zipfile.ZipFile(io.BytesIO(blob)) as z:
-        if sorted(z.namelist()) != sorted(k + ".npy" for k in CKPT_SHAPES):
-            raise ValueError("unexpected arrays")
-        h = hashlib.sha256()
-        for k in sorted(CKPT_SHAPES):
-            raw = z.read(k + ".npy")
-            if raw[:6] != b"\x93NUMPY" or raw[6] not in (1, 2):
-                raise ValueError("not an npy array")
-            hl, off = (int.from_bytes(raw[8:10], "little"), 10) if raw[6] == 1 else (int.from_bytes(raw[8:12], "little"), 12)
-            head = ast.literal_eval(raw[off:off + hl].decode("latin-1"))
-            shape = CKPT_SHAPES[k]
-            data = raw[off + hl:]
-            if head != {"descr": "<i4", "fortran_order": False, "shape": shape} or len(data) != shape[0] * shape[1] * 4:
-                raise ValueError("wrong array layout")
-            h.update(k.encode())
-            h.update(data)
-        return h.hexdigest()
-
-
-def prune_ckpts():
-    files = sorted((os.path.getmtime(p), os.path.getsize(p), p) for p in
-                   (os.path.join(ARGS.checkpoints, f) for f in os.listdir(ARGS.checkpoints)) if p.endswith(".npz"))
-    total, now = sum(f[1] for f in files), time.time()
-    for mtime, size, p in files:
-        if now - mtime > CKPT_KEEP_SECONDS or total > CKPT_STORE_CAP:
-            os.remove(p)
-            total -= size
 
 
 def ago(t):
@@ -204,12 +164,16 @@ DOWNLOAD_NAMES = [("macos", "macOS", "Apple silicon"), ("windows", "Windows", "1
                   ("linux", "Linux", "x86-64, systemd")]
 
 
+def model_path(fp):
+    return os.path.join(ARGS.datadir, "trainingfiles", fp)
+
+
 def model_file(fp):
-    """Size in bytes of checkpoint fp on this mirror, or None."""
+    """Size in bytes of the main node's copy of model fp, or None."""
     if not fp or not re.fullmatch(r"[0-9a-f]{64}", fp):
         return None
     try:
-        return os.path.getsize(os.path.join(ARGS.checkpoints, fp + ".npz"))
+        return os.path.getsize(model_path(fp))
     except OSError:
         return None
 
@@ -217,8 +181,8 @@ def model_file(fp):
 def model_download(fp, label="Download"):
     size = model_file(fp)
     if size is None:
-        return '<span class=note>not on this mirror right now (trainers re-upload it each round)</span>'
-    return f'<a class=btn href="/ckpt/{fp}.npz" download="shbeeb-model-{fp[:12]}.npz">{label} &middot; {size / 1e6:.1f} MB</a>'
+        return '<span class=note>no node here has this one any more (nodes keep the last two rounds)</span>'
+    return f'<a class=btn href="/model/{fp}.bin" download="shbeeb-model-{fp[:12]}.bin">{label} &middot; {size / 1e6:.1f} MB</a>'
 
 
 def model_box():
@@ -230,8 +194,9 @@ def model_box():
             f'<p>The shared model every trainer starts from in round {t["round"]:,}. Anyone can download it; '
             f'its fingerprint is recorded on chain, so you can check your copy is the network\'s.</p>'
             f'<p class=mono>{fp}</p>{model_download(fp, "Download current model")}'
-            f'<p class=note>A NumPy .npz file of integer weights (tiny byte-level text model, ~410k parameters). Load it '
-            f'with <code>ptrain.load()</code> from the <code>trainer</code> folder in any download package. '
+            f'<p class=note>Raw integer weights (tiny byte-level text model, ~410k parameters); its SHA256 is the fingerprint '
+            f'above. Load it with <code>ptrain.from_bytes()</code> from the <code>trainer</code> folder in any download '
+            f'package. Every node keeps a copy and passes it to its peers; this page just shows this node&rsquo;s. '
             f'<a href="/round/{t["round"]}">This round&rsquo;s trainers</a></p></div>')
 
 
@@ -347,7 +312,7 @@ learning rate), and when that levels off it moves on to the next model in the sc
 key is involved: every node reaches the same answer from the chain.</p>
 <p class=note>Rules v2: a checker must reveal a value it can only get by redoing the training, each trainer
 gets up to three checkers, and checkers who fake or grief go unpaid. Not yet: deposits that can be lost, and
-storage beyond this seed node.</p></div></div>{model_box()}</section>
+on-chain disputes of verdicts.</p></div></div>{model_box()}</section>
 
 <section id=mine><h2>Start mining</h2>
 <h3>One download, a few minutes.</h3>
@@ -702,51 +667,17 @@ async def serve_http(first, reader, writer):
         return
     method, path = m.groups()
     path, _, query = path.partition("?")
-    ck = re.fullmatch(r"/ckpt/([0-9a-f]{64})\.npz", path)
-    if method == "POST":
-        if not ck:
-            writer.write(respond("404 Not Found", b"not found\n", "text/plain"))
-            return
-        head, _, body = data.partition(b"\r\n\r\n")
-        cl = re.search(rb"(?im)^content-length:\s*(\d+)\s*$", head)
-        length = int(cl.group(1)) if cl else -1
-        ip = writer.get_extra_info("peername")[0]
-        now = time.time()
-        recent = [t for t in uploads.get(ip, []) if now - t < 3600]
-        if length <= 0 or length > CKPT_MAX_BYTES or len(recent) >= UPLOADS_PER_HOUR:
-            writer.write(respond("413 Payload Too Large" if length > CKPT_MAX_BYTES else "429 Too Many Requests",
-                                 b"refused\n", "text/plain"))
-            return
-        uploads[ip] = recent + [now]
-        while len(body) < length:
-            chunk = await asyncio.wait_for(reader.read(min(65536, length - len(body))), 30)
-            if not chunk:
-                return
-            body += chunk
-        try:
-            ok = ckpt_fingerprint(body[:length]) == ck.group(1)
-        except (ValueError, KeyError, SyntaxError, zipfile.BadZipFile):
-            ok = False
-        if not ok:
-            writer.write(respond("422 Unprocessable Entity", b"fingerprint does not match\n", "text/plain"))
-            return
-        dest = os.path.join(ARGS.checkpoints, ck.group(1) + ".npz")
-        if not os.path.exists(dest):
-            with open(dest + ".part", "wb") as f:
-                f.write(body[:length])
-            os.replace(dest + ".part", dest)
-            prune_ckpts()
-        else:
-            os.utime(dest)
-        writer.write(respond("201 Created", b"stored\n", "text/plain"))
+    ck = re.fullmatch(r"/model/([0-9a-f]{64})\.bin", path)
+    if method == "POST" or path.startswith("/ckpt/"):   # the old upload mirror: models travel between nodes now
+        writer.write(respond("410 Gone", b"models are shared between nodes now; update your trainer\n", "text/plain"))
         return
     if ck:
-        fpath = os.path.join(ARGS.checkpoints, ck.group(1) + ".npz")
+        fpath = model_path(ck.group(1))
         if not os.path.isfile(fpath):
             writer.write(respond("404 Not Found", b"not found\n", "text/plain"))
             return
         blob = open(fpath, "rb").read()
-        name = f'Content-Disposition: attachment; filename="shbeeb-model-{ck.group(1)[:12]}.npz"\r\n'
+        name = f'Content-Disposition: attachment; filename="shbeeb-model-{ck.group(1)[:12]}.bin"\r\n'
         writer.write(respond("200 OK", blob, "application/octet-stream", name) if method == "GET"
                      else respond("200 OK", b"", "application/octet-stream", name))
         return
@@ -842,7 +773,6 @@ if __name__ == "__main__":
     ap.add_argument("--listen", default="0.0.0.0:8090")
     ap.add_argument("--datadir", default=os.path.expanduser("~/.shbeeb"))
     ap.add_argument("--downloads", default=os.path.expanduser("~/shbeeb-downloads"))
-    ap.add_argument("--checkpoints", default=os.path.expanduser("~/shbeeb-ckpt"))
+    ap.add_argument("--checkpoints", help=argparse.SUPPRESS)   # old upload mirror; unused
     ARGS = ap.parse_args()
-    os.makedirs(ARGS.checkpoints, exist_ok=True)
     asyncio.run(main())

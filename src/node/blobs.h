@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Shbeeb Chain
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_NODE_BLOBS_H
+#define BITCOIN_NODE_BLOBS_H
+
+#include <sync.h>
+#include <uint256.h>
+#include <util/fs.h>
+
+#include <chrono>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+/**
+ * Training files shared between nodes (no server): training text and model checkpoints, each named by the SHA256
+ * of its bytes, so any copy from any peer is checked before it is kept.
+ *
+ * Every node works out from the chain which files the network needs right now (node/training.cpp
+ * TrainingWantedFiles: the training text of every phase, and the checkpoints the last two rounds' commits point
+ * to) and fetches the missing ones from peers, a chunk at a time over its normal peer connections. A trainer at
+ * home behind a router reaches the network through its own outbound connections, and files flow back over them,
+ * so nobody needs an open port or a file server. Files nobody needs any more are deleted.
+ *
+ * P2P messages (after verack, only between nodes that sent "sendblobs"):
+ *   sendblobs                                   I can serve and fetch files
+ *   getblobpart  hash:32 offset:u32             send me this part
+ *   blobpart     hash:32 total:u32 offset:u32 data:vector   (at most BLOB_CHUNK bytes)
+ *   noblob       hash:32                        I don't have it
+ */
+namespace node {
+
+using BlobPeer = int64_t;
+
+static constexpr uint32_t BLOB_CHUNK{256 * 1024};
+static constexpr uint32_t BLOB_MAX_SIZE{64 * 1024 * 1024};
+static constexpr size_t BLOB_MAX_INFLIGHT{4};
+static constexpr size_t BLOB_MAX_WANTED{4000};
+static constexpr uint64_t BLOB_SERVE_PER_MINUTE{64ull * 1024 * 1024}; // bytes served to one peer per minute
+
+struct BlobStatus {
+    uint256 hash;
+    uint32_t size{0};
+    bool have{false};
+    uint32_t received{0};
+    BlobPeer peer{-1};
+};
+
+class BlobManager
+{
+public:
+    explicit BlobManager(fs::path dir);
+
+    fs::path Dir() const { return m_dir; }
+    fs::path PathOf(const uint256& h) const { return m_dir / fs::u8path(h.GetHex()); }
+    bool Have(const uint256& h) const;
+    std::optional<uint32_t> SizeOf(const uint256& h) const;
+
+    /** Copy a local file in (named by its SHA256). Returns the hash, or nullopt with err set. */
+    std::optional<uint256> Import(const fs::path& src, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /** The files the network needs now (hash -> exact size). Missing ones are fetched; files on disk that are in
+     *  neither this set nor were added in the last few hours are deleted. */
+    void Update(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    // Networking.
+    void AddPeer(BlobPeer peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void RemovePeer(BlobPeer peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    bool IsPeer(BlobPeer peer) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Next (hash, offset) to ask this peer for, if any. */
+    std::optional<std::pair<uint256, uint32_t>> NextRequest(BlobPeer peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void OnNone(BlobPeer peer, const uint256& h) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A part to send a peer: (total size, data), or nullopt if we don't have the file or the peer is over its rate. */
+    std::optional<std::pair<uint32_t, std::vector<unsigned char>>> Serve(BlobPeer peer, const uint256& h, uint32_t offset) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    std::vector<BlobStatus> Status() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    size_t PeerCount() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+private:
+    struct Download {
+        uint32_t size{0};
+        std::vector<unsigned char> buf;
+        BlobPeer peer{-1};
+        bool awaiting{false};
+        std::chrono::steady_clock::time_point last{};
+        std::set<BlobPeer> tried;
+        std::chrono::steady_clock::time_point tried_since{};
+    };
+    struct Served {
+        std::chrono::steady_clock::time_point window{};
+        uint64_t bytes{0};
+    };
+
+    void Reset(Download& d, bool tried) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void Prune(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+
+    const fs::path m_dir;
+    mutable Mutex m_mutex;
+    std::map<uint256, Download> m_downloads GUARDED_BY(m_mutex);
+    std::map<uint256, uint32_t> m_wanted GUARDED_BY(m_mutex);
+    std::set<BlobPeer> m_peers GUARDED_BY(m_mutex);
+    std::map<BlobPeer, Served> m_served GUARDED_BY(m_mutex);
+    std::chrono::steady_clock::time_point m_last_prune GUARDED_BY(m_mutex){};
+};
+
+/** The node's file store (<datadir>/trainingfiles). */
+BlobManager& Blobs();
+
+/** SHA256 of bytes as a uint256 whose GetHex() is the usual hex digest. */
+uint256 BlobHash(const unsigned char* data, size_t len);
+
+} // namespace node
+
+#endif // BITCOIN_NODE_BLOBS_H

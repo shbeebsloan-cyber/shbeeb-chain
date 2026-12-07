@@ -188,7 +188,7 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
      challenge a wrong verdict and win the cheater's deposit;
    - accepted updates are merged with exact integer math so every training node gets the same model;
    - the block reward is split by rule between block miners, trainers and checkers.
-6. **Peer-to-peer model sharing** (BitTorrent-style, fingerprints on chain) — no central file server.
+6. **Peer-to-peer model sharing** ✅ nodes fetch the training text and every current checkpoint from each other, checked against the fingerprints on chain — no central file server. Still to do: split big models into shards spread across nodes.
 7. **Shbeeb 3B** trained by the network.
 8. **Wallets in the Shbeeb AI apps** and **buying Shbeeb AI credits with SHBC**.
 9. **Main network launch** ✅ 7 Dec 2026. The genesis block was re-mined at launch time (nTime 1796603400,

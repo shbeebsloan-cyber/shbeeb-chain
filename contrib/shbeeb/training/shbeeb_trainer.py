@@ -26,7 +26,6 @@ import participant as part   # noqa: E402
 import protocol as P         # noqa: E402
 import ptrain                # noqa: E402
 
-SEED_MIRRORS = {"testnet4": ["http://3.144.30.100/ckpt"], "main": ["http://3.144.30.100/ckpt"], "regtest": []}
 PORTS = {"main": 9732, "testnet4": 19732, "regtest": 19743}
 
 
@@ -87,8 +86,6 @@ def main():
     ap.add_argument("--wallet", help="wallet name (needed when the node has several loaded)")
     ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps or dml")
     ap.add_argument("--store", default=os.path.expanduser("~/shbeeb-node/checkpoints"))
-    ap.add_argument("--mirror", action="append", help="where to publish checkpoints (default: the seed node)")
-    ap.add_argument("--serve-port", type=int, help="also serve checkpoints yourself on this port")
     ap.add_argument("--poll", type=float, default=10)
     ap.add_argument("--once", action="store_true", help="exit after the first round you complete (for tests)")
     a = ap.parse_args()
@@ -102,8 +99,7 @@ def main():
             sys.exit(f"the node has {len(loaded)} wallets loaded; pick one with --wallet")
         wallet = loaded[0]
     wrpc = make_rpc(a.rpcport or PORTS[chain], a.datadir, sub, wallet, a.rpcuser, a.rpcpassword)
-    mirrors = a.mirror if a.mirror is not None else SEED_MIRRORS[chain]
-    store = part.Store(os.path.join(a.store, chain), a.serve_port, mirrors=mirrors)
+    store = part.Store(os.path.join(a.store, chain), rpc)
     backend = pick_backend(a.device)
     me = part.Participant(wallet, wrpc, store, backend)
     me.ledger = P.Ledger(rpc)
@@ -118,8 +114,8 @@ def main():
         json.dump(state, open(state_path + ".tmp", "w"))
         os.replace(state_path + ".tmp", state_path)
 
-    log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints -> "
-        f"{', '.join(mirrors) or store.url}")
+    log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints and training text "
+        f"are shared peer to peer by the node ({rpc('listtrainingfiles')['dir']})")
     log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round")
     last, last_phase = None, None
     while True:

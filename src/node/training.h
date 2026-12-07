@@ -53,6 +53,19 @@ static constexpr int TRAINING_STAGES{2};
 static constexpr uint64_t TRAINING_SCORE_CAP{uint64_t{1} << 40};
 const char* TrainingPhaseName(int phase);
 
+/** Files the network shares peer to peer (node/blobs.h), named by SHA256: the training text of each phase
+ *  (index = phase; must match ptrain.CORPORA/PHASES) and byte-v1 checkpoints (exact size, so a commit can't make
+ *  nodes download anything bigger). */
+struct TrainingText {
+    const char* sha256;
+    uint32_t size;
+};
+static constexpr TrainingText TRAINING_TEXT[TRAINING_STAGES]{
+    {"b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a98", 404479},  // corpus-v1
+    {"14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d", 22140},   // corpus-ft-v1
+};
+static constexpr uint32_t TRAINING_CHECKPOINT_SIZE{1638405};
+
 struct TrainingState {
     int phase{0};
     int nscored{0};
@@ -91,6 +104,10 @@ struct TrainingPayout {
 
 /** Round `epoch` as seen from `tip` (which must be at or after the round's first block). Thread-safe, cached. */
 TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& blockman, const Consensus::Params& params);
+
+/** Files nodes should hold now (hash -> size): all training text, and every checkpoint of the current and
+ *  previous round (commits' slice checkpoints, each round's starting and resulting model). */
+std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& params);
 
 /** Outputs the coinbase of the block after `prev` must carry at positions 1..n. Empty when the feature is off. */
 std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& params);

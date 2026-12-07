@@ -170,6 +170,24 @@ def split_corpus(data):
     return data[:cut], data[cut:]
 
 
+def to_bytes(model):
+    """Canonical checkpoint bytes: SHA256 of them is the model's fingerprint, so nodes can check any copy."""
+    return b"".join(k.encode() + model.m[k].astype("<i4").tobytes() for k in sorted(model.m))
+
+
+def from_bytes(data):
+    m = Model.__new__(Model)
+    m.m, off = {}, 0
+    for k, shape in (("E", (VOCAB, EMB)), ("W1", (IN, HID)), ("W2", (HID, VOCAB))):
+        assert data[off:off + len(k)] == k.encode(), "not a checkpoint"
+        off += len(k)
+        n = int(np.prod(shape)) * 4
+        m.m[k] = np.frombuffer(data[off:off + n], dtype="<i4").astype(np.int64).reshape(shape)
+        off += n
+    assert off == len(data), "not a checkpoint"
+    return m
+
+
 def save(model, path):
     np.savez(path, **{k: v.astype("<i4") for k, v in model.m.items()})
 
@@ -212,20 +230,21 @@ CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly 
 PHASES = [("v1", 0), ("ft-v1", 1)]       # pretrain; then fine-tune at half the learning rate
 
 
-def load_corpus(name="v1"):
+def load_corpus(name="v1", path=None):
+    """The frozen text, from `path` (e.g. where the node keeps it) or next to this file."""
     import os
     fname, sha = CORPORA[name]
     here = os.path.dirname(os.path.abspath(__file__))
-    data = open(os.path.join(here, fname), "rb").read()
+    data = open(path or os.path.join(here, fname), "rb").read()
     if hashlib.sha256(data).hexdigest() != sha:
         raise SystemExit(f"{fname} is not the frozen {name} training text (wrong download?)")
     return np.frombuffer(data, dtype=np.uint8).astype(np.int64)
 
 
-def phase_data(phase):
+def phase_data(phase, path=None):
     """(train data, held-out data, extra learning-rate shift) for a schedule phase."""
     name, lr_extra = PHASES[phase]
-    train, held = split_corpus(load_corpus(name))
+    train, held = split_corpus(load_corpus(name, path))
     return train, held, lr_extra
 
 
