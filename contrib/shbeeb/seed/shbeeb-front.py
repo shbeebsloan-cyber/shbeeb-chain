@@ -216,6 +216,13 @@ table.list td.num,table.list th.num{text-align:right}
 .mono a,.mono{word-break:break-all}
 .tag{display:inline-block;font:600 11px ui-sans-serif,system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;
   padding:2px 7px;border:1px solid currentColor;margin-left:6px;color:var(--accent)}
+.txf{border-top:1px solid var(--rule);padding:14px 0 6px}
+.txh{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;margin-bottom:6px} .txh .note{margin-left:auto;font-style:normal}
+.flow{display:grid;grid-template-columns:1fr 28px 1fr;gap:10px;font-size:14px}
+.flow h5{margin:0 0 4px;font:600 11px ui-sans-serif,system-ui,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:var(--soft)}
+.flow>div{min-width:0} .flow ul{list-style:none;margin:0;padding:0} .flow li{display:flex;justify-content:space-between;gap:12px;padding:2px 0} .flow li span{min-width:0;overflow-wrap:anywhere}
+.flow li b{font:500 13px ui-monospace,monospace;white-space:nowrap} .flow .arrow{color:var(--soft);padding-top:18px}
+@media (max-width:760px){.flow{grid-template-columns:1fr} .flow .arrow{display:none}}
 .tag.ok{color:#3f6212}.tag.bad{color:#991b1b}.tag.dim{color:var(--soft)}
 form.search{display:flex;gap:0;margin:0 0 8px;max-width:640px}
 form.search input{flex:1;font:15px ui-monospace,"SF Mono",Menlo,monospace;padding:10px 12px;border:1px solid var(--ink);
@@ -1227,7 +1234,7 @@ def block_verbose(h):
     tip = main_rpc("getblockcount")
     if h in block_cache:
         return block_cache[h]
-    b = main_rpc("getblock", h, 2)
+    b = main_rpc("getblock", h, 3)                  # 3: inputs carry the output they spend (address, amount)
     if tip - b["height"] >= 6:
         if len(block_cache) > 300:
             block_cache.pop(next(iter(block_cache)))
@@ -1323,6 +1330,54 @@ def page_explorer():
     return shell("Explorer", body)
 
 
+FLOW_MAX = 12                 # lines per side before "+N more"
+
+
+def flow_side(items):
+    """<ul> of (html, amount sats or None) lines, merged by html, capped at FLOW_MAX."""
+    merged = {}
+    for what, v in items:
+        merged[what] = (merged.get(what) or 0) + v if v is not None else merged.get(what)
+    lines = [f'<li><span>{w}</span><b>{amt(v) if v is not None else ""}</b></li>' for w, v in list(merged.items())[:FLOW_MAX]]
+    if len(merged) > FLOW_MAX:
+        lines.append(f'<li class=note>+{len(merged) - FLOW_MAX:,} more</li>')
+    return "<ul>" + "".join(lines) + "</ul>"
+
+
+def short_link(a):
+    return f'<a class=mono href="/address/{html.escape(a)}" title="{html.escape(a)}">{html.escape(short_addr(a))}</a>'
+
+
+def tx_flow(tx, blockhash):
+    """A block's transaction: ID, what it is, and which addresses paid which."""
+    ins = []
+    for i in tx["vin"]:
+        if "coinbase" in i:
+            ins.append(("New coins (block reward + fees)", None))
+            continue
+        po = i.get("prevout") or {}
+        a = addr_of(po.get("scriptPubKey", {})) if po else None
+        ins.append((short_link(a) if a else f'<span class=mono>{i["txid"][:10]}…:{i["vout"]}</span>',
+                    sats(po["value"]) if po else None))
+    outs = []
+    for o in tx["vout"]:
+        spk = o["scriptPubKey"]
+        hx = op_return_hex(spk)
+        if hx is not None:
+            text = ("Witness commitment (technical; every block has one)" if hx.startswith("aa21a9ed") else
+                    re.sub(r"<[^>]+>", "", describe_data(hx)[0]))          # plain words; links live on the tx page
+            outs.append((f'<span class=note>{html.escape(text[:90])}</span>', None if not o["value"] else sats(o["value"])))
+        else:
+            a = addr_of(spk)
+            outs.append((short_link(a) if a else f'<span class=mono>{html.escape(spk.get("type", ""))}</span>', sats(o["value"])))
+    total = sum(sats(o["value"]) for o in tx["vout"])
+    fee = f' &middot; fee {amt(sats(tx["fee"]))}' if tx.get("fee") else ""
+    return (f'<div class=txf><div class=txh><a class=mono href="/tx/{tx["txid"]}?b={blockhash}">{tx["txid"][:20]}…</a>'
+            f'{tx_kind(tx)}<span class=note>{amt(total)}{fee}</span></div>'
+            f'<div class=flow><div><h5>From</h5>{flow_side(ins)}</div><div class=arrow>&rarr;</div>'
+            f'<div><h5>To</h5>{flow_side(outs)}</div></div></div>')
+
+
 def page_block(ref):
     h = main_rpc("getblockhash", int(ref)) if re.fullmatch(r"\d{1,9}", ref) else ref
     if not re.fullmatch(r"[0-9a-f]{64}", h):
@@ -1331,11 +1386,8 @@ def page_block(ref):
     tip = main_rpc("getblockcount")
     prev = f'<a href="/block/{b["height"] - 1}">&larr; {b["height"] - 1:,}</a>' if b["height"] > 0 else "<span></span>"
     nxt = f'<a href="/block/{b["height"] + 1}">{b["height"] + 1:,} &rarr;</a>' if b["height"] < tip else "<span></span>"
-    txrows = []
-    for tx in b["tx"]:
-        out = sum(sats(o["value"]) for o in tx["vout"])
-        txrows.append(f'<tr><td class=mono><a href="/tx/{tx["txid"]}?b={h}">{tx["txid"]}</a>{tx_kind(tx)}</td>'
-                      f'<td class=num>{amt(out)}</td></tr>')
+    txs = "".join(tx_flow(tx, h) for tx in b["tx"][:200])
+    more = (f'<p class=note>Showing the first 200 of {len(b["tx"]):,} transactions.</p>' if len(b["tx"]) > 200 else "")
     L = stats.get("main", {}).get("training", {}).get("length", 60)
     body = (f'<h1 class=page>Block {b["height"]:,}</h1><div class=pager>{prev}{nxt}</div>'
             f'<table class=net><tr><th>Hash</th><td class=mono>{h}</td></tr>'
@@ -1346,8 +1398,7 @@ def page_block(ref):
             f'<tr><th>Bits / nonce</th><td class=mono>{b["bits"]} / {b["nonce"]}</td></tr>'
             f'<tr><th>Merkle root</th><td class=mono>{b["merkleroot"]}</td></tr>'
             f'<tr><th>Size</th><td>{b["size"]:,} bytes, {b["weight"]:,} weight</td></tr></table>'
-            f'<section><h2>{len(b["tx"])} transaction{"s" if len(b["tx"]) != 1 else ""}</h2><table class=list>'
-            f'<tr><th>Transaction</th><th class=num>Output total</th></tr>{"".join(txrows)}</table></section>')
+            f'<section><h2>{len(b["tx"])} transaction{"s" if len(b["tx"]) != 1 else ""}</h2>{txs}{more}</section>')
     return shell(f"Block {b['height']}", body, f' / Block {b["height"]:,}')
 
 
@@ -1361,8 +1412,8 @@ def page_tx(txid, blockhash=None):
             ins.append('<tr><td>New coins (block reward and fees)</td><td class=num></td></tr>')
             continue
         po = i.get("prevout", {})
-        who = addr_link(addr_of(po["scriptPubKey"])) if po and addr_of(po["scriptPubKey"]) else ""
-        ins.append(f'<tr><td class=mono><a href="/tx/{i["txid"]}">{i["txid"][:16]}…:{i["vout"]}</a> {who}</td>'
+        who = addr_link(addr_of(po["scriptPubKey"])) if po and addr_of(po["scriptPubKey"]) else "unknown"
+        ins.append(f'<tr><td>{who}</td><td class=mono><a href="/tx/{i["txid"]}">{i["txid"][:16]}…:{i["vout"]}</a></td>'
                    f'<td class=num>{amt(sats(po["value"])) if po else ""}</td></tr>')
     outs = []
     for o in tx["vout"]:
@@ -1378,7 +1429,8 @@ def page_tx(txid, blockhash=None):
     body = (f'<h1 class=page>Transaction</h1><table class=net><tr><th>ID</th><td class=mono>{txid}</td></tr>'
             f'<tr><th>Status</th><td>{where}</td></tr>{fee}'
             f'<tr><th>Size</th><td>{tx["size"]:,} bytes ({tx["vsize"]:,} vbytes)</td></tr></table>'
-            f'<section><h2>From</h2><table class=list>{"".join(ins)}</table></section>'
+            f'<section><h2>From</h2><table class=list><tr><th>Address</th><th>Coins spent</th><th class=num>Amount</th></tr>'
+            f'{"".join(ins)}</table></section>'
             f'<section><h2>To</h2><table class=list><tr><th class=num>#</th><th>Destination</th><th class=num>Amount</th></tr>'
             f'{"".join(outs)}</table></section>')
     return shell("Transaction", body, " / Transaction")
