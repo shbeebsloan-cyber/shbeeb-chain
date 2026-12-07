@@ -65,7 +65,7 @@ main>.note:first-child{color:var(--accent);font-size:.8rem;font-weight:600;lette
 .cmdbox{position:relative}
 .cmdbox .cmd{padding-right:92px;white-space:pre-wrap;word-break:break-all}
 .cmdbox .copy{position:absolute;top:7px;right:7px;padding:6px 12px;font-size:.8rem}
-#cmd-addr.filled{color:var(--accent)}
+.cmd-addr.filled{color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-size:.93rem}
 th,td{text-align:left;padding:11px 12px 11px 0;border-bottom:1px solid var(--line)}
 th{font-weight:600;color:var(--faint);font-size:.72rem;text-transform:uppercase;letter-spacing:.1em;border-bottom-color:var(--line-2)}

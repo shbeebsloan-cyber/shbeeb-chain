@@ -125,21 +125,23 @@
     if (saved && !q) { $("addr").value = saved; look(saved); }
   }
 
-  // Start page: put the signed-in miner's saved address into the command, and copy it with one click.
+  // Start page: put the signed-in miner's saved address into the commands, and copy each with one click.
   async function start() {
-    const addr = $("cmd-addr"), note = $("cmd-note"), copy = $("copy");
-    if (!addr) return;
-    copy.hidden = false;
-    copy.addEventListener("click", async () => {
-      const text = $("cmd").textContent;
-      let ok = false;
-      try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
-        const r = document.createRange(); r.selectNodeContents($("cmd"));
-        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        try { ok = document.execCommand("copy"); } catch (e2) { /* left selected for Ctrl+C */ }
-      }
-      copy.textContent = ok ? "Copied" : "Press Ctrl+C";
-      setTimeout(() => { copy.textContent = "Copy"; }, 1600);
+    const addrs = document.querySelectorAll(".cmd-addr"), note = $("cmd-note");
+    if (!addrs.length) return;
+    document.querySelectorAll(".cmdbox").forEach((box) => {
+      const cmd = box.querySelector(".cmd"), copy = box.querySelector(".copy");
+      copy.hidden = false;
+      copy.addEventListener("click", async () => {
+        let ok = false;
+        try { await navigator.clipboard.writeText(cmd.textContent); ok = true; } catch (e) {
+          const r = document.createRange(); r.selectNodeContents(cmd);
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+          try { ok = document.execCommand("copy"); } catch (e2) { /* left selected for Ctrl+C */ }
+        }
+        copy.textContent = ok ? "Copied" : "Press Ctrl+C";
+        setTimeout(() => { copy.textContent = "Copy"; }, 1600);
+      });
     });
     const u = await me;
     if (!u) {
@@ -150,7 +152,7 @@
     let saved = null;
     try { saved = (await get("/auth/shbc-address")).shbcAddress; } catch (e) { /* treated as not saved */ }
     if (saved) {
-      addr.textContent = saved; addr.classList.add("filled");
+      addrs.forEach((a) => { a.textContent = saved; a.classList.add("filled"); });
       note.replaceChildren("Filled in with the address saved to your account. Change it on ",
         el("a", { href: "/coin/miner", textContent: "My miner" }), ".");
     } else {

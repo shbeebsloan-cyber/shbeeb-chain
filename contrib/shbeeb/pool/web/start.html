@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Start mining — Shbeeb Coin Pool</title><meta name="description" content="How to mine Shbeeb Coin in the Shbeeb Coin Pool.">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
-<link rel="stylesheet" href="/coin/coin.css?v=7"></head>
+<link rel="stylesheet" href="/coin/coin.css?v=8"></head>
 <body data-page="start">
 <header class="bar"><div class="bar-in">
 <a class="logo" href="/coin/"><img src="/favicon-192.png" alt="" width=34 height=34><b>Shbeeb Pool</b><span>Shbeeb Coin</span></a>
@@ -17,12 +17,20 @@ CPUs work too, slowly.</p>
 It includes the node, the wallet and the miner.</li>
 <li><b>Get an address.</b> After installing, run <code>shbeeb-cli getnewaddress</code>. It starts with <code>shb1</code>.
 Save it on <a href="/coin/miner">My miner</a> while signed in and the command below fills it in for you.</li>
-<li><b>Point the miner at the pool</b>, from the <code>miner</code> folder of the download:
-<div class=cmdbox><div class=cmd id=cmd>python gpu_miner.py --pool https://shbeebpool.com/coin --mode public --address <span id=cmd-addr>YOUR_SHB1_ADDRESS</span></div>
-<button type=button class=copy id=copy hidden>Copy</button></div>
+<li><b>Point the miner at the pool.</b> The installer puts the miner in the <code>shbeeb-node</code> folder in your home folder.
+<b>Mac and Linux</b> (Terminal):
+<div class=cmdbox><div class=cmd>python3 ~/shbeeb-node/miner/gpu_miner.py --pool https://shbeebpool.com/coin --mode public --address <span class=cmd-addr>YOUR_SHB1_ADDRESS</span></div>
+<button type=button class=copy hidden>Copy</button></div>
+<b>Windows</b> (PowerShell):
+<div class=cmdbox><div class=cmd>python $env:USERPROFILE\shbeeb-node\miner\gpu_miner.py --pool https://shbeebpool.com/coin --mode public --address <span class=cmd-addr>YOUR_SHB1_ADDRESS</span></div>
+<button type=button class=copy hidden>Copy</button></div>
 <p class=note id=cmd-note>Replace YOUR_SHB1_ADDRESS with your address.</p>
-Use <code>--mode solo</code> for solo. Add <code>--worker rig1</code> to name each machine. The miner picks your
-graphics card; <code>--device opencl</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code> chooses one.</li>
+<p>If you get <code>No module named numpy</code>, install the miner&rsquo;s libraries first:
+<code>python3 -m pip install numpy pyopencl</code> (Windows: <code>python -m pip install numpy pyopencl</code>; NVIDIA cards:
+<code>cupy-cuda12x</code> instead of <code>pyopencl</code>). The
+<a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/mine">step-by-step guide</a> has every command.</p>
+<p>Use <code>--mode solo</code> for solo. Add <code>--worker rig1</code> to name each machine. The miner picks your
+graphics card; <code>--device opencl</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code> chooses one.</p></li>
 <li><b>Check it</b> on <a href="/coin/miner">My miner</a> with your address. Shares show up within a minute.</li>
 </ol>
 <h2>Pool vs. your own node</h2>
@@ -36,4 +44,4 @@ solo mining with full control. The pool&rsquo;s solo mode is the same idea witho
 </main>
 <footer><div><span>Shbeeb Coin Pool &middot; a pool for Shbeeb Coin (SHBC), mined on graphics cards</span>
 <a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">Shbeeb Coin website</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/explorer">Block explorer</a><a href="/">Shbeeb Pool (Bitcoin)</a><a href="/terms">Terms</a></div></footer>
-<script src="/coin/coin.js?v=3"></script></body></html>
+<script src="/coin/coin.js?v=4"></script></body></html>
