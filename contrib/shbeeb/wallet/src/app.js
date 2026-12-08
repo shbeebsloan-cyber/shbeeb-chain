@@ -2,7 +2,7 @@
 // Keys come from one 12-word phrase, encrypted with the user's password and kept only on this device (localStorage).
 import QRCode from 'qrcode';
 import { hex } from '@scure/base';
-import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, encryptSecret, decryptPhrase, parseNodeKey, nodeKeys, SHBC_NETS, BTC_NETS } from './keys.js';
+import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, encryptSecret, decryptPhrase, parseNodeKey, parseNodeKeys, nodeKeys, SHBC_NETS, BTC_NETS } from './keys.js';
 import { UtxoWallet, validAddress } from './utxo.js';
 import { ShbeebApi, EsploraApi } from './backends.js';
 import { EvmWallet, evmAdapter } from './evm.js';
@@ -86,12 +86,13 @@ const busy = async (btn, fn) => {
 // ------------------------------------------------------------------ session
 const S = { acc: null, wallets: null, engine: null, view: 'wallet', balances: {}, errors: {}, offers: [], pair: 'btc', timers: [], logs: [] };
 
-// What the vault holds: the recovery phrase, or JSON { phrase, shbcKey } once a node wallet's SHBC keys are imported.
-const unpack = text => text.trim().startsWith('{') ? JSON.parse(text) : { phrase: text, shbcKey: null };
+// What the vault holds: the recovery phrase, or JSON { phrase, shbcKey, shbcExtra } once a node wallet's SHBC keys are
+// imported (shbcKey: the chain whose /0/0 is the user's address; shbcExtra: the wallet's other wpkh chains).
+const unpack = text => text.trim().startsWith('{') ? JSON.parse(text) : { phrase: text, shbcKey: null, shbcExtra: [] };
 const NODE_KEYS = 200;                 // addresses per branch scanned for an imported node wallet (receive and change)
 
 function connect(secret) {
-  const { phrase, shbcKey } = unpack(secret);
+  const { phrase, shbcKey, shbcExtra = [] } = unpack(secret);
   const cfg = settings();
   const net = cfg.network;
   const acc = accounts(phrase, net === 'main' ? 'main' : net);
@@ -99,7 +100,7 @@ function connect(secret) {
   // On regtest (development) a second Shbeeb regtest chain stands in for Bitcoin, served by the same wallet API.
   const btcBackend = net === 'regtest' ? new ShbeebApi(cfg.btcApi) : new EsploraApi(cfg.btcApi, BTC_NETS[net] || BTC_NETS.main);
   const w = {
-    shbc: shbcWallet(shbcKey, SHBC_NETS[net] || SHBC_NETS.main, shbcApi, acc.shbc),
+    shbc: shbcWallet(shbcKey, shbcExtra, SHBC_NETS[net] || SHBC_NETS.main, shbcApi, acc.shbc),
     btc: net === 'regtest'
       ? new UtxoWallet('btc', SHBC_NETS.regtest, btcBackend, { ...acc.btc, address: p2wpkhAddress(acc.btc.pub, SHBC_NETS.regtest) })
       : new UtxoWallet('btc', BTC_NETS[net] || BTC_NETS.main, btcBackend, acc.btc),
@@ -120,11 +121,14 @@ function connect(secret) {
 }
 
 /** SHBC wallet: the phrase's own address, or (imported) a node wallet's whole key chain with its first address as ours. */
-function shbcWallet(shbcKey, net, api, phraseAccount) {
+function shbcWallet(shbcKey, shbcExtra, net, api, phraseAccount) {
   if (!shbcKey) return new UtxoWallet('shbc', net, api, phraseAccount);
-  const { root, origin } = parseNodeKey(shbcKey);
-  const receive = nodeKeys(root, 0, NODE_KEYS, net, origin), change = nodeKeys(root, 1, NODE_KEYS, net, origin);
-  return new UtxoWallet('shbc', net, api, receive[0], [...receive, ...change]);
+  const keys = [];
+  for (const d of [shbcKey, ...shbcExtra]) {          // receive and change addresses of every key chain of the node wallet
+    const { root, origin } = parseNodeKey(d);
+    keys.push(...nodeKeys(root, 0, NODE_KEYS, net, origin), ...nodeKeys(root, 1, NODE_KEYS, net, origin));
+  }
+  return new UtxoWallet('shbc', net, api, keys[0], keys);
 }
 
 /** Re-render after a background refresh, unless the user is typing in a form (then wait until they finish). */
@@ -607,7 +611,7 @@ async function startNodeImport() {
   const r = await globalThis.shbeebDesktop.nodeWalletKey();
   if (r.locked) return askNodePassword(r.wallet);
   if (r.error) throw new Error(r.error);
-  confirmNodeImport(r.desc, r.wallet);
+  confirmNodeImport(r.desc, r.wallet, r.extra || []);
 }
 
 function askNodePassword(walletName, msg = '') {
@@ -619,7 +623,7 @@ function askNodePassword(walletName, msg = '') {
     pw.value = '';
     if (r.locked) return askNodePassword(walletName, r.error || 'That is not the password of your node wallet.');
     if (r.error) throw new Error(r.error);
-    confirmNodeImport(r.desc, r.wallet);
+    confirmNodeImport(r.desc, r.wallet, r.extra || []);
   });
   pw.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
   setPanel(card(h('h2', {}, 'Unlock your node wallet'),
@@ -628,14 +632,14 @@ function askNodePassword(walletName, msg = '') {
   setTimeout(() => pw.focus());
 }
 
-function confirmNodeImport(desc, walletName) {
+function confirmNodeImport(desc, walletName, extra = []) {
   const net = SHBC_NETS[settings().network] || SHBC_NETS.main;
   let first;
   try { const { root, origin } = parseNodeKey(desc); first = nodeKeys(root, 0, 1, net, origin)[0]; } catch (e) { return toast(e.message, true); }
   const pw = h('input', { class: 'inp', type: 'password', placeholder: 'Your wallet password' });
   const go = h('button', { class: 'btn primary' }, 'Use this address');
   go.onclick = () => busy(go, async () => {
-    try { await saveSecret({ phrase: unpack(S.secret).phrase, shbcKey: desc }, pw.value); toast('Your node wallet’s first address is now your SHBC address'); }
+    try { await saveSecret({ phrase: unpack(S.secret).phrase, shbcKey: desc, shbcExtra: extra }, pw.value); toast('Your node wallet’s first address is now your SHBC address'); }
     catch (e) { if (/password/i.test(e.message)) toast('Wrong password', true); else throw e; }
   });
   setPanel(card(h('h2', {}, 'Use your node wallet'),
@@ -657,7 +661,7 @@ function pasteNodeKey() {
     ta, err,
     h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Cancel'),
       h('button', { class: 'btn primary', onclick: () => {
-        try { const { desc } = parseNodeKey(ta.value); ta.value = ''; confirmNodeImport(desc); } catch (e) { err.textContent = e.message; }
+        try { const [first, ...rest] = parseNodeKeys(ta.value); ta.value = ''; confirmNodeImport(first.desc, null, rest.map(k => k.desc)); } catch (e) { err.textContent = e.message; }
       } }, 'Continue'))));
 }
 

@@ -142,6 +142,30 @@ export function parseNodeKey(text) {
   return { desc: `wpkh(${origin}${root.privateExtendedKey}/0/*)`, origin, root };
 }
 
+/**
+ * Every wpkh(…/0/*) private key chain in `text` (listdescriptors true output, or descriptors one per line), original
+ * first: oldest timestamp, and inactive before active on a tie. Encrypting a node wallet adds a new chain and makes it
+ * the active one, so a wallet can hold several; the first is the one whose /0/0 is "your first address".
+ */
+export function parseNodeKeys(text) {
+  let items = null;
+  try {
+    const j = JSON.parse(text);
+    if (Array.isArray(j.descriptors)) items = j.descriptors.map(d => ({ text: d.desc, ts: d.timestamp ?? 0, active: !!d.active }));
+  } catch {}
+  if (!items) items = String(text).split(/\s+/).map((t, i) => ({ text: t, ts: i, active: false }));
+  const out = [], seen = new Set();
+  for (const it of items.map((it, i) => ({ ...it, i })).sort((a, b) => a.ts - b.ts || a.active - b.active || a.i - b.i)) {
+    let k;
+    try { k = parseNodeKey(it.text); } catch { continue; }
+    if (seen.has(k.desc)) continue;
+    seen.add(k.desc);
+    out.push(k);
+  }
+  if (!out.length) throw new Error('No wpkh(…/0/*) private key found. Copy the output of "listdescriptors true" from your node.');
+  return out;
+}
+
 /** Keys root/branch/0..count-1 as { priv, pub, path, address }. */
 export function nodeKeys(root, branch, count, net, origin = '') {
   const out = [];

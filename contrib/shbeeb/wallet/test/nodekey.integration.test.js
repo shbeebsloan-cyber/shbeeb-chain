@@ -2,7 +2,7 @@
 // are left out of the spendable amount), and the wallet can spend coins spread over many of the node's addresses.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNodeKey, nodeKeys, SHBC_NETS } from '../src/keys.js';
+import { parseNodeKey, parseNodeKeys, nodeKeys, SHBC_NETS } from '../src/keys.js';
 import { UtxoWallet } from '../src/utxo.js';
 import { startChain, sleep } from './chains.js';
 
@@ -42,5 +42,34 @@ test('import a node wallet: first address, balance, spend', { timeout: 300_000 }
     assert.ok(tx.vin.length > 1, `spent ${tx.vin.length} inputs`);
     assert.equal(await w.balance(), await wpkhSats(), 'node and wallet agree after the send');
     console.log(`sent 60 SHBC with ${tx.vin.length} inputs, fee ${Number(t.fee) / 1e8}`);
+  } finally { await A.stop(); }
+});
+
+// Encrypting a node wallet adds a new key chain that the node then uses for new addresses and change. The import must
+// keep the ORIGINAL first address and still see the coins on the new chain.
+test('import an encrypted node wallet: original first address, new-chain coins included', { timeout: 300_000 }, async () => {
+  const A = await startChain('nodekey-enc', 29931, 29932, 29933);
+  try {
+    // the original chain's /0/0, from the public descriptor, before encryption
+    const pub = (await A.rpc('listdescriptors')).descriptors.find(d => d.active && !d.internal && d.desc.startsWith('wpkh('));
+    const d00 = pub.desc.replace(/#.*$/, '').replace('/0/*)', '/0/0)');
+    const firstBefore = (await A.rpc('deriveaddresses', `${d00}#${(await A.rpc('getdescriptorinfo', d00)).checksum}`))[0];
+    await A.rpc('encryptwallet', 'test-only-pass');
+    await A.rpc('walletpassphrase', 'test-only-pass', 60);
+    // coins on the NEW chain: a payment to a new address, and change from it
+    await A.rpc('sendtoaddress', await A.rpc('getnewaddress', '', 'bech32'), 7);
+    await A.mine(); await sleep(5500);
+    const keys = parseNodeKeys(JSON.stringify(await A.rpc('listdescriptors', true)));
+    await A.rpc('walletlock');
+    assert.equal(keys.length, 2, 'two wpkh receive chains after encryption');
+    const net = SHBC_NETS.regtest;
+    const all = keys.flatMap(k => [...nodeKeys(k.root, 0, 50, net, k.origin), ...nodeKeys(k.root, 1, 50, net, k.origin)]);
+    assert.equal(all[0].address, firstBefore, 'first address is still the original /0/0');
+    const w = new UtxoWallet('shbc', net, A.backend, all[0], all);
+    const wpkh = (await A.rpc('listunspent', 0)).filter(u => u.desc.startsWith('wpkh('));
+    const onNew = wpkh.filter(u => !u.desc.includes(keys[0].origin.slice(1, 9)));   // not under the original fingerprint
+    assert.ok(onNew.length > 0, 'the node holds coins on the new chain');
+    assert.equal(await w.balance(), wpkh.reduce((a, u) => a + BigInt(Math.round(u.amount * 1e8)), 0n), 'wallet sees every wpkh coin');
+    console.log(`chains ${keys.length} · coins on new chain ${onNew.length} · balance ${Number(await w.balance()) / 1e8}`);
   } finally { await A.stop(); }
 });

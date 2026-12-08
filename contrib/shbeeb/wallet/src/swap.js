@@ -6,7 +6,10 @@ import { encodeOffer, encodeTake, encodeFill, roles, OFFER_TICKET } from './swap
 import { htlcScript, p2wshScript, opReturn } from './utxo.js';
 
 const HOUR = 3600;
-export const TIMING = { takerLock: 24 * HOUR, makerLock: 8 * HOUR, minTakerLeft: 16 * HOUR, confirmations: 1 };
+// claimMargin: the taker only reveals the secret (by claiming) while the maker's lock is this far from its refund time.
+// Later, the maker could refund AND use the revealed secret to take the taker's coins. Covers block-time lag
+// (Bitcoin's CLTV clock runs ~1 h behind) and a slow confirmation.
+export const TIMING = { takerLock: 24 * HOUR, makerLock: 8 * HOUR, minTakerLeft: 16 * HOUR, confirmations: 1, claimMargin: 2 * HOUR };
 
 /** Adapter for a Bitcoin-style chain (SHBC or BTC) over a UtxoWallet. Identity = compressed public key. */
 export function utxoAdapter(wallet) {
@@ -191,7 +194,13 @@ export class SwapEngine {
         ? await ad.find({ hash, claimer: this.shbc.account.pub, refunder: hex.decode(o.maker_pub), locktime: fill.locktime, ref: hex.decode(fill.txid) })
         : await ad.find({ hash, claimer: ad.id(), refunder: hex.decode(o.maker_other), locktime: fill.locktime, amount: o.other });
       const want = BigInt(r.makerPays === 'shbc' ? o.shbc : o.other);
-      if (lock && !lock.spent && lock.amount >= want && (this.timing.confirmations === 0 || lock.confirmed)) {
+      const late = now >= fill.locktime - (this.timing.claimMargin ?? 0);
+      if (lock && !lock.spent && lock.amount >= want && (this.timing.confirmations === 0 || lock.confirmed) && late && !s.tooLate) {
+        this.log(`Swap ${o.txid.slice(0, 12)}…: the maker's coins are too close to their refund time to claim safely; ` +
+          `keeping the secret and refunding ours after ${new Date(s.T1 * 1000).toLocaleString()}`);
+        return this._update(s.id, { tooLate: true });
+      }
+      if (lock && !lock.spent && lock.amount >= want && (this.timing.confirmations === 0 || lock.confirmed) && !late) {
         const txid = await ad.claim(lock, hex.decode(s.secret));
         this.log(`Swap ${o.txid.slice(0, 12)}… complete: received ${r.takerGets.toUpperCase()} (${String(txid).slice(0, 12)}…)`);
         return this._update(s.id, { status: 'complete', claim: String(txid) });

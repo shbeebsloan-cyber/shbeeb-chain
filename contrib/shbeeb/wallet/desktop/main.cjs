@@ -59,11 +59,11 @@ async function nodeWalletKey(_event, passphrase = null) {
       if (!best || total > best.total) best = { wallet: name, total, encrypted: 'unlocked_until' in info, unlocked: (info.unlocked_until || 0) > 0 };
     }
     if (!best) return { error: 'No wallet with private keys was found in your node.' };
-    // The wallet's ORIGINAL receive key chain, whose /0/0 is "your first address". Encrypting a node wallet adds a new
-    // key chain and makes it the active one, so "active" alone would pick a fresh, empty set of addresses.
+    // Every wpkh receive key chain, the ORIGINAL first: its /0/0 is "your first address". Encrypting a node wallet adds
+    // a new chain and makes it the active one (new addresses and change go there), so the others come along as extras.
     const read = async () => (await nodeRpc('listdescriptors', [true], best.wallet)).descriptors
       .filter(x => !x.internal && x.desc.startsWith('wpkh(') && /prv/.test(x.desc) && /\/0\/\*\)/.test(x.desc))
-      .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0) || (a.active ? 1 : 0) - (b.active ? 1 : 0))[0];
+      .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0) || (a.active ? 1 : 0) - (b.active ? 1 : 0));
     let d;
     if (best.encrypted && !best.unlocked) {
       if (!passphrase) return { locked: true, wallet: best.wallet };
@@ -71,7 +71,9 @@ async function nodeWalletKey(_event, passphrase = null) {
       catch (e) { return { locked: true, wallet: best.wallet, error: /incorrect/i.test(e.message) ? 'That is not the password of your node wallet.' : e.message }; }
       try { d = await read(); } finally { await nodeRpc('walletlock', [], best.wallet).catch(() => {}); }
     } else d = await read();
-    return d ? { wallet: best.wallet, desc: d.desc.replace(/#.*$/, '') } : { error: `The node wallet “${best.wallet}” has no SHBC key chain.` };
+    const clean = x => x.desc.replace(/#.*$/, '');
+    return d && d.length ? { wallet: best.wallet, desc: clean(d[0]), extra: d.slice(1).map(clean) }
+      : { error: `The node wallet “${best.wallet}” has no SHBC key chain.` };
   } catch (e) { return { error: e.message }; }
 }
 ipcMain.handle('node-wallet-key', nodeWalletKey);
@@ -88,8 +90,8 @@ function open() {
     console.log('[selftest]', JSON.stringify(await win.webContents.executeJavaScript('document.body.innerText.slice(0, 120)')));
     if (process.env.SHBEEB_WALLET_SELFTEST === 'node') {
       const r = await nodeWalletKey(null, process.env.SHBEEB_NODE_PASS || null);
-      console.log('[selftest-node]', JSON.stringify({ wallet: r.wallet, locked: r.locked, error: r.error, gotKey: /^wpkh\([xt]prv/.test(r.desc || '') }));
-      if (process.env.SHBEEB_SELFTEST_OUT && r.desc) fs.writeFileSync(process.env.SHBEEB_SELFTEST_OUT, r.desc);   // tests only
+      console.log('[selftest-node]', JSON.stringify({ wallet: r.wallet, locked: r.locked, error: r.error, chains: r.desc ? 1 + (r.extra || []).length : 0, gotKey: /^wpkh\([xt]prv/.test(r.desc || '') }));
+      if (process.env.SHBEEB_SELFTEST_OUT && r.desc) fs.writeFileSync(process.env.SHBEEB_SELFTEST_OUT, [r.desc, ...(r.extra || [])].join('\n'));   // tests only
     }
     app.quit();
   }, 3000));

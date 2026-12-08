@@ -15,8 +15,12 @@ export class ShbeebApi {
   constructor(base) { this.base = base.replace(/\/+$/, ''); }
   utxos(address) { return j(`${this.base}/api/w/utxos/${address}`).then(r => Object.assign(r.utxos, { tip: r.height })); }
   /** Unspent outputs of many addresses in one scan: { height, utxos: [{…, address}] }. */
-  utxosMany(addresses) {
-    return j(`${this.base}/api/w/utxos`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(addresses) });
+  async utxosMany(addresses) {
+    const parts = [];
+    for (let i = 0; i < addresses.length; i += 1000)      // the server takes at most 1000 addresses per call
+      parts.push(j(`${this.base}/api/w/utxos`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(addresses.slice(i, i + 1000)) }));
+    const res = await Promise.all(parts);
+    return { height: Math.min(...res.map(r => r.height)), utxos: res.flatMap(r => r.utxos) };
   }
   tip() { return j(`${this.base}/api/w/tip`); }
   tx(txid) { return j(`${this.base}/api/w/tx/${txid}`); }
