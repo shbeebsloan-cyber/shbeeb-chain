@@ -2,9 +2,9 @@
 # Upgrades the seed box from this Mac: node binaries (Linux build in ~/shbeeb-node/linux-out), the front
 # (status page, explorer, model downloads from the node's shared files), the download packages in dist/, and turns on the
 # transaction and address indexes for the main-network node (the explorer uses them) and its daily upload cap for
-# training files (Lightsail includes 2 TB a month). Usage: contrib/shbeeb/seed/upgrade-seed.sh [user@host]
+# training files (Lightsail includes 2 TB a month). Usage: contrib/shbeeb/seed/upgrade-seed.sh [user@host] (default: $SHBEEB_SEED_HOST)
 set -euo pipefail
-HOST=${1:-ubuntu@SEED_HOST}
+HOST=${1:-${SHBEEB_SEED_HOST:?usage: upgrade-seed.sh user@host, or set SHBEEB_SEED_HOST}}
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 scp -q ~/shbeeb-node/linux-out/shbeebd ~/shbeeb-node/linux-out/shbeeb-cli "$ROOT/contrib/shbeeb/seed/shbeeb-front.py" \
   "$ROOT"/contrib/shbeeb/training/corpus-v1.txt "$ROOT"/contrib/shbeeb/training/corpus-ft-v1.txt \
