@@ -6,6 +6,8 @@ like two home computers that can only reach a public node).
   2. A posts a training commit whose checkpoints only A has; once it is in a block, S and B fetch every checkpoint
      it points to (B through S), checked against the fingerprints on chain.
   3. A file nobody needs is not fetched.
+  4. A big checkpoint (tok-t2) travels as pieces: asked for its fingerprint (the piece index), a node fetches the
+     index and then every piece it lists.
 
   p2p_files_test.py [--bin build/bin]
 """
@@ -134,6 +136,36 @@ def main():
         time.sleep(10)
         assert not B("gettrainingfile", hx)["have"] and hx not in listed
         print("3. a file no commit points to is not copied around")
+
+        # 4. a big checkpoint (tok-t2, ~252 MB) travels as pieces named by a small index (its fingerprint)
+        big = ptrain.Model(P.MODEL_SEEDS["tok-t2"], "tok-t2")
+        fp = big.fingerprint()
+        assert fp == P.init_fp("tok-t2")
+        data = ptrain.to_bytes(big)
+        parts = ptrain.pieces(data)
+        for i, piece in enumerate(parts + [ptrain.index_bytes(data)]):
+            path = os.path.join(store, f"big{i}")
+            open(path, "wb").write(piece)
+            A("importtrainingfile", path)
+            os.remove(path)
+        del data, big
+        assert A("gettrainingfile", fp)["size"] == ptrain.node_size("tok-t2") == 36 * len(parts)
+        t0 = time.time()
+        for r in (S, B):
+            r("fetchtrainingfile", fp, ptrain.node_size("tok-t2"), True)
+        index = None
+
+        def got_all():
+            nonlocal index
+            if not B("gettrainingfile", fp)["have"]:
+                return False
+            index = ptrain.parse_index(open(B("gettrainingfile", fp)["path"], "rb").read())
+            return all(B("gettrainingfile", h)["have"] for h, _ in index)
+        wait(got_all, "B fetches the index, then every piece, through S", 1200)
+        joined = b"".join(open(B("gettrainingfile", h)["path"], "rb").read() for h, _ in index)
+        assert ptrain.from_bytes(joined).fingerprint() == fp
+        print(f"4. a {len(joined) / 1e6:.0f} MB tok-t2 checkpoint that only A had: B fetched its index and "
+              f"{len(index)} pieces through S in {time.time() - t0:.0f}s; joined, they match the fingerprint")
         print("PASS")
     finally:
         for r in rpcs.values():

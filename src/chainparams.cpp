@@ -48,6 +48,8 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
             options.training_merge_height = *height;
         } else if (deployment_name == "trainingtransformer") {
             options.training_transformer_height = *height;
+        } else if (deployment_name == "trainingtokt2") {
+            options.training_tokt2_height = *height;
         } else if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
             options.activation_heights[*buried_deployment] = *height;
         } else {

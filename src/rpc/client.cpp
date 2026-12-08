@@ -65,6 +65,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "utxoupdatepsbt", 1, "descriptors" },
     { "generatetoaddress", 0, "nblocks" },
     { "gettraininginfo", 0, "epoch" },
+    { "fetchtrainingfile", 1, "size" },
+    { "fetchtrainingfile", 2, "pieced" },
     { "generatetoaddress", 2, "maxtries" },
     { "generatetodescriptor", 0, "num_blocks" },
     { "generatetodescriptor", 2, "maxtries" },

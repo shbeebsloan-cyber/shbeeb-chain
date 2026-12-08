@@ -116,7 +116,8 @@ def main():
 
     log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints and training text "
         f"are shared peer to peer by the node ({rpc('listtrainingfiles')['dir']})")
-    log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round")
+    log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round "
+        f"({P.slice_len(P.CONTINUAL, p) * (p['STEPS'] // p['SLICE'])} for {', '.join(P.BIG_MODELS)})")
     last, last_phase, active = None, None, False
     while True:
         try:
@@ -187,7 +188,7 @@ def main():
                     t = time.time()
                     txid = me.train_and_commit(e)
                     save()
-                    log(f"round {e}: trained {p['STEPS']} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
+                    log(f"round {e}: trained {P.slice_len(me.ledger.state_for(e)['phase'], p) * (p['STEPS'] // p['SLICE'])} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
             # v3: appeal our own wrongly failed commit and spot-check last round's winners (commit window only)
             watched = state.setdefault("watched", [])
             if (P.version_for(e, p) >= 3 and e >= 1 and (e - 1) not in watched and off <= half - 3

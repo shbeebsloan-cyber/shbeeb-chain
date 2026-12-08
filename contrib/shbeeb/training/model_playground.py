@@ -53,7 +53,13 @@ def model(fp):
                 info = rpc("gettrainingfile", fp)
                 if not info.get("have"):
                     raise LookupError("your node doesn't have this model file yet")
-                m = ptrain.from_bytes(open(info["path"], "rb").read())
+                data = open(info["path"], "rb").read()
+                if len(data) < 64 * 36 and len(data) % 36 == 0:   # a big model's piece index: join its pieces
+                    paths = [rpc("gettrainingfile", h) for h, _ in ptrain.parse_index(data)]
+                    if not all(p.get("have") for p in paths):
+                        raise LookupError("your node doesn't have all of this model's pieces yet")
+                    data = b"".join(open(p["path"], "rb").read() for p in paths)
+                m = ptrain.from_bytes(data)
                 assert m.fingerprint() == fp, "model file doesn't match its fingerprint"
             MODELS[fp] = m
         return MODELS[fp]

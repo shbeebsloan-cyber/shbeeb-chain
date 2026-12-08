@@ -107,6 +107,7 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
     if (opts.training_ladder_height) consensus.training_ladder_height = *opts.training_ladder_height;
     if (opts.training_merge_height) consensus.training_merge_height = *opts.training_merge_height;
     if (opts.training_transformer_height) consensus.training_transformer_height = *opts.training_transformer_height;
+    if (opts.training_tokt2_height) consensus.training_tokt2_height = *opts.training_tokt2_height;
 
     for (const auto& [deployment_pos, version_bits_params] : opts.version_bits_parameters) {
         consensus.vDeployments[deployment_pos].nStartTime = version_bits_params.start_time;
@@ -151,7 +152,8 @@ public:
         consensus.training_model2_height = 2400;        // byte-v2 phases may train from round 40
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
-        consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) and continual phases from round 80
+        consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
+        consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) and continual phases from round 100
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -334,7 +336,8 @@ public:
         consensus.training_model2_height = 2400;        // byte-v2 phases may train from round 40
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
-        consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) and continual phases from round 80
+        consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
+        consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) and continual phases from round 100
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
 
@@ -537,6 +540,7 @@ public:
         consensus.training_ladder_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingladder@N
         consensus.training_merge_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingmerge@N
         consensus.training_transformer_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtransformer@N
+        consensus.training_tokt2_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtokt2@N
         consensus.training_deposit = 1 * COIN;
         consensus.training_bond = COIN / 10;
         consensus.training_plateau_min = 2;             // tests run through every phase in a few rounds

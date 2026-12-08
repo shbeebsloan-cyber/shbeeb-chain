@@ -62,19 +62,21 @@ inline CScript TrainingDepositScript() { return CScript() << OP_RETURN << std::v
  * training_plateau_min scored rounds and training_plateau_patience in a row that didn't beat the phase's best by
  * more than 1/training_plateau_gain; the next round starts the next phase from the last model.
  * Phases: 0 byte-v1 pretrain, 1 byte-v1 finetune, 2 byte-v2 pretrain, 3 byte-v2 finetune, then the model ladder
- * 4 byte-v3, 5 byte-v4, 6 byte-v5 pretrain, 7 tok-t1 (the first transformer) pretrain, and from 8 on tok-t1
- * "continual N" forever (protocol.CONTINUAL). Phases 2-3 only train in rounds starting at or after
- * training_model2_height, 4-6 from training_ladder_height, 7 and up from training_transformer_height
+ * 4 byte-v3, 5 byte-v4, 6 byte-v5 pretrain, 7 tok-t1 (the first transformer) pretrain, 8 tok-t2 (~126M weights)
+ * pretrain, and from 9 on tok-t2 "continual N" forever (protocol.CONTINUAL). Phases 2-3 only train in rounds
+ * starting at or after training_model2_height, 4-6 from training_ladder_height, 7 from training_transformer_height,
+ * 8 and up from training_tokt2_height
  * (TrainingStagesFor); a network that gets there earlier waits (commits ignored, no
  * training rewards) until then. When the schedule moves to a phase
  * that trains another model, the next round starts from that model's fresh weights (TRAINING_MODELS init_fp).
  */
-static constexpr int TRAINING_STAGES{8}; // fixed phases; phase TRAINING_STAGES and up: the last model trains on forever ("continual")
+static constexpr int TRAINING_STAGES{9}; // fixed phases; phase TRAINING_STAGES and up: the last model trains on forever ("continual")
 /** The models the schedule trains: fingerprint of their fresh weights (byte-v1's is the chain's
  *  training_genesis_model) and their exact checkpoint size. */
 struct TrainingModel {
     const char* init_fp;
-    uint32_t checkpoint_size;
+    uint32_t checkpoint_size; // bytes of the file a checkpoint fingerprint names
+    bool pieced{false};       // that file is a piece index (36 bytes per piece: SHA256, u32 size); fetch the pieces too
 };
 static constexpr TrainingModel TRAINING_MODELS[]{
     {nullptr, 1638405},                                                              // byte-v1, ~410k weights
@@ -85,10 +87,12 @@ static constexpr TrainingModel TRAINING_MODELS[]{
     {"a203b59a6c1ff322fcbf3af7a9e368947b80dc0f933b4da737dba296df38db2c", 96518153}, // byte-v5, ~24M weights
     // the first transformer (phase 7, from training_transformer_height)
     {"e93727e1e309bc129dccc51c28de24bd92f4dd7f4bf37d2302852e059e8da1e9", 67829946}, // tok-t1, ~17M weights, word tokens
+    // phase 8, from training_tokt2_height: 252,051,978-byte checkpoints shared as 4 pieces
+    {"9e58b8de0a4b163d10f88009e9cfaf70a51a1623d6d367598d44d86b062b104f", 144, true}, // tok-t2, ~126M weights
 };
 /** Model index each phase trains (phases past the end keep the last one); mirrors protocol.model_of. */
-static constexpr int TRAINING_STAGE_MODEL[TRAINING_STAGES]{0, 0, 1, 1, 2, 3, 4, 5};
-/** TrainingStagesFor once the transformer is active: every phase may train (the schedule never parks again). */
+static constexpr int TRAINING_STAGE_MODEL[TRAINING_STAGES]{0, 0, 1, 1, 2, 3, 4, 5, 6};
+/** TrainingStagesFor once tok-t2 is active: every phase may train (the schedule never parks again). */
 static constexpr int TRAINING_UNLIMITED{1 << 30};
 int TrainingModelOf(int phase);
 /** How many phases round `epoch` may train (mirrors protocol.stages_for). */

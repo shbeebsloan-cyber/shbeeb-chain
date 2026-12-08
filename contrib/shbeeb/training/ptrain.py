@@ -47,6 +47,10 @@ ARCHS = {
     # scores -> 1/8 bits, SO attention out, S1/S2 MLP, SL logits; LRB: log2 of the mean step in master units.
     "tok-t1": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=128, D=384, H=6, F=1536, L=6, B=8,
                    SZ=11, SO=9, S1=8, S2=9, SL=10, LRB=5, SR=1),
+    # tok-t2: ~126M weights (GPT-2 small size; the vocabulary is smaller, so it has 16 layers instead of 12). M16:
+    # checkpoints store masters as int16 (they're clipped to +-127 << MASTER anyway), and are cut into pieces.
+    "tok-t2": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=256, D=768, H=12, F=3072, L=16, B=8,
+                   SZ=11, SO=10, S1=9, S2=10, SL=11, LRB=5, SR=1, M16=1),
 }
 CHUNK = 1024                           # longest float32 dot product (exact: 1024 * 127 * 127 < 2^24)
 # old names, for byte-v1
@@ -111,6 +115,8 @@ class Model:
         return clamp8(rshift(self.m[name], MASTER))
 
     def fingerprint(self):
+        if pieced(self.arch):
+            return hashlib.sha256(index_bytes(to_bytes(self))).hexdigest()
         h = hashlib.sha256()
         for k in sorted(self.m):
             h.update(k.encode())
@@ -242,13 +248,50 @@ def split_corpus(data):
     return data[:cut], data[cut:]
 
 
+PIECE = 64 << 20                       # pieced checkpoints travel as files of at most this many bytes
+WHOLE_MAX = 100 << 20                  # checkpoints up to this size (all models through tok-t1) are one file
+
+
+def _dtype(arch):
+    return "<i2" if ARCHS[arch].get("M16") else "<i4"
+
+
 def to_bytes(model):
-    """Canonical checkpoint bytes: SHA256 of them is the model's fingerprint, so nodes can check any copy."""
-    return b"".join(k.encode() + model.m[k].astype("<i4").tobytes() for k in sorted(model.m))
+    """Canonical checkpoint bytes. Small models: SHA256 of them is the model's fingerprint, so nodes can check any
+    copy. Pieced models (bigger than PIECE): see index_bytes."""
+    dt = _dtype(model.arch)
+    return b"".join(k.encode() + model.m[k].astype(dt).tobytes() for k in sorted(model.m))
 
 
 def checkpoint_size(arch):
-    return sum(len(k) + 4 * int(np.prod(shape)) for k, shape in shapes(arch))
+    w = 2 if ARCHS[arch].get("M16") else 4
+    return sum(len(k) + w * int(np.prod(shape)) for k, shape in shapes(arch))
+
+
+def pieced(arch):
+    return checkpoint_size(arch) > WHOLE_MAX
+
+
+def pieces(data):
+    """A pieced checkpoint's bytes cut into PIECE-sized files (the last one shorter); each is shared by its SHA256."""
+    return [data[i:i + PIECE] for i in range(0, len(data), PIECE)]
+
+
+def index_bytes(data):
+    """The small file naming a pieced checkpoint: for each piece its SHA256 (32 bytes) and size (u32 LE). SHA256 of
+    the index is the model's fingerprint; nodes fetch the index, then the pieces it lists."""
+    return b"".join(hashlib.sha256(p).digest() + struct.pack("<I", len(p)) for p in pieces(data))
+
+
+def parse_index(index):
+    assert len(index) % 36 == 0 and index, "not a piece index"
+    return [(index[i:i + 32].hex(), struct.unpack("<I", index[i + 32:i + 36])[0]) for i in range(0, len(index), 36)]
+
+
+def node_size(arch):
+    """Size of the file a checkpoint's fingerprint names: the checkpoint, or for pieced models its index."""
+    n = checkpoint_size(arch)
+    return 36 * -(-n // PIECE) if n > WHOLE_MAX else n
 
 
 def from_bytes(data):
@@ -257,11 +300,12 @@ def from_bytes(data):
     assert arch, "not a checkpoint"
     m = Model.__new__(Model)
     m.arch, m.m, off = arch, {}, 0
+    dt = _dtype(arch)
     for k, shape in sorted(shapes(arch)):
         assert data[off:off + len(k)] == k.encode(), "not a checkpoint"
         off += len(k)
-        n = int(np.prod(shape)) * 4
-        m.m[k] = np.frombuffer(data[off:off + n], dtype="<i4").astype(np.int64).reshape(shape)
+        n = int(np.prod(shape)) * int(dt[-1])
+        m.m[k] = np.frombuffer(data[off:off + n], dtype=dt).astype(np.int64).reshape(shape)
         off += n
     assert off == len(data), "not a checkpoint"
     return m
@@ -697,7 +741,8 @@ CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly 
 PHASES = [("v1", 0), ("ft-v1", 1),       # byte-v1: pretrain; then fine-tune at half the learning rate
           ("v2", 0), ("ft-v1", 1),       # byte-v2: the same, on the bigger text
           ("v3", 0), ("v3", 0), ("v3", 0),   # the model ladder: byte-v3, byte-v4, byte-v5 on books + code
-          ("v3", 0, "tok-v1")]           # tok-t1: the first transformer, on the same text as word tokens
+          ("v3", 0, "tok-v1"),           # tok-t1: the first transformer, on the same text as word tokens
+          ("v3", 0, "tok-v1")]           # tok-t2: ~126M weights, the same text and tokens
 # After the ladder the last model trains forever (protocol.CONTINUAL): phase PHASES + k uses CONTINUAL[k % len].
 CONTINUAL = [("v3", 1, "tok-v1"), ("v2", 1, "tok-v1")]
 

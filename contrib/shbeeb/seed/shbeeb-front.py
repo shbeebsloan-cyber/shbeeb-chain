@@ -306,7 +306,22 @@ def model_file(fp):
         return None
 
 
+def model_pieces(fp):
+    """[(piece hash, size)] if file fp is a piece index (checkpoints over 100 MiB, e.g. tok-t2), else None."""
+    size = model_file(fp)
+    if not size or size % 36 or size > 64 * 36:
+        return None
+    idx = open(model_path(fp), "rb").read()
+    return [(idx[i:i + 32].hex(), int.from_bytes(idx[i + 32:i + 36], "little")) for i in range(0, len(idx), 36)]
+
+
 def model_download(fp, label="Download", parts=None):
+    pieces = model_pieces(fp)
+    if pieces:     # a big checkpoint: its pieces, joined in order, are the checkpoint
+        links = " ".join(model_download(h, f"Piece {i + 1}") for i, (h, _) in enumerate(pieces))
+        return (f'<span class=note>{sum(n for _, n in pieces) / 1e6:.0f} MB in {len(pieces)} pieces; join them in '
+                f'order (<code>cat</code>) to get the checkpoint. The fingerprint is the SHA256 of the piece list '
+                f'(<code>ptrain.index_bytes</code>).</span><br>{links}')
     if parts:      # a merged model: the exact average of these checkpoints (trainers build it themselves)
         links = " ".join(model_download(x, f"Part {i + 1}") for i, x in enumerate(parts))
         return (f'<span class=note>The exact average of {len(parts)} trainers&rsquo; checkpoints (merged; this name '
@@ -326,8 +341,8 @@ def model_box():
             f'<p>The shared model every trainer starts from in round {t["round"]:,}. Anyone can download it; '
             f'its fingerprint is recorded on chain, so you can check your copy is the network\'s.</p>'
             f'<p class=mono>{fp}</p>{model_download(fp, "Download current model", t.get("model_parts"))}'
-            f'<p class=note>Raw integer weights (byte models byte-v1 to byte-v5, ~410k to ~24M weights, then the tok-t1 '
-            f'transformer, ~17M); its SHA256 is the fingerprint '
+            f'<p class=note>Raw integer weights (byte models byte-v1 to byte-v5, ~410k to ~24M weights, then the '
+            f'transformers tok-t1, ~17M, and tok-t2, ~126M); its SHA256 is the fingerprint '
             f'above. Load it with <code>ptrain.from_bytes()</code> from the <code>trainer</code> folder in any download '
             f'package. Every node keeps a copy and passes it to its peers; this page just shows this node&rsquo;s. '
             f'<a href="/round/{t["round"]}">This round&rsquo;s trainers</a></p></div>')
@@ -374,7 +389,8 @@ def schedule_text(t):
         return "complete &middot; waiting for the next model"
     if sc.get("active") is False:
         ph = sc.get("phase", 0)
-        h = rule.get("model2_height" if ph < 4 else "ladder_height" if ph < 7 else "transformer_height")
+        h = rule.get("model2_height" if ph < 4 else "ladder_height" if ph < 7 else "transformer_height" if ph < 8
+                     else "tokt2_height")
         return (f'{html.escape(sc["name"])} &middot; the last model is done; the next one starts training at block '
                 f'{h:,}' if h else f'{html.escape(sc["name"])} &middot; waiting for its upgrade to activate')
     return (f'{html.escape(sc["name"])} &middot; {sc["scored_rounds"]} scored round{"s" if sc["scored_rounds"] != 1 else ""}, '
@@ -843,7 +859,8 @@ on Bitcoin Core&rsquo;s C++ source (8 MB) and then fine-tuned like byte-v1. byte
 can train from block 2,400 on; if byte-v1 finishes earlier the network waits for that block. From block 2,700
 the ladder continues with byte-v3, byte-v4 and byte-v5 (up to about 24 million weights) on 40 public-domain books
 and Python&rsquo;s own code. From block 4,800 comes <i>tok-t1</i>, the first transformer: about 17 million weights
-reading 128 whole-word tokens at a time, trained on the same text and then on forever. From block 3,600 every
+reading 128 whole-word tokens at a time, trained on the same text. From block 6,000 comes <i>tok-t2</i>, about
+126 million weights (the size of GPT-2 small) reading 256 tokens at a time, which then trains on forever. From block 3,600 every
 accepted trainer&rsquo;s work is averaged into the next model instead of only the best one counting.</p>
 <p><b>From block 1,800: deposits and disputes.</b> Each training commit puts down a 10 SHBC deposit, and a
 round&rsquo;s pay arrives two rounds later instead of one. In between, anyone can dispute a commit for a 1 SHBC

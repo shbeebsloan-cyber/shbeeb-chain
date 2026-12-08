@@ -4,6 +4,7 @@ No servers: checkpoints and training text are files named by their SHA256 (a che
 the trainer's own node shares with its peers (importtrainingfile). Every node fetches the files the chain points to
 from peers by itself; a trainer just asks its node where a file is (gettrainingfile) and waits until it's there.
 """
+import hashlib
 import os
 import random
 import struct
@@ -23,16 +24,25 @@ class Store:
         os.makedirs(folder, exist_ok=True)
         self.url = P2P_URL
 
-    def put(self, model, publish=True):
-        fp = model.fingerprint()
-        path = os.path.join(self.dir, fp + ".bin")
+    def _import(self, data, name):
+        path = os.path.join(self.dir, name + ".bin")
         tmp = path + ".part"
         with open(tmp, "wb") as f:
-            f.write(ptrain.to_bytes(model))
+            f.write(data)
         os.replace(tmp, path)
         got = self.rpc("importtrainingfile", os.path.abspath(path))["hash"]
-        assert got == fp, (got, fp)
         os.remove(path)                   # the node keeps the copy
+        return got
+
+    def put(self, model, publish=True):
+        data = ptrain.to_bytes(model)
+        if ptrain.pieced(model.arch):     # the pieces first, then the index that names them (the fingerprint)
+            for i, piece in enumerate(ptrain.pieces(data)):
+                self._import(piece, f"piece{i}")
+            data = ptrain.index_bytes(data)
+        fp = hashlib.sha256(data).hexdigest()
+        got = self._import(data, fp)
+        assert got == fp, (got, fp)
         return fp
 
     def file(self, sha, what="file"):
@@ -48,7 +58,10 @@ class Store:
 
     def get(self, fp, urls=()):
         """Model with fingerprint fp (the node fetches it from peers if the chain points to it); verified."""
-        m = ptrain.from_bytes(open(self.file(fp, "checkpoint"), "rb").read())
+        data = open(self.file(fp, "checkpoint"), "rb").read()
+        if len(data) < 64 * 36 and len(data) % 36 == 0:  # a piece index: the node fetches the pieces it lists
+            data = b"".join(open(self.file(h, "checkpoint piece"), "rb").read() for h, _ in ptrain.parse_index(data))
+        m = ptrain.from_bytes(data)
         assert m.fingerprint() == fp
         return m
 
@@ -129,7 +142,7 @@ class Participant:
     def _replay(self, start_model, seed, s, v2, phase=0, cheat=False):
         """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint).
         cheat=True replays the way a cheater trains (half the slice), as a colluding checker would."""
-        sl = self.ledger.p["SLICE"]
+        sl = P.slice_len(phase, self.ledger.p)
         data, _, lr = self.data(phase)
         if cheat:
             ptrain.train(start_model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
@@ -159,10 +172,11 @@ class Participant:
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
         seed = f"{self.ledger.epoch_seed(e)}:{script}"
         fps, wits = [], []
+        sl = P.slice_len(phase, p)
         for s in range(p["STEPS"] // p["SLICE"]):
             if self.cheat:                                  # skips half of every slice
                 data, _, lr = self.data(phase)
-                ptrain.train(model, self.backend, data, seed, s * p["SLICE"], p["SLICE"] // 2, lr_extra=lr)
+                ptrain.train(model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
                 reveal = model.fingerprint()
             else:
                 reveal, _ = self._replay(model, seed, s, True, phase)

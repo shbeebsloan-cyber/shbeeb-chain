@@ -20,7 +20,8 @@ checked way to earn.
 | Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart; the v2→v3 switchover (last v2 round paid as before, one round with no trainer pay) and the schedule completing under v3 (the parked round still makes the last round final and it gets paid) |
 | **Merging** (next model = exact average of all accepted commits) | ✅ built, active from block 3,600 (round 60) on main and testnet. Measured off-chain: 8 trainers ≈ 2× faster progress, the old best-wins rule ≈ no gain. `merge_test.py`: best-wins before activation; a cheater left out of the average; the merge id as the next base, built independently by every trainer; one accepted commit → that checkpoint; node = reference every round and after a restart |
 | **First transformer** (tok-t1: word tokens, 6-layer transformer, ~17M weights) | ✅ built, active from block 4,800 (round 80) on main and testnet: phase 7, then its continual phases. Integer attention, normalization and block-float backward, exact on any GPU. `tables_test.py` (node tables = reference); `tf_experiment.py` (learning) |
-| Real model (Shbeeb 3B) in exact integer form | not built; next after tok-t1: bigger transformers need checkpoint shards (128 MB P2P limit) |
+| **tok-t2** (~126M weights, GPT-2 small size) | ✅ built, from block 6,000 (round 100) on main and testnet: phase 8, then its continual phases (9+). 16-bit checkpoints (252 MB) shared as 4 pieces named by a 144-byte index; 6-step slices (60 steps a round). `p2p_files_test.py` moves a tok-t2 checkpoint A→S→B in pieces; `e2e_test.py` runs it through its continual phases |
+| Real model (Shbeeb 3B) in exact integer form | not built. Blockers after tok-t2: speed (a step is ~30 s on a CPU; the integer work needs to move onto the GPU) and traffic (every node fetches every commit's final checkpoint; see tok-t2) |
 
 ## Automatic schedule
 
@@ -129,8 +130,8 @@ testnet; regtest `-testactivationheight=trainingmerge@N`; node `TrainingMerges`/
 ## The first transformer: tok-t1 (built, active from block 4,800 on main and testnet)
 
 After byte-v5 the ladder moves from "bytes into a plain network" to a real language-model shape: **word tokens into
-a transformer**. Phase 7 is `tok-t1 pretrain` (from fresh weights, fingerprint `e93727e1…a1e9`), and the
-never-ending continual phases (8+) now keep training tok-t1 instead of byte-v5.
+a transformer**. Phase 7 is `tok-t1 pretrain` (from fresh weights, fingerprint `e93727e1…a1e9`). (The
+never-ending continual phases first moved from byte-v5 to tok-t1; since tok-t2 they train tok-t2, see below.)
 
 - **Word tokens (`ptrain.TOKENIZERS["tok-v1"]`).** ids 0–255 are raw bytes; ids 256–8191 are the 7,936 most
   frequent multi-byte pieces of corpus-v3 (an optional space plus a run of letters, digits or other symbols, or a
@@ -169,6 +170,60 @@ never-ending continual phases (8+) now keep training tok-t1 instead of byte-v5.
   int8 zeroes the small probabilities of the 8,191 wrong tokens. A zero-layer version (embedding + output only)
   learned fine either way (7.0 bits/token at 300 steps), which pointed at the layers' gradients. byte-v1 needed
   ~8,000 steps to reach ~2.2 bits/byte; tok-t1 is at 2.37 after 800.
+
+## The second transformer: tok-t2 (built, active from block 6,000 on main and testnet)
+
+Phase 8 is `tok-t2 pretrain` from fresh weights (fingerprint `9e58b8de…104f`); the continual phases (9+) keep
+training tok-t2 forever. Same tokenizer and text as tok-t1 (nothing new to share).
+
+- **Model** (`ptrain.ARCHS["tok-t2"]`): 16 layers of width 768 (12 heads of 64, MLP 3,072), 256 tokens of
+  context, 8 sequences a step: 126,025,728 weights, about GPT-2 small (124M). GPT-2 small has 12 layers but a
+  50k-token vocabulary (38M of its weights); with 8,192 tokens the same budget buys 16 layers. Shifts one higher
+  than tok-t1's where a sum got twice as long (SO, S1, S2, SL); the same exact integer pieces, stochastic rounding
+  and normalized updates.
+- **16-bit checkpoints.** Masters are clipped to ±127·2⁸ anyway, so tok-t2 stores them as int16 (`M16`):
+  252,051,978 bytes instead of 504 MB. Older models keep their int32 format and fingerprints.
+- **Checkpoints in pieces.** Over 100 MiB a checkpoint is cut into 64 MiB pieces (`ptrain.pieces`; tok-t2: 4). Its
+  fingerprint is the SHA256 of a 144-byte index listing each piece's SHA256 and size (`ptrain.index_bytes`),
+  still a pure function of the weights. The node's model table marks tok-t2 as pieced; once a node has an index it
+  wants (`BLOB_PIECED`), it also fetches the pieces it lists (`BlobManager::Refresh`), so nothing else in the file
+  sharing changed. Trainers import pieces then the index; checkers join the pieces and check the fingerprint.
+  `fetchtrainingfile <hash> <size> [pieced]` asks a node for any file, e.g. an older model. The coin site offers a
+  pieced model as its pieces.
+- **Shorter rounds in steps, same length in time.** A tok-t2 step is ~33 s on a Ryzen 5 5500 CPU (about 13× tok-t1:
+  7× the weights, twice the context), so 600 steps would take 5.5 hours against a 1-hour commit window. tok-t2
+  slices are `SLICE2` = 6 steps (regtest 2) instead of 60, so a round is 60 steps (~35 min on that CPU, ~20 on an
+  M4) and a checker replays 6 steps (~3 min). The number of slices, the rounds and the consensus code are unchanged
+  (`protocol.slice_len`).
+- **Memory:** about 4–5 GB of RAM while training on the CPU (int64 masters and gradients). The GPU only ever holds
+  one int8 matrix product at a time, so an 8 GB card is plenty.
+- **Traffic and disk (the open problem).** Every node fetches the starting model, every accepted commit's final
+  checkpoint (merging averages them all) and the slices checkers replay: roughly 4 checkpoints per trainer per
+  round. With 4 trainers that is ~16 × 252 MB ≈ 4 GB per 2-hour round per node, and about twice that on disk (two
+  rounds are kept). tok-t1 needed ~1 GB a round. Sending only the changes helps less than one would hope, because
+  every weight moves every step (normalized updates). Measured on tok-t1 (same optimizer): after one 6-step slice
+  82% of weights changed (mean |change| 41 master units, 7.2 bits of entropy each) and zlib packs the difference to
+  53% of the 16-bit checkpoint; after a 60-step round 91% changed (mean 177, 9.4 bits) and it packs to 68%. The
+  weights themselves pack to ~90%. So delta transfer would save roughly a third to a half; it isn't built (it needs
+  a deterministic codec in the node and peers that can build deltas on request). Bigger wins if the network grows:
+  trainers fetch only what they check, and nodes that don't train keep only the current model.
+- **Activation:** `training_tokt2_height` / `PARAMS TOKT2` = block 6,000 (round 100); regtest
+  `-testactivationheight=trainingtokt2@N`. Rounds may train phases 0–7 from block 4,800 until then. No network can
+  reach phase 8 before about round 141 (phase 7 can't start before ~117 and needs 24+ rounds), so nodes from before
+  this change (which treated phase 8 as tok-t1's first continual phase) can't disagree with new ones before they
+  upgrade.
+- **Learning** (`tf_experiment.py --arch tok-t2`, PC CPU, same text and tokens as tok-t1), training loss in
+  bits/token (bits/byte):
+
+  | step | tok-t1 (17M) | **tok-t2 (126M)** |
+  |---|---|---|
+  | 100 | 8.03 (3.04) | **7.73 (2.93)** |
+  | 200 | 6.97 (2.65) | **6.76 (2.56)** |
+  | 300 | 6.69 (2.54) | **6.51 (2.47)** |
+
+  A step covers twice as many tokens as tok-t1's (256-token context), so per token it's about even this early on;
+  the bigger model's advantage shows over longer training. Exactness: two tok-t2 steps give the same fingerprint
+  on the PC's CPU and RX 580 (DirectML).
 
 ## After the last model: serving (planned, not built)
 

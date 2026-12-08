@@ -45,6 +45,10 @@ static constexpr size_t BLOB_MAX_WANTED{4000};
 static constexpr uint64_t BLOB_SERVE_PER_MINUTE{64ull * 1024 * 1024}; // bytes served to one peer per minute
 /** Flag on a wanted file's size: keep it if we have it (and serve it), but don't download it. */
 static constexpr uint32_t BLOB_KEEP_ONLY{0x80000000u};
+/** Flag on a wanted file's size: the file is a piece index (checkpoints over 100 MiB are cut into pieces): for each
+ *  piece its SHA256 (32 bytes) and size (u32 LE). Once we have the index, its pieces are wanted too (same KEEP_ONLY). */
+static constexpr uint32_t BLOB_PIECED{0x40000000u};
+static constexpr uint32_t BLOB_MAX_PIECES{64};
 /** Downloads buffer in memory; don't start new ones beyond this many bytes in progress (at least one runs). */
 static constexpr uint64_t BLOB_MAX_DOWNLOADING{256ull * 1024 * 1024};
 
@@ -72,6 +76,8 @@ public:
     /** The files the network needs now (hash -> exact size). Missing ones are fetched; files on disk that are in
      *  neither this set nor were added in the last few hours are deleted. */
     void Update(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Also fetch this file (size may carry BLOB_PIECED), e.g. an older model someone asked for (fetchtrainingfile). */
+    void Fetch(const uint256& h, uint32_t size) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     // Networking.
     void AddPeer(BlobPeer peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -102,13 +108,18 @@ private:
         uint64_t bytes{0};
     };
 
-    void Reset(Download& d, bool tried) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void Reset(Download& d, bool tried, bool keep_data = false) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** m_wanted from m_wanted_raw: piece indexes we have expanded into their pieces; then start downloads. */
+    void Refresh() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
 
     const fs::path m_dir;
     mutable Mutex m_mutex;
     std::map<uint256, Download> m_downloads GUARDED_BY(m_mutex);
     std::map<uint256, uint32_t> m_wanted GUARDED_BY(m_mutex);
+    std::map<uint256, uint32_t> m_wanted_raw GUARDED_BY(m_mutex); // as given to Update (with BLOB_PIECED flags)
+    std::map<uint256, uint32_t> m_extra GUARDED_BY(m_mutex);      // asked for by Fetch
+    std::chrono::seconds m_keep_new{};                             // -trainingkeepnew
     std::set<BlobPeer> m_peers GUARDED_BY(m_mutex);
     std::map<BlobPeer, Served> m_served GUARDED_BY(m_mutex);
     uint64_t m_daily_limit{0}; // -trainingservemb, in bytes (0 = none)

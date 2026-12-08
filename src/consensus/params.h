@@ -147,6 +147,8 @@ struct Params {
     int training_merge_height{std::numeric_limits<int>::max()};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
+    /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */
+    int training_tokt2_height{std::numeric_limits<int>::max()};
     /** v3: minimum commit deposit and dispute bond (burned to OP_RETURN "SHBD", re-issued by the coinbase). */
     CAmount training_deposit{0};
     CAmount training_bond{0};

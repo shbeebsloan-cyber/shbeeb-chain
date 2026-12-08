@@ -712,14 +712,14 @@ static RPCMethod gettraininginfo()
                 {RPCResult::Type::OBJ_DYN, "outcomes", "disputed target -> won, lost or undecided", {{RPCResult::Type::STR, "target", ""}}},
             }},
             {RPCResult::Type::OBJ, "schedule", "automatic schedule state this round runs in", {
-                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8+ tok-t1 continual"},
+                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9+ tok-t2 continual"},
                 {RPCResult::Type::STR, "name", "phase name"},
                 {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
                 {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
                 {RPCResult::Type::NUM, "rounds_without_progress", "scored rounds in a row that didn't beat it by more than 1/gain"},
             }},
             {RPCResult::Type::OBJ, "schedule_after", "the same after this round (what the next round runs in)", {
-                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8+ tok-t1 continual"},
+                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9+ tok-t2 continual"},
                 {RPCResult::Type::STR, "name", "phase name"},
                 {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
                 {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
@@ -768,6 +768,7 @@ static RPCMethod gettraininginfo()
     if (p.training_ladder_height < std::numeric_limits<int>::max()) rule.pushKV("ladder_height", p.training_ladder_height);
     if (p.training_merge_height < std::numeric_limits<int>::max()) rule.pushKV("merge_height", p.training_merge_height);
     if (p.training_transformer_height < std::numeric_limits<int>::max()) rule.pushKV("transformer_height", p.training_transformer_height);
+    if (p.training_tokt2_height < std::numeric_limits<int>::max()) rule.pushKV("tokt2_height", p.training_tokt2_height);
     out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());
@@ -928,6 +929,35 @@ static RPCMethod gettrainingfile()
         [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
     return FileObj(ParseHashV(request.params[0], "hash"));
+},
+    };
+}
+
+static RPCMethod fetchtrainingfile()
+{
+    return RPCMethod{
+        "fetchtrainingfile",
+        "Fetch a training file from peers even if the chain doesn't need it now (e.g. an older model). Peers only\n"
+        "have files the network needed recently. A big checkpoint's fingerprint names its piece index: pass\n"
+        "pieced=true and the node fetches the pieces too.",
+        {{"hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "SHA256"},
+         {"size", RPCArg::Type::NUM, RPCArg::Optional::NO, "exact size in bytes"},
+         {"pieced", RPCArg::Type::BOOL, RPCArg::Default{false}, "the file is a piece index"}},
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "hash", "SHA256"},
+            {RPCResult::Type::BOOL, "have", "the file is on disk"},
+            {RPCResult::Type::NUM, "size", /*optional=*/true, "bytes"},
+            {RPCResult::Type::STR, "path", "where it is (or will be)"},
+        }},
+        RPCExamples{HelpExampleCli("fetchtrainingfile", "\"9e58b8de0a4b163d...\" 144 true")},
+        [&](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    const uint256 h = ParseHashV(request.params[0], "hash");
+    const int64_t size = request.params[1].getInt<int64_t>();
+    if (size <= 0 || size > int64_t{node::BLOB_MAX_SIZE}) throw JSONRPCError(RPC_INVALID_PARAMETER, "bad size");
+    const bool pieced = !request.params[2].isNull() && request.params[2].get_bool();
+    node::Blobs().Fetch(h, uint32_t(size) | (pieced ? node::BLOB_PIECED : 0));
+    return FileObj(h);
 },
     };
 }
@@ -1533,6 +1563,7 @@ void RegisterMiningRPCCommands(CRPCTable& t)
         {"mining", &importtrainingfile},
         {"mining", &getpowhash},
         {"mining", &gettrainingfile},
+        {"mining", &fetchtrainingfile},
         {"mining", &listtrainingfiles},
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
