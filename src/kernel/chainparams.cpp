@@ -179,9 +179,11 @@ public:
         assert(genesis.GetPoWHash() == uint256{"000001f1c49f1aa5801e65f28478ad79e734e2b4cb81f96fa41f4c64394ffd24"});
         assert(genesis.hashMerkleRoot == uint256{"c3b3548869a9206a0f555b7bab95b637e7c14071264d102f0ac2898f39a8a376"});
 
-        // Seed node 3.144.30.100:80 (its front routes the main magic to port 9733).
+        // Seed node 16.58.177.144 (static IP): port 9733 directly, and port 80 (its front routes the main magic to
+        // 9733). seed.sloanshbeeb.com is a DNS name for it, so the address can change later without a new release.
         vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_main), std::end(chainparams_seed_main));
         vSeeds.clear();
+        vSeeds.emplace_back("seed.sloanshbeeb.com");
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,63);   // addresses start with S
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,125);  // s

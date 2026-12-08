@@ -160,12 +160,12 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
 3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
    One-step installers ✅ (`contrib/shbeeb/install/`: `make-packages.sh` builds Mac and Windows zips; the installer
    runs the node as a login service, makes a wallet and prints the miner command). Linux installer ✅ (`install-linux.sh`, systemd,
-   `--low-memory` for 1 GB servers). Seed node ✅: a miner-style node on a 1 GB Lightsail box at `3.144.30.100:80`
+   `--low-memory` for 1 GB servers). Seed node ✅: a miner-style node on a 1 GB Lightsail box at `16.58.177.144:80`
    (public port 80 forwarded to 19733, the only port open there), listed in `contrib/seeds/nodes_testnet4.txt` and
    built in as a fixed seed. A new node with no settings finds the network within about a minute, then learns other
    peers' addresses from it. More seeds = add reachable miners to that file and run `contrib/seeds/generate-seeds.py`.
    Port 80 there is shared: `contrib/shbeeb/seed/shbeeb-front.py` reads the first 4 bytes of each connection; the
-   network ID goes to the node, anything else gets a status page (http://3.144.30.100/) with the installer
+   network ID goes to the node, anything else gets a status page (http://16.58.177.144/) with the installer
    downloads. Side effect: the node sees peers arriving through it as 127.0.0.1. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
 4. **Per-block difficulty (ASERT)** ✅ aserti3-2d (the Bitcoin Cash algorithm), every block, anchored on genesis,
    2-hour half-life: for every hour the chain runs ahead of (or behind) its 2-minute schedule, the target gets
@@ -195,7 +195,7 @@ The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel coul
    nonce 15450220) so nodes don't think they're still syncing, and at a starting difficulty of ~8.4M guesses
    per block (nBits 0x1e020000) instead of `powLimit`: ASERT is anchored on genesis, and starting at the floor
    would have let the first GPUs mine hundreds of blocks in minutes. ASERT lowers it from there if the network
-   is slower. Seed node `3.144.30.100:80` is built in (`contrib/seeds/nodes_main.txt`); installers now join
+   is slower. Seed node `16.58.177.144:80` is built in (`contrib/seeds/nodes_main.txt`); installers now join
    the main network by default (`--testnet` / `-Testnet` for the test network). Still to do: a security review.
 
 Merge-mining with Bitcoin (AuxPoW) was built and then removed, because it brings in SHA-256 ASICs. It's in the git

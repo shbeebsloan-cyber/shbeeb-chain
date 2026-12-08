@@ -855,7 +855,7 @@ See <a href="/training">proof of training</a>.</p></div></div></section>
 <p>Solo mining pays you the whole miner share when you find a block. To share blocks with others, point the miner at the
 <a href="https://shbeebpool.com/coin/">Shbeeb Coin pool</a> and pick solo or public mode.</p>
 <p class=note>Your node finds the network on its own through this seed. To add it by hand:
-<code>addnode=3.144.30.100:80</code></p>
+<code>addnode=16.58.177.144:80</code></p>
 <p class=note>More projects, including the Shbeeb AI desktop app and web chat, are at
 <a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p></section>"""
     return layout("Start mining", body, "/mine")
@@ -1396,6 +1396,14 @@ async def serve_http(first, reader, writer):
         return
     method, path = m.groups()
     path, _, query = path.partition("?")
+    acme = re.fullmatch(r"/\.well-known/acme-challenge/([A-Za-z0-9_-]{1,200})", path)
+    if acme and ARGS.acme_dir:            # Let's Encrypt HTTP-01 check (certbot --webroot writes the token here)
+        f = os.path.join(ARGS.acme_dir, ".well-known", "acme-challenge", acme.group(1))
+        if os.path.isfile(f):
+            writer.write(respond("200 OK", open(f, "rb").read(), "text/plain"))
+        else:
+            writer.write(respond("404 Not Found", b"no such token\n", "text/plain"))
+        return
     for base in BASES:
         if path == base or path.startswith(base + "/"):
             BASE.set(base)
@@ -1549,9 +1557,24 @@ async def handle(reader, writer):
         writer.close()
 
 
+def tls_context():
+    """TLS for --tls-listen, from --tls-cert/--tls-key; None until the certificate exists."""
+    if not (ARGS.tls_listen and ARGS.tls_cert and os.path.isfile(ARGS.tls_cert)):
+        return None
+    import ssl
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(ARGS.tls_cert, ARGS.tls_key)
+    return ctx
+
+
 async def main():
     host, port = ARGS.listen.rsplit(":", 1)
     server = await asyncio.start_server(handle, host, int(port))
+    ctx = tls_context()
+    if ctx:      # HTTPS: the same site (the TLS port never carries node traffic: the magic bytes can't arrive in clear)
+        thost, tport = ARGS.tls_listen.rsplit(":", 1)
+        asyncio.create_task((await asyncio.start_server(handle, thost, int(tport), ssl=ctx)).serve_forever())
     asyncio.create_task(refresher())
     asyncio.create_task(asyncio.to_thread(lambda: wallet_api()._fresh()))   # index swap offers before the first visitor
     async with server:
@@ -1565,5 +1588,9 @@ if __name__ == "__main__":
     ap.add_argument("--downloads", default=os.path.expanduser("~/shbeeb-downloads"))
     ap.add_argument("--wallet", default=os.path.expanduser("~/shbeeb-wallet-web"), help="built wallet page (wallet/web)")
     ap.add_argument("--checkpoints", help=argparse.SUPPRESS)   # old upload mirror; unused
+    ap.add_argument("--tls-listen", help="also serve HTTPS here, e.g. 172.26.3.59:8443 (port 443 is redirected to it)")
+    ap.add_argument("--tls-cert", help="certificate chain (PEM); HTTPS starts once this file exists")
+    ap.add_argument("--tls-key", help="private key (PEM)")
+    ap.add_argument("--acme-dir", help="webroot for Let's Encrypt HTTP-01 tokens (certbot --webroot -w DIR)")
     ARGS = ap.parse_args()
     asyncio.run(main())

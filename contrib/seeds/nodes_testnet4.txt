@@ -1,2 +1,2 @@
 # Shbeeb Chain test network seed nodes (address:port). Ordinary miner nodes anyone can reach.
-3.144.30.100:80
+16.58.177.144:80
