@@ -51,9 +51,15 @@ in a row without progress. Then the next round starts the next phase from the la
   phase 1  finetune  byte-v1 on corpus-ft-v1 at half the learning rate (held-out score on corpus-ft-v1)
   phase 2  pretrain  byte-v2 (6x larger) on corpus-v2, from its own fresh model (held-out score on corpus-v2)
   phase 3  finetune  byte-v2 on corpus-ft-v1 at half the learning rate
-  phase 4  complete  no commits count and no training rewards are paid, until a next model is added to STAGES.
-Phases 2 and 3 exist only for rounds starting at or after PARAMS[...]["MODEL2"] (the byte-v2 upgrade). A network
-that finishes phase 1 earlier waits in phase 2 like in "complete" (nothing trains, nothing is paid) until then.
+  the model ladder, each from its own fresh model, on corpus-v3 (public-domain English books + Python's stdlib):
+  phase 4  pretrain  byte-v3 (~5.9M weights, 32-byte context)
+  phase 5  pretrain  byte-v4 (~11M weights, 64-byte context)
+  phase 6  pretrain  byte-v5 (~24M weights, 96-byte context)
+  phase 7+ continual byte-v5 keeps training forever, cycling ptrain.CONTINUAL texts at half the learning rate
+           (a phase still ends on a plateau; the next one moves to the next text). The schedule never parks again.
+Phases 2 and 3 exist only for rounds starting at or after PARAMS[...]["MODEL2"] (the byte-v2 upgrade), phases 4 and
+up only from PARAMS[...]["LADDER"]. A network that gets to a phase before its upgrade waits there like "complete"
+(no commits count, nothing is paid) until the activation height.
 When the schedule moves to a phase that trains a different model, the next round starts from that model's fresh
 weights (Model(MODEL_SEEDS[model], model)) instead of the last model.
 """
@@ -73,36 +79,42 @@ COIN = 100_000_000
 NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
-                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER),
-    # tests: -testactivationheight=trainingv3@N, -testactivationheight=trainingmodel2@N
+                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER),
+    # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N
 }
 # index = phase; ptrain.PHASES says how to train each. Frozen: append only, as a coordinated upgrade.
-STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune"), ("byte-v2", "pretrain"), ("byte-v2", "finetune")]
-COMPLETE = len(STAGES)
-MODEL_SEEDS = {"byte-v1": "shbeeb-model-v1", "byte-v2": "shbeeb-model-v2"}   # fresh weights of each model
+STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune"), ("byte-v2", "pretrain"), ("byte-v2", "finetune"),
+          ("byte-v3", "pretrain"), ("byte-v4", "pretrain"), ("byte-v5", "pretrain")]
+CONTINUAL = len(STAGES)         # first never-ending phase: the last model keeps training (ptrain.CONTINUAL texts)
+UNLIMITED = 1 << 30             # stages_for once the ladder is active: every phase may train
+MODEL_SEEDS = {"byte-v1": "shbeeb-model-v1", "byte-v2": "shbeeb-model-v2", "byte-v3": "shbeeb-model-v3",
+               "byte-v4": "shbeeb-model-v4", "byte-v5": "shbeeb-model-v5"}   # fresh weights of each model
 SCORE_CAP = 1 << 40             # scores above this count as this in the schedule math (keeps it in 64 bits)
 START_STATE = {"phase": 0, "nscored": 0, "best": 0, "since": 0}
 
 
 def phase_name(phase):
-    return "complete" if phase >= COMPLETE else f"{STAGES[phase][0]} {STAGES[phase][1]}"
+    if phase >= CONTINUAL:
+        return f"{STAGES[-1][0]} continual {phase - CONTINUAL + 1}"
+    return f"{STAGES[phase][0]} {STAGES[phase][1]}"
 
 
 def stages_for(e, p):
-    """How many phases of STAGES round e may train (the rest wait for their upgrade's activation height)."""
-    return COMPLETE if e * p["L"] >= p["MODEL2"] else 2
+    """How many phases round e may train (the rest wait for their upgrade's activation height)."""
+    h = e * p["L"]
+    return UNLIMITED if h >= p["LADDER"] else 4 if h >= p["MODEL2"] else 2
 
 
 def model_of(phase):
-    """The model a phase trains (phases past the end keep the last one)."""
-    return STAGES[min(phase, COMPLETE - 1)][0]
+    """The model a phase trains (continual phases keep the last one)."""
+    return STAGES[min(phase, CONTINUAL - 1)][0]
 
 
-def advance(state, round_score, p, nstages=COMPLETE):
+def advance(state, round_score, p, nstages=UNLIMITED):
     """State after a round that ran in state["phase"] with nstages phases available. round_score is None if nothing
     was accepted."""
     if state["phase"] >= nstages or round_score is None:
@@ -135,6 +147,18 @@ def init_model(fp):
         if init_fp(model) == fp:
             return ptrain.Model(seed, model)
     return None
+
+
+def audit_slices(end_hash, txid, nslices):
+    """The two slices honest trainers audit of accepted commit txid of a round that ended with block end_hash.
+    Nodes fetch only these (plus assigned checks, jury jobs and final checkpoints), so audits replay one of them.
+    Chosen by the round's last block, which the trainer couldn't know when it committed."""
+    h = hashlib.sha256((end_hash + txid + "audit").encode()).digest()
+    if nslices < 2:
+        return [0, 0]
+    a = int.from_bytes(h[:8], "little") % nslices
+    b = int.from_bytes(h[8:16], "little") % (nslices - 1)
+    return [a, b + 1 if b >= a else b]
 
 
 def subsidy(height, p):

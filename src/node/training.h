@@ -9,6 +9,7 @@
 #include <script/script.h>
 #include <uint256.h>
 
+#include <array>
 #include <map>
 #include <optional>
 #include <set>
@@ -60,12 +61,14 @@ inline CScript TrainingDepositScript() { return CScript() << OP_RETURN << std::v
  * score is the next model's score (rounds with nothing accepted don't count). A phase ends once it has at least
  * training_plateau_min scored rounds and training_plateau_patience in a row that didn't beat the phase's best by
  * more than 1/training_plateau_gain; the next round starts the next phase from the last model.
- * Phases: 0 byte-v1 pretrain, 1 byte-v1 finetune, 2 byte-v2 pretrain, 3 byte-v2 finetune, 4 complete (commits
- * ignored, no training rewards). Phases 2-3 only train in rounds starting at or after training_model2_height
- * (TrainingStagesFor); a network that gets there earlier waits as if complete. When the schedule moves to a phase
+ * Phases: 0 byte-v1 pretrain, 1 byte-v1 finetune, 2 byte-v2 pretrain, 3 byte-v2 finetune, then the model ladder
+ * 4 byte-v3, 5 byte-v4, 6 byte-v5 pretrain, and from 7 on byte-v5 "continual N" forever (protocol.CONTINUAL).
+ * Phases 2-3 only train in rounds starting at or after training_model2_height, 4 and up from
+ * training_ladder_height (TrainingStagesFor); a network that gets there earlier waits (commits ignored, no
+ * training rewards) until then. When the schedule moves to a phase
  * that trains another model, the next round starts from that model's fresh weights (TRAINING_MODELS init_fp).
  */
-static constexpr int TRAINING_STAGES{4};
+static constexpr int TRAINING_STAGES{7}; // fixed phases; phase TRAINING_STAGES and up: the last model trains on forever ("continual")
 /** The models the schedule trains: fingerprint of their fresh weights (byte-v1's is the chain's
  *  training_genesis_model) and their exact checkpoint size. */
 struct TrainingModel {
@@ -75,14 +78,20 @@ struct TrainingModel {
 static constexpr TrainingModel TRAINING_MODELS[]{
     {nullptr, 1638405},                                                              // byte-v1, ~410k weights
     {"16875111a3eaa5859e675ab377db68dcef93c52bb86586b6a0f292398db13065", 9502727},  // byte-v2, ~2.4M weights
+    // the model ladder (phases 4-6, from training_ladder_height)
+    {"0e713e11637a8b7d87b40e130ae3a0bbee29605eb4dafd7e57647468ee6e2845", 23658503}, // byte-v3, ~5.9M weights
+    {"1a5e55e33d19b7aae6d1d5875a29bf2510dd75e94869250047898a2654050cf7", 44089351}, // byte-v4, ~11M weights
+    {"a203b59a6c1ff322fcbf3af7a9e368947b80dc0f933b4da737dba296df38db2c", 96518153}, // byte-v5, ~24M weights
 };
 /** Model index each phase trains (phases past the end keep the last one); mirrors protocol.model_of. */
-static constexpr int TRAINING_STAGE_MODEL[TRAINING_STAGES]{0, 0, 1, 1};
+static constexpr int TRAINING_STAGE_MODEL[TRAINING_STAGES]{0, 0, 1, 1, 2, 3, 4};
+/** TrainingStagesFor once the ladder is active: every phase may train (the schedule never parks again). */
+static constexpr int TRAINING_UNLIMITED{1 << 30};
 int TrainingModelOf(int phase);
 /** How many phases round `epoch` may train (mirrors protocol.stages_for). */
 int TrainingStagesFor(int epoch, const Consensus::Params& p);
 static constexpr uint64_t TRAINING_SCORE_CAP{uint64_t{1} << 40};
-const char* TrainingPhaseName(int phase);
+std::string TrainingPhaseName(int phase);
 
 /** Files the network shares peer to peer (node/blobs.h), named by SHA256: the training texts (must match
  *  ptrain.CORPORA) and checkpoints (exact size of the round's model, so a commit can't make nodes download
@@ -95,6 +104,7 @@ static constexpr TrainingText TRAINING_TEXT[]{
     {"b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a98", 404479},  // corpus-v1
     {"14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d", 22140},   // corpus-ft-v1
     {"cc66ce54eed83c2ebd02299d0de6b84c4b08b7813805eead179c213d89ffd188", 8064944}, // corpus-v2
+    {"437381d9c95a852542fb9c2f8146ec6574c54b68533cae1c07b79f16c41b25b5", 42185609}, // corpus-v3: public-domain books + Python stdlib
 };
 
 struct TrainingState {
@@ -168,6 +178,8 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
 /** Files nodes should hold now (hash -> size): all training text, and every checkpoint of the current and
  *  previous round (commits' slice checkpoints, each round's starting and resulting model). */
 std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& params);
+/** The two slices honest trainers audit of accepted commit `txid` (mirrors protocol.audit_slices). */
+std::array<int, 2> TrainingAuditSlices(const std::string& end_hash, const std::string& txid, int nslices);
 
 /** Outputs the coinbase of the block after `prev` must carry at positions 1..n. Empty when the feature is off. */
 std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& params);

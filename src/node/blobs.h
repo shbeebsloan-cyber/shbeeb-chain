@@ -39,10 +39,14 @@ namespace node {
 using BlobPeer = int64_t;
 
 static constexpr uint32_t BLOB_CHUNK{256 * 1024};
-static constexpr uint32_t BLOB_MAX_SIZE{64 * 1024 * 1024};
+static constexpr uint32_t BLOB_MAX_SIZE{128 * 1024 * 1024}; // byte-v5 checkpoints are 96.5 MB
 static constexpr size_t BLOB_MAX_INFLIGHT{4};
 static constexpr size_t BLOB_MAX_WANTED{4000};
 static constexpr uint64_t BLOB_SERVE_PER_MINUTE{64ull * 1024 * 1024}; // bytes served to one peer per minute
+/** Flag on a wanted file's size: keep it if we have it (and serve it), but don't download it. */
+static constexpr uint32_t BLOB_KEEP_ONLY{0x80000000u};
+/** Downloads buffer in memory; don't start new ones beyond this many bytes in progress (at least one runs). */
+static constexpr uint64_t BLOB_MAX_DOWNLOADING{256ull * 1024 * 1024};
 
 struct BlobStatus {
     uint256 hash;
@@ -107,6 +111,9 @@ private:
     std::map<uint256, uint32_t> m_wanted GUARDED_BY(m_mutex);
     std::set<BlobPeer> m_peers GUARDED_BY(m_mutex);
     std::map<BlobPeer, Served> m_served GUARDED_BY(m_mutex);
+    uint64_t m_daily_limit{0}; // -trainingservemb, in bytes (0 = none)
+    std::chrono::steady_clock::time_point m_day_start GUARDED_BY(m_mutex){};
+    uint64_t m_day_bytes GUARDED_BY(m_mutex){0};
     std::chrono::steady_clock::time_point m_last_prune GUARDED_BY(m_mutex){};
 };
 

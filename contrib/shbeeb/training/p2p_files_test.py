@@ -106,17 +106,26 @@ def main():
         info = B("gettraininginfo", e)
         assert [c["txid"] for c in info["commits"]] == [txid], info
         t0 = time.time()
-        need = fps + [base]
+        # Nodes fetch what checking uses (the starting model and each commit's final checkpoint, plus checked slices'
+        # starts once checkers are assigned); the other slice checkpoints stay with the trainer's node unless asked for.
+        need = [base, fps[-1]]
         wait(lambda: all(B("gettrainingfile", f)["have"] and S("gettrainingfile", f)["have"] for f in need),
-             "S and B fetch the commit's checkpoints", 180)
-        print(f"2. a commit pointing to {len(fps)} checkpoints (+ the starting model) that only A had: S and B fetched "
-              f"all {len(need)} ({len(need) * ptrain.to_bytes(model).__len__() / 1e6:.1f} MB) in {time.time() - t0:.1f}s")
+             "S and B fetch the starting model and the commit's final checkpoint", 180)
+        print(f"2. a commit pointing to {len(fps)} checkpoints that only A had: S and B fetched the starting model and "
+              f"the final checkpoint ({len(need) * len(ptrain.to_bytes(model)) / 1e6:.1f} MB) in {time.time() - t0:.1f}s")
         for f in need:
             m = ptrain.from_bytes(open(B("gettrainingfile", f)["path"], "rb").read())
             assert m.fingerprint() == f
         print("   every copy matches its on-chain fingerprint")
+        time.sleep(10)
+        skipped = [f for f in fps[:-1] if not B("gettrainingfile", f)["have"] and not S("gettrainingfile", f)["have"]]
+        assert len(skipped) == len(fps) - 1, (len(skipped), len(fps))
+        print(f"   the other {len(skipped)} slice checkpoints were not downloaded (only checked slices are)")
         listed = {x["hash"]: x for x in B("listtrainingfiles")["files"]}
         assert all(listed[f]["have"] for f in need + texts)
+        alist = {x["hash"]: x for x in A("listtrainingfiles")["files"]}
+        assert all(alist[f]["have"] for f in fps), "the trainer's node keeps all its checkpoints"
+        print("   A, the trainer's node, keeps all of them to serve checkers and auditors")
 
         # 3. a file nobody points to stays where it is
         extra = os.path.join(store, "extra")

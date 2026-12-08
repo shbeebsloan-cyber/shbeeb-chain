@@ -9,8 +9,13 @@ work by replaying a random slice of it and comparing fingerprints.
 Models (ARCHS): next-byte prediction from the previous CTX bytes by an integer MLP.
   byte-v1  bytes -> E[256,64] -> x[512] -> h = relu(x W1 >> 8) [512] -> logits = h W2 [256]        ~410k weights
   byte-v2  bytes -> E[256,64] -> x[1024] -> relu(. W1) [1024] -> relu(. W2) [1024] -> logits W3   ~2.4M weights
+  The model ladder (protocol.STAGES; each starts by itself once the one before stops improving):
+  byte-v3  32-byte context, E[256,64], hidden 1536 x 2                                              ~5.9M weights
+  byte-v4  64-byte context, E[256,48], hidden 2048 x 2                                             ~11.0M weights
+  byte-v5  96-byte context, E[256,48], hidden 2560, 2560, 2048                                    ~24.1M weights
 Weights live as int32 "master" values (scale 2^8); the int8 copy used in the math is clamp(master >> 8).
-Every matrix multiply sums at most 1040 products of two int8 values (1040*127*127 < 2^24), so float32 is exact.
+Every float matrix multiply sums at most CHUNK = 1024 products of two int8 values (1024*127*127 < 2^24), so
+float32 is exact; longer sums (the ladder's wider layers) are split into 1024-long chunks added in int64.
 
   ptrain.py demo                       train, show loss falling, check CPU vs GPU give the same fingerprints
 """
@@ -30,7 +35,15 @@ ARCHS = {
     "byte-v1": dict(CTX=8, EMB=64, HID=[512], SF=[8], S2=10, SB=[6], S4=8, LR={"E": 7, "W1": 8, "W2": 10}),
     "byte-v2": dict(CTX=16, EMB=64, HID=[1024, 1024], SF=[9, 10], S2=10, SB=[7, 6], S4=8,
                     LR={"E": 7, "W1": 8, "W2": 9, "W3": 9}),
+    # the model ladder
+    "byte-v3": dict(CTX=32, EMB=64, HID=[1536, 1536], SF=[10, 10], S2=10, SB=[7, 7], S4=9,
+                    LR={"E": 7, "W1": 9, "W2": 9, "W3": 9}),
+    "byte-v4": dict(CTX=64, EMB=48, HID=[2048, 2048], SF=[10, 10], S2=10, SB=[7, 7], S4=9,
+                    LR={"E": 7, "W1": 9, "W2": 9, "W3": 9}),
+    "byte-v5": dict(CTX=96, EMB=48, HID=[2560, 2560, 2048], SF=[10, 11, 9], S2=10, SB=[7, 7, 7], S4=9,
+                    LR={"E": 7, "W1": 9, "W2": 9, "W3": 9, "W4": 9}),
 }
+CHUNK = 1024                           # longest float32 dot product (exact: 1024 * 127 * 127 < 2^24)
 # old names, for byte-v1
 CTX, EMB, HID = 8, 64, 512
 IN = CTX * EMB
@@ -131,6 +144,17 @@ class Torch:
         return r.cpu().numpy().astype(np.int64)
 
 
+def mm(backend, a, b):
+    """Exact integer matrix product a @ b: one backend call per 1024-long piece of the shared dimension."""
+    k = a.shape[1]
+    if k <= CHUNK:
+        return backend.mm(a, b)
+    out = backend.mm(a[:, :CHUNK], b[:CHUNK])
+    for i in range(CHUNK, k, CHUNK):
+        out += backend.mm(a[:, i:i + CHUNK], b[i:i + CHUNK])
+    return out
+
+
 def batch(data, seed, step, ctx_len=CTX):
     pos = splitmix(seed_from(seed, "batch", step), BATCH) % np.uint64(len(data) - ctx_len - 1)
     idx = pos.astype(np.int64)[:, None] + np.arange(ctx_len + 1)
@@ -143,8 +167,8 @@ def _forward(model, backend, ctx):
     a = ARCHS[model.arch]
     acts = [model.w("E")[ctx].reshape(BATCH, a["CTX"] * a["EMB"])]          # int8 range
     for i, sf in enumerate(a["SF"]):
-        acts.append(np.clip(rshift(backend.mm(acts[-1], model.w(f"W{i + 1}")), sf), 0, 127))   # relu + requantize
-    z = rshift(backend.mm(acts[-1], model.w(f"W{len(a['HID']) + 1}")), a["S2"])   # logits, units of 1/8 bit
+        acts.append(np.clip(rshift(mm(backend, acts[-1], model.w(f"W{i + 1}")), sf), 0, 127))   # relu + requantize
+    z = rshift(mm(backend, acts[-1], model.w(f"W{len(a['HID']) + 1}")), a["S2"])   # logits, units of 1/8 bit
     return acts, z
 
 
@@ -166,8 +190,8 @@ def step(model, backend, data, seed, n, lr_extra=0):
     grads = {}
     for i in range(nl + 1, 0, -1):                                  # layer i: acts[i-1] @ W{i}
         W = model.w(f"W{i}")
-        grads[f"W{i}"] = backend.mm(acts[i - 1].T, d)               # <= 256*127*127
-        back = backend.mm(d, W.T)                                   # <= 1040*127*127
+        grads[f"W{i}"] = mm(backend, acts[i - 1].T, d)              # <= 256*127*127
+        back = mm(backend, d, W.T)                                  # chunks of <= 1024*127*127
         if i > 1:
             h = acts[i - 1]
             d = clamp8(rshift(back * ((h > 0) & (h < 127)), a["SB"][i - 2]))   # no grad where clipped
@@ -265,10 +289,14 @@ CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly 
     "v1": (CORPUS_FILE, CORPUS_SHA256),
     "ft-v1": ("corpus-ft-v1.txt", "14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d"),   # fine-tune text: Shbeeb Chain's own docs (MIT)
     "v2": ("corpus-v2.txt", "cc66ce54eed83c2ebd02299d0de6b84c4b08b7813805eead179c213d89ffd188"),   # Bitcoin Core 32.1 C++ source (MIT); make_corpus_v2.py rebuilds it
+    "v3": ("corpus-v3.txt", "437381d9c95a852542fb9c2f8146ec6574c54b68533cae1c07b79f16c41b25b5"),   # 40 public-domain books + Python 3.14 stdlib (PSF); make_corpus_v3.py
 }
 # The automatic schedule (protocol.STAGES): phase -> (corpus, extra learning-rate shift).
 PHASES = [("v1", 0), ("ft-v1", 1),       # byte-v1: pretrain; then fine-tune at half the learning rate
-          ("v2", 0), ("ft-v1", 1)]       # byte-v2: the same, on the bigger text
+          ("v2", 0), ("ft-v1", 1),       # byte-v2: the same, on the bigger text
+          ("v3", 0), ("v3", 0), ("v3", 0)]   # the model ladder: byte-v3, byte-v4, byte-v5 on books + code
+# After the ladder the last model trains forever (protocol.CONTINUAL): phase PHASES + k uses CONTINUAL[k % len].
+CONTINUAL = [("v3", 1), ("v2", 1)]
 
 
 def load_corpus(name="v1", path=None):
@@ -282,9 +310,14 @@ def load_corpus(name="v1", path=None):
     return np.frombuffer(data, dtype=np.uint8).astype(np.int64)
 
 
+def phase_spec(phase):
+    """(corpus name, extra learning-rate shift) a schedule phase trains with."""
+    return PHASES[phase] if phase < len(PHASES) else CONTINUAL[(phase - len(PHASES)) % len(CONTINUAL)]
+
+
 def phase_data(phase, path=None):
     """(train data, held-out data, extra learning-rate shift) for a schedule phase."""
-    name, lr_extra = PHASES[phase]
+    name, lr_extra = phase_spec(phase)
     train, held = split_corpus(load_corpus(name, path))
     return train, held, lr_extra
 

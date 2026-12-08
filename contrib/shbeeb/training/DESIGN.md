@@ -16,6 +16,7 @@ checked way to earn.
 | Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
 | **Files shared between nodes** (no server) | ✅ training text and checkpoints are files named by SHA256 (a checkpoint's is its fingerprint). Every node works out from the chain what the network needs (all training text; every checkpoint the last two rounds' commits point to) and fetches it from peers over its normal connections (`src/node/blobs.{h,cpp}`; P2P `sendblobs`/`getblobpart`/`blobpart`/`noblob`), checks the hash, and deletes what's no longer needed. Trainers behind home routers need no open port. RPC `importtrainingfile`, `gettrainingfile`, `listtrainingfiles`. `p2p_files_test.py`: A–S–B, B gets A's files through S. Old seed upload mirror removed. Limit: every node stores every current checkpoint (fine for this model; big models need shards split across nodes) |
 | **Automatic schedule** (pretrain → fine-tune → next model) | ✅ built: nodes measure each round's verified score and switch phases on their own (no vote, no developer key); state saved with round results; `gettraininginfo` shows `schedule` |
+| **Model ladder + never-ending training** | ✅ built, active from block 2,700 (round 45) on main and testnet: byte-v3 (~5.9M) → byte-v4 (~11M) → byte-v5 (~24M weights) on corpus-v3 (40 public-domain books + Python's stdlib), each starting by itself when the one before plateaus; then byte-v5 trains forever ("continual" phases cycling texts). Wider layers stay exact with 1024-long float32 chunks added in int64 (`ptrain.mm`). `e2e_test.py` runs the whole ladder on regtest |
 | Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart; the v2→v3 switchover (last v2 round paid as before, one round with no trainer pay) and the schedule completing under v3 (the parked round still makes the last round final and it gets paid) |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
 
@@ -38,10 +39,31 @@ Nobody decides when a model is "done": every node measures it from chain data an
      C++ source, 8 MB, MIT; `make_corpus_v2.py` rebuilds it byte for byte). It starts from its own fresh weights
      (`Model("shbeeb-model-v2", "byte-v2")`, fingerprint `16875111…3065`), not from byte-v1.
   3. `byte-v2 finetune`: same weights, corpus-ft-v1, half the learning rate.
-  4. `complete`: commits are ignored and no training rewards are paid (the whole subsidy goes to the miner) until
-     a next model is added to the schedule.
+  4–6. **The model ladder** (from `training_ladder_height` / `PARAMS LADDER` = block 2,700, round 45, on main and
+     testnet; regtest `-testactivationheight=trainingladder@N`), each from its own fresh weights
+     (`Model("shbeeb-model-vN", "byte-vN")`) on corpus-v3, normal learning rate:
+
+     | phase | model | context | layers | weights | checkpoint | CPU steps/s (M4, 10 cores) |
+     |---|---|---|---|---|---|---|
+     | 4 | byte-v3 | 32 bytes | E[256,64], 1536, 1536 | 5,914,624 | 23,658,503 B | ~5.8 |
+     | 5 | byte-v4 | 64 bytes | E[256,48], 2048, 2048 | 11,022,336 | 44,089,351 B | ~3.2 |
+     | 6 | byte-v5 | 96 bytes | E[256,48], 2560, 2560, 2048 | 24,129,536 | 96,518,153 B | ~1.4 |
+
+     corpus-v3 (`make_corpus_v3.py`, 42,185,609 bytes, sha256 `437381d9…25b5`): 40 public-domain English books from
+     Project Gutenberg (header and licence footer cut off) followed by Python 3.14's standard library (PSF
+     License, no tests). A round's 600 steps of byte-v5 take ~7 minutes on a Mac CPU, well inside the commit window.
+  7+. **Continual** (`byte-v5 continual N`): the schedule never parks again. byte-v5 keeps its weights and trains
+     on `ptrain.CONTINUAL[(phase − 7) mod 2]` = corpus-v3, then corpus-v2, … at half the learning rate; each phase
+     still ends on a plateau and the next moves on, so every round pays trainers as long as there are any.
+- **Exact wider layers**: the ladder's dot products are longer than 1,024 terms, so `ptrain.mm` splits them into
+  1,024-long pieces (each exact in float32 because 1024·127·127 < 2²⁴) and adds the pieces in int64. byte-v1 and
+  byte-v2 never need a split, so their history is unchanged.
+- **Storage**: every node keeps the checkpoints of the last two rounds' commits (10 per commit). With byte-v5
+  that is ~0.97 GB per commit per round, so 4 trainers mean ~8 GB on every node; the P2P file limit is 128 MB
+  (`BLOB_MAX_SIZE`). Splitting checkpoints across nodes (shards) is the next step before much bigger models.
 - **Adding a model** is a coordinated upgrade: append its phases to `STAGES`/`PHASES`/`TRAINING_STAGE_MODEL`, give
-  them an activation height, and ship new nodes and trainers before it. byte-v2's is `MODEL2` /
+  them an activation height, and ship new nodes and trainers before it. (Since the ladder the last model's
+  continual phases come after the new ones, so add new models by renumbering only phases nobody has reached.) byte-v2's is `MODEL2` /
   `training_model2_height` = block 2,400 (round 40) on main and testnet; regtest: `-testactivationheight=trainingmodel2@N`.
   Before it, a round may only train phases 0-1 (`stages_for`); a network that finishes byte-v1 earlier waits in
   phase 2 exactly like `complete` (old nodes see the same thing, so there is no split until activation).

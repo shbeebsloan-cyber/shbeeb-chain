@@ -28,3 +28,4 @@ target/
 
 /ci/scratch/
 /dist/
+contrib/shbeeb/training/.corpus-v3-cache/

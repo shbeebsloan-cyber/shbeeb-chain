@@ -32,6 +32,9 @@ uint256 BlobHash(const unsigned char* data, size_t len)
 
 BlobManager::BlobManager(fs::path dir) : m_dir{std::move(dir)}
 {
+    // -trainingservemb: most MiB of training files served to all peers together per day (0 = no limit), so a
+    // node on a metered connection (e.g. a cloud server) has a bounded upload bill.
+    m_daily_limit = uint64_t(std::max<int64_t>(0, gArgs.GetIntArg("-trainingservemb", 0))) * 1024 * 1024;
     std::error_code ec;
     fs::create_directories(m_dir, ec);
 }
@@ -119,10 +122,14 @@ void BlobManager::Update(const std::map<uint256, uint32_t>& wanted)
         }
     }
     size_t n = m_downloads.size();
+    uint64_t bytes = 0;
+    for (const auto& [_, d] : m_downloads) bytes += d.size;
     for (const auto& [h, size] : wanted) {
         if (n >= BLOB_MAX_WANTED) break;
-        if (size == 0 || size > BLOB_MAX_SIZE || m_downloads.count(h) || Have(h)) continue;
+        if (size == 0 || (size & BLOB_KEEP_ONLY) || size > BLOB_MAX_SIZE || m_downloads.count(h) || Have(h)) continue;
+        if (n > 0 && bytes + size > BLOB_MAX_DOWNLOADING) continue; // memory: start it once others finish
         m_downloads[h].size = size;
+        bytes += size;
         ++n;
     }
     if (Clock::now() - m_last_prune > PRUNE_EVERY) {
@@ -250,6 +257,14 @@ std::optional<std::pair<uint32_t, std::vector<unsigned char>>> BlobManager::Serv
             s.bytes = 0;
         }
         if (s.bytes + n > BLOB_SERVE_PER_MINUTE) return std::nullopt;
+        if (m_daily_limit) {
+            if (now - m_day_start > std::chrono::hours{24}) {
+                m_day_start = now;
+                m_day_bytes = 0;
+            }
+            if (m_day_bytes + n > m_daily_limit) return std::nullopt; // peers ask someone else
+            m_day_bytes += n;
+        }
         s.bytes += n;
     }
     std::ifstream f{PathOf(h).std_path(), std::ios::binary};
@@ -268,7 +283,7 @@ std::vector<BlobStatus> BlobManager::Status() const
     for (const auto& [h, size] : m_wanted) {
         BlobStatus s;
         s.hash = h;
-        s.size = size;
+        s.size = size & ~BLOB_KEEP_ONLY;
         s.have = Have(h);
         if (auto it = m_downloads.find(h); it != m_downloads.end()) {
             s.received = it->second.buf.size();

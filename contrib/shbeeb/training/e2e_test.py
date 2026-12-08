@@ -11,7 +11,9 @@ coinbase pays the round's verified trainers.
   round 3: everyone honest -> all four are paid
 Later rounds (everyone honest) run the automatic schedule: byte-v1 pretrain and fine-tune, then a wait for the
 byte-v2 upgrade's activation (round MODEL2_ROUND), then byte-v2 (the 6x larger model, from fresh weights) pretrain
-and fine-tune, then complete.
+and fine-tune, then a wait for the model ladder's activation (round LADDER_ROUND), then byte-v3, byte-v4 and byte-v5
+(each from its own fresh weights, on corpus-v3), then byte-v5's never-ending continual phases (the test stops once
+the first continual phase has ended and the second, on the next text, has started).
 Also: payouts in the next round's coinbases, the model improves, the node's ledger matches the reference in every
 round, a block that skips the trainers is rejected, and the node's own miner pays them.
 
@@ -40,6 +42,7 @@ import ptrain as P_TRAIN        # noqa: E402
 
 RPCPORT, P2PPORT = 29752, 29753
 MODEL2_ROUND = 15               # byte-v2 phases may train from this round (regtest rounds are 12 blocks)
+LADDER_ROUND = 26               # the model ladder (byte-v3..v5, continual) may train from this round
 
 
 def rpc_for(datadir, wallet=None):
@@ -99,13 +102,15 @@ def main():
     a = ap.parse_args()
     d = tempfile.mkdtemp(prefix="shbeeb-pot-")
     P.PARAMS["regtest"]["MODEL2"] = MODEL2_ROUND * P.PARAMS["regtest"]["L"]
+    P.PARAMS["regtest"]["LADDER"] = LADDER_ROUND * P.PARAMS["regtest"]["L"]
     rpc = rpc_for(d)
 
     def restart():
         nonlocal node
         node = subprocess.Popen([os.path.join(a.bin, "shbeebd"), f"-datadir={d}", "-regtest", f"-rpcport={RPCPORT}",
                                  f"-port={P2PPORT}", "-listen=0", "-fallbackfee=0.0001", "-printtoconsole=0",
-                                 f"-testactivationheight=trainingmodel2@{P.PARAMS['regtest']['MODEL2']}"])
+                                 f"-testactivationheight=trainingmodel2@{P.PARAMS['regtest']['MODEL2']}",
+                                 f"-testactivationheight=trainingladder@{P.PARAMS['regtest']['LADDER']}"])
         for _ in range(120):
             try:
                 rpc("getblockcount")
@@ -131,7 +136,7 @@ def main():
         for i, w in enumerate(("alice", "bob", "carol", "dave")):
             people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), rpc, wait=30))
         urls = []
-        for name in ("v1", "ft-v1", "v2"):     # the first node on a network brings the training text; peers fetch it
+        for name in ("v1", "ft-v1", "v2", "v3"):     # the first node on a network brings the training text; peers fetch it
             rpc("importtrainingfile", os.path.join(HERE, P_TRAIN.CORPORA[name][0]))
         first = rpc("getblockcount") // L + 1
         plan = [  # (who skips training, {who: check_mode}, expected paid); later rounds: everyone honest
@@ -144,15 +149,17 @@ def main():
         def mine_to(h):
             mine(rpc, ledger, miner_script, h - rpc("getblockcount"), node_rules)
 
-        phase_scores, seen, waited = {}, [], False
+        phase_scores, seen, waited = {}, [], set()
         e = first
         while True:
-            assert e < first + 30, f"schedule never completed: {seen}"
+            assert e < first + 70, f"schedule never reached continual training: {seen}"
             cheats, modes, expect = plan[e - first] if e - first < len(plan) else (set(), {}, list(people))
             assert P.version_for(e, ledger.p) == 2
             mine_to(e * L - 1)                                   # tip = last block before round e
             st = ledger.state_for(e)
             phase = st["phase"]
+            if phase > P.CONTINUAL:                              # the first continual phase ended: done
+                break
             seen.append(phase)
             if e > first:
                 # every block of round e pays round e-1's accepted trainers (checked on the real coinbase)
@@ -172,46 +179,36 @@ def main():
                 each = P.subsidy(h, ledger.p) * P.SHARE_PCT // 100 // len(prev["accepted"]) if prev["accepted"] else 0
                 print(f"  block {h} coinbase pays round {e - 1}'s {len(prev['accepted'])} accepted trainers "
                       f"{each / P.COIN} SHBC each")
-            if P.COMPLETE > phase >= P.stages_for(e, ledger.p):  # byte-v2 not active yet: wait like "complete"
+            if phase >= P.stages_for(e, ledger.p):            # its upgrade isn't active yet: wait
+                upgrade = MODEL2_ROUND if phase < 4 else LADDER_ROUND
                 assert all(p.train_and_commit(e, urls) is None for p in people.values())
                 mine_to((e + 1) * L - 1)
                 info = ledger.round(e)
-                assert not info["commits"] and info["canonical"] == info["base"] == P.init_fp("byte-v2"), info
+                fresh = P.model_of(phase)
+                assert not info["commits"] and info["canonical"] == info["base"] == P.init_fp(fresh), info
                 assert info["state"] == info["start"]
                 if node_rules:
                     nv = rpc("gettraininginfo", e)
                     assert nv["schedule"]["phase"] == phase and nv["next_model"] == info["canonical"], nv
-                print(f"round {e} [{P.phase_name(phase)}]: waiting for activation at round {MODEL2_ROUND} - nobody "
-                      f"trains, no trainer pay; next model is byte-v2's fresh weights {info['canonical'][:12]}")
-                waited = True
+                print(f"round {e} [{P.phase_name(phase)}]: waiting for activation at round {upgrade} - nobody "
+                      f"trains, no trainer pay; next model is {fresh}'s fresh weights {info['canonical'][:12]}")
+                waited.add(upgrade)
                 e += 1
                 continue
-            if phase >= P.COMPLETE:
-                assert all(p.train_and_commit(e, urls) is None for p in people.values())
-                print(f"round {e}: schedule complete - nobody trains")
-                mine_to((e + 1) * L - 1)
-                info = ledger.round(e)
-                assert not info["commits"] and not info["accepted"] and info["canonical"] == info["base"]
-                if node_rules:
-                    nv = rpc("gettraininginfo", e)
-                    assert nv["schedule"]["phase"] == P.COMPLETE and nv["schedule"]["name"] == "complete", nv
-                    assert not nv["accepted"] and nv["next_model"] == info["canonical"]
-                mine_to((e + 1) * L + 2)
-                assert ledger.payouts((e + 1) * L) == []
-                cb = rpc("getblock", rpc("getblockhash", (e + 1) * L), 2)["tx"][0]
-                assert all(o["scriptPubKey"]["hex"].startswith("6a") or o["scriptPubKey"]["hex"] == miner_script.hex()
-                           for o in cb["vout"]), "complete round still paid trainers"
-                print(f"  block {(e + 1) * L} pays no trainers (the whole subsidy goes to the miner)")
-                break
             for w, p in people.items():
                 p.cheat, p.check_mode = w in cheats, modes.get(w, "honest")
             t = time.time()
             for p in people.values():
                 p.train_and_commit(e, urls)
-            if phase == 2 and 2 not in phase_scores:        # byte-v2's first round starts from its fresh weights
-                assert ledger.model_for(e) == P.init_fp("byte-v2")
-                print(f"  byte-v2 starts from fresh weights {P.init_fp('byte-v2')[:12]}; its checkpoints are "
-                      f"{P_TRAIN.checkpoint_size('byte-v2'):,} bytes (byte-v1: {P_TRAIN.checkpoint_size('byte-v1'):,})")
+            if phase in (2, 4, 5, 6) and phase not in phase_scores:   # a new model's first round: its fresh weights
+                m = P.model_of(phase)
+                assert ledger.model_for(e) == P.init_fp(m)
+                print(f"  {m} starts from fresh weights {P.init_fp(m)[:12]}; its checkpoints are "
+                      f"{P_TRAIN.checkpoint_size(m):,} bytes")
+            if phase == P.CONTINUAL and phase not in phase_scores:    # continual: keeps the last model's weights
+                assert ledger.model_for(e) not in (P.init_fp("byte-v5"), ledger.round(e - 1)["base"])
+                print(f"  {P.phase_name(phase)}: byte-v5 keeps training from its own weights on "
+                      f"corpus-{P_TRAIN.phase_spec(phase)[0]}")
             print(f"round {e} [{P.phase_name(phase)}]: 4 trainers trained {ledger.p['STEPS']} steps each from model "
                   f"{ledger.model_for(e)[:12]} and committed ({time.time() - t:.1f}s)"
                   + (f"; {', '.join(sorted(cheats))} skipped half" if cheats else "")
@@ -248,9 +245,15 @@ def main():
             e += 1
         if node_rules:
             print("node's own ledger (gettraininginfo) agreed with the reference in every round, schedule included")
-        assert seen[0] == 0 and set(seen) == {0, 1, 2, 3, P.COMPLETE} and seen == sorted(seen), seen
-        print(f"phases by round: {seen} (0-1 byte-v1 pretrain/fine-tune, 2-3 byte-v2 pretrain/fine-tune, "
-              f"{P.COMPLETE} complete) - switched automatically" + (", waited for byte-v2's activation" if waited else ""))
+        assert seen[0] == 0 and set(seen) == set(range(P.CONTINUAL + 1)) and seen == sorted(seen), seen
+        assert LADDER_ROUND in waited, waited
+        mine_to(e * L)                                           # round e's first block: the round has started
+        if node_rules:
+            nv = rpc("gettraininginfo", e)
+            assert nv["schedule"]["name"] == P.phase_name(P.CONTINUAL + 1) == "byte-v5 continual 2", nv["schedule"]
+            assert nv["schedule"]["active"] and nv["schedule_rule"]["ladder_height"] == LADDER_ROUND * L, nv
+        print(f"phases by round: {seen} (0-1 byte-v1, 2-3 byte-v2, 4-6 the ladder byte-v3/v4/v5, {P.CONTINUAL} byte-v5 "
+              f"continual 1, now continual 2) - switched automatically, waited for activations at rounds {sorted(waited)}")
         print(f"best held-out score per round, by phase (held-out text changes each round): {phase_scores}")
         assert phase_scores[0][-1] > phase_scores[0][0], phase_scores
         # a restart keeps the same schedule (saved round results)

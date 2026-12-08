@@ -4,12 +4,16 @@
 
 #include <node/training.h>
 
+#include <node/blobs.h>
+
 #include <chain.h>
 #include <consensus/params.h>
+#include <crypto/common.h>
 #include <crypto/sha256.h>
 #include <node/blockstorage.h>
 #include <primitives/block.h>
 #include <sync.h>
+#include <tinyformat.h>
 #include <util/strencodings.h>
 #include <validation.h>
 
@@ -52,7 +56,7 @@ void LoadSaved(BlockManager& blockman) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex
         if (!(in >> end >> model >> st.phase >> st.nscored >> st.best >> st.since)) continue;
         auto e = uint256::FromHex(end);
         auto m = uint256::FromHex(model);
-        if (e && m && st.phase >= 0 && st.phase <= TRAINING_STAGES) g_saved[*e] = {*m, st};
+        if (e && m && st.phase >= 0 && st.phase < TRAINING_UNLIMITED) g_saved[*e] = {*m, st};
     }
     if (!g_saved.empty()) LogInfo("Proof of training: loaded %d saved round results\n", g_saved.size());
 }
@@ -500,22 +504,20 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
 
 } // namespace
 
-const char* TrainingPhaseName(int phase)
+std::string TrainingPhaseName(int phase)
 {
-    switch (phase) {
-    case 0: return "byte-v1 pretrain";
-    case 1: return "byte-v1 finetune";
-    case 2: return "byte-v2 pretrain";
-    case 3: return "byte-v2 finetune";
-    default: return "complete";
-    }
+    static constexpr const char* NAMES[TRAINING_STAGES]{"byte-v1 pretrain", "byte-v1 finetune", "byte-v2 pretrain",
+        "byte-v2 finetune", "byte-v3 pretrain", "byte-v4 pretrain", "byte-v5 pretrain"};
+    if (phase >= 0 && phase < TRAINING_STAGES) return NAMES[phase];
+    return strprintf("byte-v5 continual %d", phase - TRAINING_STAGES + 1);
 }
 
 int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0, TRAINING_STAGES - 1)]; }
 
 int TrainingStagesFor(int epoch, const Consensus::Params& p)
 {
-    return int64_t{epoch} * p.training_epoch >= p.training_model2_height ? TRAINING_STAGES : 2;
+    const int64_t h{int64_t{epoch} * p.training_epoch};
+    return h >= p.training_ladder_height ? TRAINING_UNLIMITED : h >= p.training_model2_height ? 4 : 2;
 }
 
 int TrainingVersion(int epoch, const Consensus::Params& p)
@@ -598,19 +600,70 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
     return run(0).value();
 }
 
+std::array<int, 2> TrainingAuditSlices(const std::string& end_hash, const std::string& txid, int nslices)
+{
+    // Mirrors protocol.audit_slices: SHA256 of the ASCII "<end_hash><txid>audit", two distinct slices.
+    const std::string msg{end_hash + txid + "audit"};
+    unsigned char h[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write(reinterpret_cast<const unsigned char*>(msg.data()), msg.size()).Finalize(h);
+    if (nslices < 2) return {0, 0};
+    const int a = int(::ReadLE64(h) % uint64_t(nslices));
+    int b = int(::ReadLE64(h + 8) % uint64_t(nslices - 1));
+    if (b >= a) ++b;
+    return {a, b};
+}
+
 std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& p)
 {
+    // Download only what checking uses: the round's starting and resulting models, each commit's final checkpoint
+    // (checkers score it), the checkpoint each assigned check, jury job and audit replays from. Every other slice
+    // checkpoint is kept and served if we have it (a trainer's own node has them all) but not fetched, which
+    // keeps traffic about half of "everything" with big models.
     std::map<uint256, uint32_t> out;
     for (const TrainingText& t : TRAINING_TEXT) out[uint256::FromHex(t.sha256).value()] = t.size;
     if (p.training_epoch <= 0 || !tip) return out;
     const int e = tip->nHeight / p.training_epoch;
+    const int nslices = p.training_slices;
+    auto fetch = [&](const uint256& fp, uint32_t size) { out[fp] = size; };
+    auto keep = [&](const uint256& fp, uint32_t size) { if (!out.count(fp)) out[fp] = size | BLOB_KEEP_ONLY; };
+    auto start_of = [](const TrainingRound& r, const TrainingCommit& c, int s) { return s == 0 ? r.base : c.fps[s - 1]; };
     for (int k = std::max(0, e - 1); k <= e; ++k) {
         const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
         const uint32_t size = TRAINING_MODELS[TrainingModelOf(r.start.phase)].checkpoint_size;
-        out[r.base] = size;
-        if (r.complete) out[r.canonical] = TRAINING_MODELS[TrainingModelOf(r.state.phase)].checkpoint_size;
+        fetch(r.base, size);
+        if (r.complete) fetch(r.canonical, TRAINING_MODELS[TrainingModelOf(r.state.phase)].checkpoint_size);
         for (const auto& [_, c] : r.commits) {
-            for (const uint256& fp : c.fps) out[fp] = size;
+            if (!c.fps.empty()) fetch(c.fps.back(), size);
+        }
+        for (const auto& [target, js] : r.assign) {
+            const TrainingCommit& c = r.commits.at(target);
+            for (const auto& [_, s] : js) {
+                if (s >= 0 && s < int(c.fps.size())) fetch(start_of(r, c, s), size);
+            }
+        }
+        if (!r.jury.empty() && k >= 1) { // jurors replay slices of the previous round's commits
+            const TrainingRound prev = GetTrainingRound(tip, k - 1, blockman, p);
+            const uint32_t psize = TRAINING_MODELS[TrainingModelOf(prev.start.phase)].checkpoint_size;
+            for (const auto& [target, js] : r.jury) {
+                auto it = prev.commits.find(target);
+                if (it == prev.commits.end()) continue;
+                for (const auto& [_, s] : js) {
+                    if (s >= 0 && s < int(it->second.fps.size())) fetch(start_of(prev, it->second, s), psize);
+                }
+            }
+        }
+        const int end_height = (k + 1) * p.training_epoch - 1;
+        if (r.complete && end_height <= tip->nHeight) { // honest trainers audit accepted commits on these slices
+            const std::string end_hash = tip->GetAncestor(end_height)->GetBlockHash().GetHex();
+            for (const std::string& t : r.accepted) {
+                const TrainingCommit& c = r.commits.at(t);
+                for (int s : TrainingAuditSlices(end_hash, t, nslices)) {
+                    if (s < int(c.fps.size())) fetch(start_of(r, c, s), size);
+                }
+            }
+        }
+        for (const auto& [_, c] : r.commits) {
+            for (const uint256& fp : c.fps) keep(fp, size);
         }
     }
     return out;

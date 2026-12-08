@@ -130,10 +130,9 @@ def main():
                 now_active = st["phase"] < P.stages_for(e, p)
                 if (st["phase"], now_active) != (last_phase, active):
                     last_phase, active = st["phase"], now_active
-                    waiting = st["phase"] < P.COMPLETE
+                    upgrade = p["MODEL2"] if st["phase"] < 4 else p["LADDER"]
                     log(f"round {e}: network schedule is at phase {st['phase']} ({P.phase_name(st['phase'])})"
-                        + (f" - waiting for its upgrade to activate at block {p['MODEL2']:,}" if not active and waiting
-                           else " - nothing to train until a next model is added" if not active else
+                        + (f" - waiting for its upgrade to activate at block {upgrade:,}" if not active else
                            f"; {st['nscored']} scored rounds, best {st['best']:,}, {st['since']} without progress"
                            f" (switches after {p['MIN']}+ rounds and {p['PATIENCE']} in a row without progress)"))
             # report finished rounds we took part in

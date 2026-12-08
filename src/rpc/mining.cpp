@@ -748,7 +748,7 @@ static RPCMethod gettraininginfo()
         UniValue o(UniValue::VOBJ);
         o.pushKV("phase", st.phase);
         o.pushKV("name", node::TrainingPhaseName(st.phase));
-        o.pushKV("active", st.phase < node::TrainingStagesFor(e, p)); // false: complete, or waiting for an upgrade
+        o.pushKV("active", st.phase < node::TrainingStagesFor(e, p)); // false: waiting for an upgrade
         o.pushKV("scored_rounds", st.nscored);
         o.pushKV("best_score", st.best);
         o.pushKV("rounds_without_progress", st.since);
@@ -761,6 +761,7 @@ static RPCMethod gettraininginfo()
     rule.pushKV("patience", p.training_plateau_patience);
     rule.pushKV("gain", p.training_plateau_gain);
     if (p.training_model2_height < std::numeric_limits<int>::max()) rule.pushKV("model2_height", p.training_model2_height);
+    if (p.training_ladder_height < std::numeric_limits<int>::max()) rule.pushKV("ladder_height", p.training_ladder_height);
     out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());

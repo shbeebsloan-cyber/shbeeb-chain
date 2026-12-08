@@ -93,10 +93,10 @@ class Participant:
 
     def data(self, phase):
         """(train, held-out, extra lr shift) for a schedule phase; loaded once."""
-        if phase not in self._data:
-            name = ptrain.PHASES[phase][0]
-            self._data[phase] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[name][1], "training text"))
-        return self._data[phase]
+        name, lr_extra = ptrain.phase_spec(phase)
+        if name not in self._data:   # by text, not phase: the ladder and continual phases reuse big texts
+            self._data[name] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[name][1], "training text"))[:2]
+        return (*self._data[name], lr_extra)
 
     def _send(self, inputs, outputs, change_pos, raw=None):
         raw = raw or self.rpc("createrawtransaction", inputs, outputs)
@@ -237,7 +237,14 @@ class Participant:
         targets = ([winner] if winner and winner != mine else []) + rng.sample(others, min(self.audit, len(others)))
         nslices = self.ledger.p["STEPS"] // self.ledger.p["SLICE"]
         for t in targets:
-            ok, _, _ = self._check_one(e, info, t, rng.randrange(nslices), True, score_it=False)
+            s = rng.choice(P.audit_slices(info["end_hash"], t, nslices))   # the slices nodes fetch for audits
+            start_fp = info["base"] if s == 0 else info["commits"][t]["fps"][s - 1]
+            if not P.init_model(start_fp):
+                try:
+                    self.store.get(start_fp)                 # not shared (yet): skip it, don't dispute
+                except (LookupError, AssertionError):
+                    continue
+            ok, _, _ = self._check_one(e, info, t, s, True, score_it=False)
             if not ok:
                 out.append((t, "fake"))
         if out:
