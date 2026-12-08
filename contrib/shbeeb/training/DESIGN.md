@@ -18,6 +18,7 @@ checked way to earn.
 | **Automatic schedule** (pretrain → fine-tune → next model) | ✅ built: nodes measure each round's verified score and switch phases on their own (no vote, no developer key); state saved with round results; `gettraininginfo` shows `schedule` |
 | **Model ladder + never-ending training** | ✅ built, active from block 2,700 (round 45) on main and testnet: byte-v3 (~5.9M) → byte-v4 (~11M) → byte-v5 (~24M weights) on corpus-v3 (40 public-domain books + Python's stdlib), each starting by itself when the one before plateaus; then byte-v5 trains forever ("continual" phases cycling texts). Wider layers stay exact with 1024-long float32 chunks added in int64 (`ptrain.mm`). `e2e_test.py` runs the whole ladder on regtest |
 | Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart; the v2→v3 switchover (last v2 round paid as before, one round with no trainer pay) and the schedule completing under v3 (the parked round still makes the last round final and it gets paid) |
+| Merging all accepted commits each round | not built; measured off-chain (see "Merging trainers' work"): 8 trainers ≈ 2× faster progress, today's best-wins rule ≈ no gain |
 | Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
 
 ## Automatic schedule
@@ -77,6 +78,47 @@ Nobody decides when a model is "done": every node measures it from chain data an
 - **Caveat**: scores come from checkers. A trainer with a majority of colluding checkers could inflate scores to
   hold a phase open, or report flat scores to end it early. Same collusion limit as v2; v3 (deposits, disputes)
   addresses it.
+
+## Merging trainers' work (planned, not built)
+
+Today each round's next model is the **single best** accepted commit; every other trainer's verified work is thrown
+away, so more trainers do not make the model learn faster. Plan step 6 ("Merging") was never built. Measured
+off-chain with `merge_experiment.py` (real byte-v1 and corpus-v1, 600 steps per trainer per round, 12 rounds,
+held-out bits/byte, lower is better; untrained 9.61):
+
+| trainers | best copy wins (today) | exact average of all copies |
+|---|---|---|
+| 1 | 3.315 | — |
+| 2 | 3.283 | 3.268 |
+| 4 | 3.310 | 3.247 |
+| 8 | 3.339 | **3.223** |
+
+- Today's rule doesn't improve with more trainers (8 ≈ 1). Averaging does: with 8 trainers it reaches in 6 rounds
+  what one trainer reaches in 12, and the gap keeps growing. It is not 8× faster: averaging copies that each
+  trained 600 small steps is worth less than one run with an 8× bigger batch.
+- A bigger step toward the average (base + 2·(avg − base) or 3×, as in DiLoCo) **diverges** here (8 trainers: the
+  loss swings between ~4.8 and ~6.8 bits/byte at 2×, ~10–15 at 3×). Use the plain average. Fractional outer steps
+  with momentum are worth trying later with a smaller learning rate.
+
+**Rule (proposed, a new rule version with an activation height):**
+
+- The next model is the exact integer average of the final master weights of every accepted commit:
+  `sum(weights) // n` per weight (floor division in int64), so the order doesn't matter and every machine gets the
+  same bytes. Commits only ever come from honest, replay-checked training on the frozen text with seeds fixed by
+  the chain, so there is nothing to poison the average with.
+- **Nodes never need the model files.** The next round's `base` is named by a merge id,
+  `SHA256("SHBM" ‖ sorted accepted final fingerprints)`; a commit is valid if it names that id (or a model's fresh
+  weights at a phase change), the same cheap check as today. Trainers and checkers compute the average themselves.
+  A trainer that starts from anything else is caught by the existing replay checks (checkers start from the true
+  average, so its fingerprints won't match), exactly like skipped work today.
+- With one accepted commit the merge is that commit (no change from today).
+- **Schedule score:** the round score becomes the **average** of the accepted commits' scores (each the lowest
+  of its valid checker scores), instead of the best. That keeps one lucky seed from extending a phase.
+- **Pay:** unchanged: equal split among paid trainers. Now every paid trainer's work is actually in the model.
+- **Cost:** trainers and checkers download every accepted final checkpoint of the last round (nodes already fetch
+  them); averaging is one pass of additions.
+- **Open points:** a trainer could grind ticket scripts for lucky data seeds (small effect once averaged); with
+  byte-v5 and many trainers the downloads grow (~97 MB per accepted commit), so a big round needs the shard plan.
 
 ## After the last model: serving (planned, not built)
 
