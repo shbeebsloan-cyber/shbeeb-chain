@@ -98,6 +98,17 @@ class Participant:
             self._data[name] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[name][1], "training text"))[:2]
         return (*self._data[name], lr_extra)
 
+    def model(self, fp):
+        """The model named fp: a model's fresh weights, the exact average a merge id names (each part fetched from
+        peers and checked), or a shared checkpoint."""
+        m = P.init_model(fp)
+        if m is not None:
+            return m
+        parts = self.ledger.merged.get(fp)
+        if parts:
+            return ptrain.merge((self.store.get(x) for x in parts), len(parts))
+        return self.store.get(fp)
+
     def _send(self, inputs, outputs, change_pos, raw=None):
         raw = raw or self.rpc("createrawtransaction", inputs, outputs)
         funded = self.rpc("fundrawtransaction", raw, {"add_inputs": True, "changePosition": change_pos, "fee_rate": 2,
@@ -137,8 +148,9 @@ class Participant:
         ver = P.version_for(e, p)
         v2 = ver >= 2
         base_fp = self.ledger.model_for(e)
-        model = P.init_model(base_fp) or self.store.get(base_fp)    # a model's first round starts from fresh weights
-        self.store.put(model)
+        model = self.model(base_fp)          # fresh weights, the merged average of last round, or a checkpoint
+        if base_fp not in self.ledger.merged:
+            self.store.put(model)
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
         seed = f"{self.ledger.epoch_seed(e)}:{script}"
@@ -174,8 +186,8 @@ class Participant:
             return True, 1, os.urandom(32).hex()
         start_fp = info["base"] if s == 0 else c["fps"][s - 1]
         try:
-            model = P.init_model(start_fp) or self.store.get(start_fp)
-        except LookupError:
+            model = self.model(start_fp)
+        except (LookupError, AssertionError):
             return False, 0, None                           # checkpoints withheld: fail
         reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],
                                    cheat=mode == "collude")
@@ -239,11 +251,10 @@ class Participant:
         for t in targets:
             s = rng.choice(P.audit_slices(info["end_hash"], t, nslices))   # the slices nodes fetch for audits
             start_fp = info["base"] if s == 0 else info["commits"][t]["fps"][s - 1]
-            if not P.init_model(start_fp):
-                try:
-                    self.store.get(start_fp)                 # not shared (yet): skip it, don't dispute
-                except (LookupError, AssertionError):
-                    continue
+            try:
+                self.model(start_fp)                         # not shared (yet): skip it, don't dispute
+            except (LookupError, AssertionError):
+                continue
             ok, _, _ = self._check_one(e, info, t, s, True, score_it=False)
             if not ok:
                 out.append((t, "fake"))

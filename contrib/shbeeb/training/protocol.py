@@ -79,12 +79,12 @@ COIN = 100_000_000
 NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
-                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER),
-    # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N
+                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER),
+    # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N
 }
 # index = phase; ptrain.PHASES says how to train each. Frozen: append only, as a coordinated upgrade.
 STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune"), ("byte-v2", "pretrain"), ("byte-v2", "finetune"),
@@ -107,6 +107,17 @@ def stages_for(e, p):
     """How many phases round e may train (the rest wait for their upgrade's activation height)."""
     h = e * p["L"]
     return UNLIMITED if h >= p["LADDER"] else 4 if h >= p["MODEL2"] else 2
+
+
+def merges(e, p):
+    """Merging (DESIGN.md "Merging trainers' work"): from round e on, the next model averages every accepted commit."""
+    return e * p["L"] >= p["MERGE"]
+
+
+def merge_id(fps):
+    """Name of the exact average of the models fps: SHA256("SHBM" || their fingerprints in hex order). Nodes only
+    compare this name; trainers and checkers build the model itself (ptrain.merge)."""
+    return hashlib.sha256(b"SHBM" + b"".join(bytes.fromhex(f) for f in sorted(fps))).hexdigest()
 
 
 def model_of(phase):
@@ -331,6 +342,7 @@ class Ledger:
         self.chain = rpc("getblockchaininfo")["chain"]
         self.p = PARAMS[self.chain]
         self.rounds = {}
+        self.merged = {}                # merge id -> the final fingerprints it averages
 
     def genesis_fp(self):
         return init_fp("byte-v1")
@@ -473,13 +485,24 @@ class Ledger:
         if len(accepted) > MAX_PAYOUTS:
             accepted = sorted(sorted(accepted, key=lambda t: -score[t])[:MAX_PAYOUTS])   # stable: ties keep txid order
         result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
-        state = advance(start, score[best] if best else None, self.p, stages_for(e, self.p))
-        canonical = commits[best]["fps"][-1] if best else base
+        merged = []
+        if merges(e, self.p) and accepted:                   # the average of every accepted commit, and its score
+            finals = sorted(commits[t]["fps"][-1] for t in accepted)
+            canonical = finals[0] if len(finals) == 1 else merge_id(finals)
+            merged = finals if len(finals) > 1 else []
+            round_score = sum(score[t] for t in accepted) // len(accepted)
+        else:
+            canonical = commits[best]["fps"][-1] if best else base
+            round_score = score[best] if best else None
+        state = advance(start, round_score, self.p, stages_for(e, self.p))
         if state["phase"] != start["phase"] and model_of(state["phase"]) != model_of(start["phase"]):
             canonical = init_fp(model_of(state["phase"]))     # next phase trains another model: start it fresh
+            merged = []
+        if merged:
+            self.merged[canonical] = merged
         info = {"epoch": e, "version": ver, "phase": start["phase"], "start": start, "state": state, "base": base, "commits": commits, "order": order, "assign": assign,
                 "mid_hash": mid_hash, "result": result, "accepted": accepted,
-                "canonical": canonical, "end_hash": end_hash,
+                "canonical": canonical, "merged": merged, "end_hash": end_hash,
                 "passed": passed, "jobs": jobs, "scores": scores, "juror_bad": juror_bad,
                 "disputes": disputes, "jury": jury, "good": good}
         info["final_prev"] = self._final(prev, info) if prev_v3 else None

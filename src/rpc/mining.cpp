@@ -661,7 +661,11 @@ static RPCMethod gettraininginfo()
             {RPCResult::Type::NUM, "version", "proof-of-training rules version for this round"},
             {RPCResult::Type::BOOL, "complete", "the round has ended on the active chain"},
             {RPCResult::Type::STR_HEX, "base_model", "fingerprint of the model this round trains from"},
-            {RPCResult::Type::STR_HEX, "next_model", "fingerprint of the model the next round trains from"},
+            {RPCResult::Type::STR_HEX, "next_model", "fingerprint of the model the next round trains from (a merge id when it averages several commits)"},
+            {RPCResult::Type::ARR, "base_merged_from", /*optional=*/true, "when base_model is a merge id: the checkpoints it averages",
+                {{RPCResult::Type::STR_HEX, "", "checkpoint fingerprint"}}},
+            {RPCResult::Type::ARR, "next_merged_from", /*optional=*/true, "when next_model is a merge id: the checkpoints it averages",
+                {{RPCResult::Type::STR_HEX, "", "checkpoint fingerprint"}}},
             {RPCResult::Type::ARR, "commits", "valid commits, in rule order",
             {
                 {RPCResult::Type::OBJ, "", "",
@@ -762,9 +766,20 @@ static RPCMethod gettraininginfo()
     rule.pushKV("gain", p.training_plateau_gain);
     if (p.training_model2_height < std::numeric_limits<int>::max()) rule.pushKV("model2_height", p.training_model2_height);
     if (p.training_ladder_height < std::numeric_limits<int>::max()) rule.pushKV("ladder_height", p.training_ladder_height);
+    if (p.training_merge_height < std::numeric_limits<int>::max()) rule.pushKV("merge_height", p.training_merge_height);
     out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());
+    auto parts = [](const std::vector<uint256>& fps) {
+        UniValue a(UniValue::VARR);
+        for (const uint256& f : fps) a.push_back(f.GetHex());
+        return a;
+    };
+    if (epoch >= 1) {
+        const node::TrainingRound prev = node::GetTrainingRound(tip, epoch - 1, chainman.m_blockman, p);
+        if (!prev.merged.empty() && prev.canonical == r.base) out.pushKV("base_merged_from", parts(prev.merged));
+    }
+    if (!r.merged.empty()) out.pushKV("next_merged_from", parts(r.merged));
     UniValue commits(UniValue::VARR);
     for (const auto& [txid, c] : r.commits) {
         UniValue o(UniValue::VOBJ);

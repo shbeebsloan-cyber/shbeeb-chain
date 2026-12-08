@@ -44,6 +44,8 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
             options.training_model2_height = *height;
         } else if (deployment_name == "trainingladder") {
             options.training_ladder_height = *height;
+        } else if (deployment_name == "trainingmerge") {
+            options.training_merge_height = *height;
         } else if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
             options.activation_heights[*buried_deployment] = *height;
         } else {

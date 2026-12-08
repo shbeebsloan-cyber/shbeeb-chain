@@ -249,6 +249,23 @@ def from_bytes(data):
     return m
 
 
+def merge(models, n):
+    """Exact average of n models' master weights (sum, then floor division; the order doesn't matter). `models` may
+    be a generator, so only one model and the running sum are in memory at a time."""
+    out = None
+    for m in models:
+        if out is None:
+            out = Model.__new__(Model)
+            out.arch, out.m = m.arch, {k: v.copy() for k, v in m.m.items()}
+        else:
+            assert m.arch == out.arch, "can't merge different models"
+            for k in out.m:
+                out.m[k] += m.m[k]
+    for k in out.m:
+        out.m[k] //= n
+    return out
+
+
 def save(model, path):
     np.savez(path, **{k: v.astype("<i4") for k, v in model.m.items()})
 

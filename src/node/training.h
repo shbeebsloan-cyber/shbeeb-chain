@@ -91,6 +91,15 @@ int TrainingModelOf(int phase);
 /** How many phases round `epoch` may train (mirrors protocol.stages_for). */
 int TrainingStagesFor(int epoch, const Consensus::Params& p);
 static constexpr uint64_t TRAINING_SCORE_CAP{uint64_t{1} << 40};
+/**
+ * Merging (rounds starting at or after training_merge_height; DESIGN.md "Merging trainers' work"): the next model is
+ * the exact integer average of the final checkpoints of every accepted commit, and the round's schedule score is the
+ * floor of the average of their scores. With two or more, the next model is named by its merge id,
+ * SHA256("SHBM" || final fingerprints in hex order) (TrainingMergeId); nodes only compare names, trainers and
+ * checkers build the average themselves (ptrain.merge). One accepted commit: its final checkpoint, as before.
+ */
+bool TrainingMerges(int epoch, const Consensus::Params& p);
+uint256 TrainingMergeId(std::vector<uint256> fps);
 std::string TrainingPhaseName(int phase);
 
 /** Files the network shares peer to peer (node/blobs.h), named by SHA256: the training texts (must match
@@ -153,6 +162,7 @@ struct TrainingRound {
     TrainingState state; // after this round (what the next round runs in)
     uint256 base;      // model fingerprint this round trains from
     uint256 canonical; // model the next round trains from
+    std::vector<uint256> merged; // when canonical is a merge id: the final checkpoints it averages, in hex order
     std::map<std::string, TrainingCommit> commits; // by txid hex (sorted, as the rules order them)
     std::vector<std::string> accepted;             // txid hex, sorted
     std::map<std::string, std::vector<std::pair<std::string, int>>> assign; // target -> [(checker, slice)]

@@ -116,6 +116,7 @@ def refresh():
             s["training"] = {"round": t["epoch"], "first_height": t["first_height"],
                              "length": t["length"], "commits": len(t["commits"]),
                              "accepted": len(t["accepted"]), "model": t["base_model"],
+                             "model_parts": t.get("base_merged_from"),
                              "schedule": t.get("schedule"), "rule": t.get("schedule_rule"),
                              "version": t.get("version", 1)}
         except Exception:
@@ -305,7 +306,11 @@ def model_file(fp):
         return None
 
 
-def model_download(fp, label="Download"):
+def model_download(fp, label="Download", parts=None):
+    if parts:      # a merged model: the exact average of these checkpoints (trainers build it themselves)
+        links = " ".join(model_download(x, f"Part {i + 1}") for i, x in enumerate(parts))
+        return (f'<span class=note>The exact average of {len(parts)} trainers&rsquo; checkpoints (merged; this name '
+                f'is not a file). Average them with <code>ptrain.merge()</code>.</span><br>{links}')
     size = model_file(fp)
     if size is None:
         return '<span class=note>no node here has this one any more (nodes keep the last two rounds)</span>'
@@ -320,7 +325,7 @@ def model_box():
     return (f'<div class=model id=model><h4>Current model</h4>'
             f'<p>The shared model every trainer starts from in round {t["round"]:,}. Anyone can download it; '
             f'its fingerprint is recorded on chain, so you can check your copy is the network\'s.</p>'
-            f'<p class=mono>{fp}</p>{model_download(fp, "Download current model")}'
+            f'<p class=mono>{fp}</p>{model_download(fp, "Download current model", t.get("model_parts"))}'
             f'<p class=note>Raw integer weights (byte-level text model: byte-v1 ~410k weights, byte-v2 ~2.4M); its SHA256 is the fingerprint '
             f'above. Load it with <code>ptrain.from_bytes()</code> from the <code>trainer</code> folder in any download '
             f'package. Every node keeps a copy and passes it to its peers; this page just shows this node&rsquo;s. '
@@ -1590,7 +1595,7 @@ def page_round(e):
                   if t["complete"] and t["schedule_after"]["phase"] != t["schedule"]["phase"] else "")
                + '</td></tr>' if t.get("schedule") else "") +
             f'<tr><th>Trained from</th><td class=mono>{t["base_model"]}</td></tr>'
-            f'<tr><th>Model after</th><td class=mono>{t["next_model"]}<br>{model_download(t["next_model"])}</td></tr>'
+            f'<tr><th>Model after</th><td class=mono>{t["next_model"]}<br>{model_download(t["next_model"], parts=t.get("next_merged_from"))}</td></tr>'
             + (f'<tr><th>Trainers paid</th><td>{len(accepted)} of {len(t["commits"])}'
                f'{" (each gets a share of 25% of every block reward next round)" if accepted else ""}</td></tr></table>'
                if not v3 else

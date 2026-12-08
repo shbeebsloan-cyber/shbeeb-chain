@@ -493,10 +493,30 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
         r.accepted.resize(TRAINING_MAX_PAYOUTS);
         std::sort(r.accepted.begin(), r.accepted.end());
     }
-    r.canonical = best ? r.commits[*best].fps.back() : base;
-    r.state = Advance(start, best ? std::optional{best_score} : std::nullopt, p, TrainingStagesFor(e, p));
+    std::optional<uint64_t> round_score;
+    if (TrainingMerges(e, p) && !r.accepted.empty()) { // the average of every accepted commit, scored by their average
+        std::vector<uint256> finals;
+        uint64_t sum = 0;
+        for (const std::string& t : r.accepted) {
+            finals.push_back(r.commits.at(t).fps.back());
+            sum += r.result.at(t).second;
+        }
+        if (finals.size() == 1) {
+            r.canonical = finals[0];
+        } else {
+            r.canonical = TrainingMergeId(finals);
+            std::sort(finals.begin(), finals.end(), [](const uint256& a, const uint256& b) { return Display(a) < Display(b); });
+            r.merged = std::move(finals);
+        }
+        round_score = sum / r.accepted.size();
+    } else {
+        r.canonical = best ? r.commits[*best].fps.back() : base;
+        if (best) round_score = best_score;
+    }
+    r.state = Advance(start, round_score, p, TrainingStagesFor(e, p));
     if (r.state.phase != start.phase && TrainingModelOf(r.state.phase) != TrainingModelOf(start.phase)) {
         r.canonical = ModelInit(TrainingModelOf(r.state.phase), p); // the next phase trains another model: fresh weights
+        r.merged.clear();
     }
     if (prev_v3 && prev && prev->level >= 1) r.final_prev = Final(*prev, r);
     return r;
@@ -518,6 +538,25 @@ int TrainingStagesFor(int epoch, const Consensus::Params& p)
 {
     const int64_t h{int64_t{epoch} * p.training_epoch};
     return h >= p.training_ladder_height ? TRAINING_UNLIMITED : h >= p.training_model2_height ? 4 : 2;
+}
+
+bool TrainingMerges(int epoch, const Consensus::Params& p)
+{
+    return int64_t{epoch} * p.training_epoch >= p.training_merge_height;
+}
+
+uint256 TrainingMergeId(std::vector<uint256> fps)
+{
+    // Mirrors protocol.merge_id: SHA256(b"SHBM" + display bytes of each fingerprint, in hex order).
+    std::vector<std::vector<unsigned char>> raw;
+    for (const uint256& f : fps) raw.push_back(Display(f));
+    std::sort(raw.begin(), raw.end());
+    CSHA256 h;
+    h.Write(reinterpret_cast<const unsigned char*>("SHBM"), 4);
+    for (const auto& b : raw) h.Write(b.data(), b.size());
+    unsigned char digest[CSHA256::OUTPUT_SIZE];
+    h.Finalize(digest);
+    return FromDisplay(digest);
 }
 
 int TrainingVersion(int epoch, const Consensus::Params& p)
@@ -624,7 +663,19 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
     if (p.training_epoch <= 0 || !tip) return out;
     const int e = tip->nHeight / p.training_epoch;
     const int nslices = p.training_slices;
-    auto fetch = [&](const uint256& fp, uint32_t size) { out[fp] = size; };
+    // Merge ids name no file: fetching one means fetching the checkpoints it averages.
+    std::map<uint256, std::vector<uint256>> merges;
+    for (int k = std::max(0, e - 3); k <= e; ++k) {
+        const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
+        if (!r.merged.empty()) merges[r.canonical] = r.merged;
+    }
+    auto fetch = [&](const uint256& fp, uint32_t size) {
+        if (auto it = merges.find(fp); it != merges.end()) {
+            for (const uint256& part : it->second) out[part] = size;
+        } else {
+            out[fp] = size;
+        }
+    };
     auto keep = [&](const uint256& fp, uint32_t size) { if (!out.count(fp)) out[fp] = size | BLOB_KEEP_ONLY; };
     auto start_of = [](const TrainingRound& r, const TrainingCommit& c, int s) { return s == 0 ? r.base : c.fps[s - 1]; };
     for (int k = std::max(0, e - 1); k <= e; ++k) {

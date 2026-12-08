@@ -26,9 +26,10 @@ import ptrain      # noqa: E402
 import protocol    # noqa: E402
 
 CLI = []
-LOCK = threading.Lock()
+LOCK = threading.RLock()
 MODELS = {}        # fingerprint -> ptrain.Model
 HELD = {}          # phase -> held-out bytes
+PARTS = {}         # merge id -> the checkpoints it averages (from gettraininginfo)
 
 
 def rpc(method, *params):
@@ -46,6 +47,8 @@ def model(fp):
     with LOCK:
         if fp not in MODELS:
             m = protocol.init_model(fp)
+            if m is None and fp in PARTS:          # the network's merged model: average the parts ourselves
+                m = ptrain.merge((model(x) for x in PARTS[fp]), len(PARTS[fp]))
             if m is None:
                 info = rpc("gettrainingfile", fp)
                 if not info.get("have"):
@@ -114,17 +117,23 @@ def bits_per_byte(fp, phase):
 
 def info():
     cur = rpc("gettraininginfo")
+    if cur.get("base_merged_from"):
+        PARTS[cur["base_model"]] = cur["base_merged_from"]
     e, phase = cur["epoch"], cur["schedule"]["phase"]
     arch = protocol.model_of(phase) if hasattr(protocol, "model_of") else None
     rows, seen = [], set()
     for k in range(e, -1, -1):                     # newest first: the model each round trained from
-        fp = cur["base_model"] if k == e else rpc("gettraininginfo", k)["base_model"]
+        r = cur if k == e else rpc("gettraininginfo", k)
+        fp = r["base_model"]
+        if r.get("base_merged_from"):
+            PARTS[fp] = r["base_merged_from"]
         if fp in seen:
             continue
         seen.add(fp)
         fresh = protocol.init_model(fp) is not None
-        have = fresh or rpc("gettrainingfile", fp).get("have", False)
-        rows.append({"fp": fp, "round": k, "fresh": fresh, "have": have})
+        have = fresh or (all(rpc("gettrainingfile", x).get("have", False) for x in PARTS[fp]) if fp in PARTS
+                         else rpc("gettrainingfile", fp).get("have", False))
+        rows.append({"fp": fp, "round": k, "fresh": fresh, "have": have, "merged": len(PARTS.get(fp, []))})
     out = {"epoch": e, "phase": cur["schedule"]["name"], "scored_rounds": cur["schedule"]["scored_rounds"],
            "models": [r for r in rows if r["have"]], "latest": cur["base_model"], "arch": arch}
     for r in out["models"][:1] + [r for r in out["models"] if r["fresh"]][:1]:
@@ -174,7 +183,7 @@ async function load(){
   const s=[['Stage',d.phase],['Round now',d.epoch],['Scored rounds',d.scored_rounds],
     ['Surprise now (lower is better)',cur&&cur.bpb!=null?cur.bpb+' bits/byte':'-'],['Untrained model',fresh&&fresh.bpb!=null?fresh.bpb+' bits/byte':'-']];
   $('stats').innerHTML=s.map(x=>'<div class="stat"><div>'+x[0]+'</div><div>'+esc(String(x[1]))+'</div></div>').join('');
-  $('fp').innerHTML=d.models.map((m,i)=>'<option value="'+m.fp+'">'+(m.fresh?'Untrained (start)':'Round '+m.round+(i==0?' (latest)':''))+' · '+m.fp.slice(0,10)+'</option>').join('');
+  $('fp').innerHTML=d.models.map((m,i)=>'<option value="'+m.fp+'">'+(m.fresh?'Untrained (start)':'Round '+m.round+(i==0?' (latest)':'')+(m.merged?' · average of '+m.merged:''))+' · '+m.fp.slice(0,10)+'</option>').join('');
 }
 $('go').onclick=async()=>{
   $('go').disabled=true;$('msg').textContent='thinking…';
