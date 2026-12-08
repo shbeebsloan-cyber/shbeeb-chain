@@ -1,79 +1,32 @@
-Bitcoin Core integration/staging tree
-=====================================
+# Shbeeb Chain (SHBC)
 
-https://bitcoincore.org
+**A Bitcoin Core fork where GPU mining trains an AI model.**
 
-For an immediately usable, binary version of the Bitcoin Core software, see
-https://bitcoincore.org/en/download/.
+- **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
+  mine it (OpenCL on AMD, NVIDIA and Apple).
+- **Proof of training.** Every 60 blocks, trainers train a shared small language model on a fixed text. Randomly
+  chosen checkers replay slices of the work, and accepted trainers earn 25% of the next round's block rewards.
+  From block 3,600, every accepted trainer's work is averaged into the next model.
+- **Bitcoin's rules otherwise:** 21,000,000 max supply, 10 SHBC block reward halving every 1,050,000 blocks,
+  2-minute blocks with ASERT difficulty, and SegWit and Taproot from block 1.
 
-What is Bitcoin Core?
----------------------
+The main network has been live since 7 December 2026. There was no premine and no sale; the developer's own machines
+mined the first blocks while the network was being brought up.
 
-Bitcoin Core connects to the Bitcoin peer-to-peer network to download and fully
-validate blocks and transactions. It also includes a wallet and graphical user
-interface, which can be optionally built.
+> **Experimental software, not security-reviewed.** Don't put money in that you can't afford to lose.
 
-Further information about Bitcoin Core is available in the [doc folder](/doc).
+## Get started
+- **Download:** see [Releases](../../releases) for Windows, macOS (Apple Silicon) and Linux packages, each with a node,
+  GPU miner and trainer.
+- **Mining guide:** http://16.58.177.144/mine (copy-paste steps for each OS)
+- **Explorer and status:** http://16.58.177.144/
+- **Pool:** https://shbeebpool.com/coin/
 
-License
--------
+## Docs
+- [SHBEEB.md](SHBEEB.md): chain settings, ports, running a node, building, mining
+- [contrib/shbeeb/training/DESIGN.md](contrib/shbeeb/training/DESIGN.md): how proof of training works, and its known gaps
+- [contrib/shbeeb/wallet/SWAPS.md](contrib/shbeeb/wallet/SWAPS.md): the wallet's atomic-swap exchange
 
-Bitcoin Core is released under the terms of the MIT license. See [COPYING](COPYING) for more
-information or see https://opensource.org/license/MIT.
-
-Development Process
--------------------
-
-The `master` branch is regularly built (see `doc/build-*.md` for instructions) and tested, but it is not guaranteed to be
-completely stable. [Tags](https://github.com/bitcoin/bitcoin/tags) are created
-regularly from release branches to indicate new official, stable release versions of Bitcoin Core.
-
-The https://github.com/bitcoin-core/gui repository is used exclusively for the
-development of the GUI. Its master branch is identical in all monotree
-repositories. Release branches and tags do not exist, so please do not fork
-that repository unless it is for development reasons.
-
-The contribution workflow is described in [CONTRIBUTING.md](CONTRIBUTING.md)
-and useful hints for developers can be found in [doc/developer-notes.md](doc/developer-notes.md).
-
-Testing
--------
-
-Testing and code review is the bottleneck for development; we get more pull
-requests than we can review and test on short notice. Please be patient and help out by testing
-other people's pull requests, and remember this is a security-critical project where any mistake might cost people
-lots of money.
-
-### Automated Testing
-
-Developers are strongly encouraged to write [unit tests](src/test/README.md) for new code, and to
-submit new unit tests for old code. Unit tests can be compiled and run
-(assuming they weren't disabled during the generation of the build system) with: `ctest`. Further details on running
-and extending unit tests can be found in [/src/test/README.md](/src/test/README.md).
-
-There are also [regression and integration tests](/test), written
-in Python.
-These tests can be run (if the [test dependencies](/test) are installed) with: `build/test/functional/test_runner.py`
-(assuming `build` is your build directory).
-
-The CI (Continuous Integration) systems make sure that every pull request is tested on Windows, Linux, and macOS.
-The CI must pass on all commits before merge to avoid unrelated CI failures on new pull requests.
-
-### Manual Quality Assurance (QA) Testing
-
-Changes should be tested by somebody other than the developer who wrote the
-code. This is especially important for large or high-risk changes. It is useful
-to add a test plan to the pull request description if testing the changes is
-not straightforward.
-
-Translations
-------------
-
-Changes to translations as well as new translations can be submitted to
-[Bitcoin Core's Transifex page](https://explore.transifex.com/bitcoin/bitcoin/).
-
-Translations are periodically pulled from Transifex and merged into the git repository. See the
-[translation process](doc/translation_process.md) for details on how this works.
-
-**Important**: We do not accept translation changes as GitHub pull requests because the next
-pull from Transifex would automatically overwrite them again.
+## Credit
+Shbeeb Chain is built on [Bitcoin Core](https://github.com/bitcoin/bitcoin) v32.1 (MIT licence; see [COPYING](COPYING)).
+Bitcoin Core's original README is in [doc/README-bitcoin-core.md](doc/README-bitcoin-core.md).
