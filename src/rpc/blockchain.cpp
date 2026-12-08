@@ -24,6 +24,9 @@
 #include <flatfile.h>
 #include <index/base.h>
 #include <index/blockfilterindex.h>
+#include <addresstype.h>
+#include <index/addressindex.h>
+#include <key_io.h>
 #include <index/coinstatsindex.h>
 #include <interfaces/mining.h>
 #include <interfaces/types.h>
@@ -633,6 +636,97 @@ static RPCMethod getblockhash()
 
     const CBlockIndex* pblockindex = active_chain[nHeight];
     return pblockindex->GetBlockHash().GetHex();
+},
+    };
+}
+
+static RPCMethod getaddresshistory()
+{
+    return RPCMethod{
+        "getaddresshistory",
+        "Returns the confirmed transactions that paid or spent from an address, newest first, with totals.\n"
+        "Requires -addressindex.\n",
+        {
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The address"},
+            {"count", RPCArg::Type::NUM, RPCArg::Default{100}, "How many transactions to return (at most 1000)"},
+            {"skip", RPCArg::Type::NUM, RPCArg::Default{0}, "How many of the newest transactions to skip"},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR, "address", "The address"},
+            {RPCResult::Type::NUM, "height", "The block the index is up to"},
+            {RPCResult::Type::STR_AMOUNT, "received", "Total ever paid to the address"},
+            {RPCResult::Type::STR_AMOUNT, "sent", "Total ever spent from the address"},
+            {RPCResult::Type::STR_AMOUNT, "balance", "received - sent (confirmed, including immature block rewards)"},
+            {RPCResult::Type::NUM, "txcount", "Number of transactions touching the address"},
+            {RPCResult::Type::ARR, "history", "Newest first", {
+                {RPCResult::Type::OBJ, "", "", {
+                    {RPCResult::Type::NUM, "height", "Block height"},
+                    {RPCResult::Type::STR_HEX, "blockhash", "Block hash"},
+                    {RPCResult::Type::NUM_TIME, "time", "Block time"},
+                    {RPCResult::Type::STR_HEX, "txid", "Transaction id"},
+                    {RPCResult::Type::STR_AMOUNT, "received", "Paid to the address by this transaction"},
+                    {RPCResult::Type::STR_AMOUNT, "sent", "Spent from the address by this transaction"},
+                    {RPCResult::Type::BOOL, "coinbase", "A block reward"},
+                }},
+            }},
+        }},
+        RPCExamples{HelpExampleCli("getaddresshistory", "\"shb1q...\" 50 0") + HelpExampleRpc("getaddresshistory", "\"shb1q...\", 50, 0")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    if (!g_addressindex) throw JSONRPCError(RPC_MISC_ERROR, "The address index is off. Start the node with -addressindex.");
+    const CTxDestination dest{DecodeDestination(request.params[0].get_str())};
+    if (!IsValidDestination(dest)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
+    const int count{request.params[1].isNull() ? 100 : request.params[1].getInt<int>()};
+    const int skip{request.params[2].isNull() ? 0 : request.params[2].getInt<int>()};
+    if (count < 0 || count > 1000 || skip < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "count must be 0-1000 and skip >= 0");
+    // Deliver queued block connect/disconnect notices first: after a reorg the index may still hold removed blocks,
+    // and BlockUntilSyncedToCurrentChain() counts an index that is ahead of the tip as synced.
+    NodeContext& node = EnsureAnyNodeContext(request.context);
+    CHECK_NONFATAL(node.validation_signals)->SyncWithValidationInterfaceQueue();
+    g_addressindex->BlockUntilSyncedToCurrentChain();
+    const std::vector<AddressDelta> all{g_addressindex->History(GetScriptForDestination(dest))};
+    ChainstateManager& chainman = EnsureAnyChainman(request.context);
+    std::vector<AddressDelta> rows;
+    {
+        LOCK(cs_main);
+        const int tip{chainman.ActiveChain().Height()};
+        for (const AddressDelta& r : all) {
+            if (r.height <= tip) rows.push_back(r);   // never report a block the chain no longer has
+        }
+    }
+    CAmount received{0}, sent{0};
+    for (const AddressDelta& r : rows) {
+        received += r.received;
+        sent += r.sent;
+    }
+    UniValue hist(UniValue::VARR);
+    {
+        LOCK(cs_main);
+        const CChain& active{chainman.ActiveChain()};
+        for (int i = int(rows.size()) - 1 - skip, n = 0; i >= 0 && n < count; --i, ++n) {
+            const AddressDelta& r{rows[i]};
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("height", r.height);
+            if (const CBlockIndex* bi{active[r.height]}) {
+                o.pushKV("blockhash", bi->GetBlockHash().GetHex());
+                o.pushKV("time", bi->GetBlockTime());
+            }
+            o.pushKV("txid", r.txid.GetHex());
+            o.pushKV("received", ValueFromAmount(r.received));
+            o.pushKV("sent", ValueFromAmount(r.sent));
+            o.pushKV("coinbase", r.coinbase);
+            hist.push_back(std::move(o));
+        }
+    }
+    UniValue res(UniValue::VOBJ);
+    res.pushKV("address", request.params[0].get_str());
+    res.pushKV("height", g_addressindex->GetSummary().best_block_height);
+    res.pushKV("received", ValueFromAmount(received));
+    res.pushKV("sent", ValueFromAmount(sent));
+    res.pushKV("balance", ValueFromAmount(received - sent));
+    res.pushKV("txcount", int64_t(rows.size()));
+    res.pushKV("history", std::move(hist));
+    return res;
 },
     };
 }
@@ -3678,6 +3772,7 @@ void RegisterBlockchainRPCCommands(CRPCTable& t)
         {"blockchain", &getblock},
         {"blockchain", &getblockfrompeer},
         {"blockchain", &getblockhash},
+        {"blockchain", &getaddresshistory},
         {"blockchain", &getblockheader},
         {"blockchain", &getchaintips},
         {"blockchain", &getdifficulty},

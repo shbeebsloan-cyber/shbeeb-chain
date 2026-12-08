@@ -91,62 +91,6 @@ def refresh_rounds(cur):
     rounds = new
 
 
-# ---- address history: every confirmed payment into and out of each address. Built by reading the chain once at
-# start (inputs carry the output they spend, getblock verbosity 3), then each new block; a reorg drops the blocks that
-# left the main chain and reads their replacements.
-addr_hist = {}                # address -> [(height, time, txid, blockhash, received sats, sent sats, coinbase)], oldest first
-hist_blocks = []              # hist_blocks[h] = hash of block h as indexed
-hist_lock = threading.Lock()  # readers copy under it; refresh() is the only writer
-
-
-def index_block(h):
-    bh = rpc(MAIN, "getblockhash", h)
-    b = rpc(MAIN, "getblock", bh, 3)
-    rows = []
-    for tx in b["tx"]:
-        delta = {}
-        for i in tx["vin"]:
-            po = i.get("prevout")
-            a = po and po["scriptPubKey"].get("address")
-            if a:
-                delta.setdefault(a, [0, 0])[1] += round(po["value"] * 100_000_000)
-        for o in tx["vout"]:
-            a = o["scriptPubKey"].get("address")
-            if a:
-                delta.setdefault(a, [0, 0])[0] += round(o["value"] * 100_000_000)
-        cb = "coinbase" in tx["vin"][0]
-        rows += [(a, (h, b["time"], tx["txid"], bh, r, sent, cb)) for a, (r, sent) in delta.items()]
-    with hist_lock:
-        for a, row in rows:
-            addr_hist.setdefault(a, []).append(row)
-        hist_blocks.append(bh)
-
-
-def refresh_history(tip, budget=60.0):
-    """Bring the index up to `tip`; stops after `budget` seconds so the rest of refresh() keeps running."""
-    keep = min(len(hist_blocks), tip + 1)
-    while keep > 0 and hist_blocks[keep - 1] != rpc(MAIN, "getblockhash", keep - 1):
-        keep -= 1                                              # this block left the main chain
-    if keep < len(hist_blocks):
-        with hist_lock:
-            del hist_blocks[keep:]
-            for a in list(addr_hist):
-                rows = [r for r in addr_hist[a] if r[0] < keep]
-                if rows:
-                    addr_hist[a] = rows
-                else:
-                    del addr_hist[a]
-    t0 = time.time()
-    while len(hist_blocks) <= tip and time.time() - t0 < budget:
-        index_block(len(hist_blocks))
-
-
-def address_history(a):
-    """(rows newest first, indexed height or -1)."""
-    with hist_lock:
-        return list(reversed(addr_hist.get(a, []))), len(hist_blocks) - 1
-
-
 def refresh():
     """Main network only: the test network's peers are still piped through, but the site doesn't show it."""
     net = MAIN
@@ -186,10 +130,6 @@ def refresh():
             refresh_rounds(s["training"]["round"])
     except Exception:
         pass
-    try:
-        refresh_history(s["height"])
-    except Exception as e:
-        print("address history:", e, flush=True)
 
 
 async def refresher():
@@ -1521,8 +1461,17 @@ def api_address(a):
     return {"address": a, "height": res["height"], "balance": sats(res["total_amount"]),
             "utxos": [{"txid": u["txid"], "vout": u["vout"], "height": u["height"], "amount": sats(u["amount"]),
                        "coinbase": bool(u.get("coinbase"))} for u in sorted(res["unspents"], key=lambda u: -u["height"])[:100]],
-            "history": [{"height": h, "time": t, "txid": txid, "received": r, "sent": sn, "coinbase": cb}
-                        for h, t, txid, bh, r, sn, cb in address_history(a)[0][:100]]}
+            "history": address_history_json(a)}
+
+
+def address_history_json(a):
+    """Newest 100 history rows from the node's address index ([] if it has none)."""
+    try:
+        h = main_rpc("getaddresshistory", a, 100, 0)
+    except NotFound:
+        return []
+    return [{"height": x["height"], "time": x.get("time"), "txid": x["txid"], "received": sats(x["received"]),
+             "sent": sats(x["sent"]), "coinbase": x["coinbase"]} for x in h["history"]]
 
 
 HIST_PAGE = 100
@@ -1531,13 +1480,17 @@ HIST_PAGE = 100
 def page_address(a, page=1):
     res = address_scan(a)
     utxos = sorted(res["unspents"], key=lambda u: -u["height"])
-    hist, upto = address_history(a)
-    received = sum(r[4] for r in hist)
-    sent = sum(r[5] for r in hist)
-    pages = max(1, (len(hist) + HIST_PAGE - 1) // HIST_PAGE)
+    try:
+        hist = main_rpc("getaddresshistory", a, HIST_PAGE, (max(1, page) - 1) * HIST_PAGE)
+    except NotFound:
+        hist = None                                      # this node runs without -addressindex
+    total = hist["txcount"] if hist else 0
+    pages = max(1, (total + HIST_PAGE - 1) // HIST_PAGE)
     page = min(max(1, page), pages)
     rows = []
-    for h, t, txid, bh, r, sn, cb in hist[(page - 1) * HIST_PAGE:page * HIST_PAGE]:
+    for x in (hist or {}).get("history", []):
+        h, t, txid, bh, cb = x["height"], x.get("time", 0), x["txid"], x.get("blockhash", ""), x["coinbase"]
+        r, sn = sats(x["received"]), sats(x["sent"])
         net = r - sn
         sign = "+" if net > 0 else "&minus;" if net < 0 else ""
         rows.append(f'<tr><td><a href="/block/{h}">{h:,}</a></td>'
@@ -1551,9 +1504,10 @@ def page_address(a, page=1):
         pager = (f'<div class=pager>{f"<a href={q(page - 1)}>&larr; Newer</a>" if page > 1 else "<span></span>"}'
                  f'<span class=note>Page {page} of {pages}</span>'
                  f'{f"<a href={q(page + 1)}>Older &rarr;</a>" if page < pages else "<span></span>"}</div>')
-    tip = (stats.get("main") or {}).get("height", upto)
-    building = (f'<p class=note>The history is still being read from the chain (block {max(upto, 0):,} of {tip:,}); '
-                f'reload in a moment.</p>' if upto < tip - 1 else "")
+    tip = (stats.get("main") or {}).get("height", 0)
+    building = ('<p class=note>This node keeps no address index, so there is no history to show.</p>' if hist is None else
+                f'<p class=note>The node is still building its address index (block {hist["height"]:,} of {tip:,}); '
+                f'reload in a moment.</p>' if hist["height"] < tip - 1 else "")
     hist_html = (f'<div class=scrollx><table class=list><tr><th>Block</th><th>When (UTC)</th><th>Transaction</th>'
                  f'<th class=num>Change</th></tr>{"".join(rows)}</table></div>{pager}'
                  if rows else '<p class=note>No confirmed transactions yet.</p>')
@@ -1563,8 +1517,9 @@ def page_address(a, page=1):
                     for u in utxos[:200])
     more = f'<p class=note>Showing the newest 200 of {len(utxos):,}.</p>' if len(utxos) > 200 else ""
     body = (f'<h1 class=page>{html.escape(a)}</h1>'
-            + figs([(amt(sats(res["total_amount"])), "balance"), (amt(received), "received in total"),
-                    (amt(sent), "sent in total"), (f"{len(hist):,}", "transactions")])
+            + figs([(amt(sats(res["total_amount"])), "balance"),
+                    (amt(sats(hist["received"])) if hist else "–", "received in total"),
+                    (amt(sats(hist["sent"])) if hist else "–", "sent in total"), (f"{total:,}" if hist else "–", "transactions")])
             + f'<section><h2>History</h2>{building}{hist_html}</section>'
             f'<section><h2>Unspent outputs ({len(utxos):,})</h2><table class=list><tr><th>Output</th><th>Block</th>'
             f'<th class=num>Amount</th></tr>{urows}</table>{more}'

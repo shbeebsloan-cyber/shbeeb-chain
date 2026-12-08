@@ -13,6 +13,7 @@
 #include <index/coinstatsindex.h>
 #include <index/txindex.h>
 #include <index/txospenderindex.h>
+#include <index/addressindex.h>
 #include <interfaces/chain.h>
 #include <interfaces/echo.h>
 #include <interfaces/init.h>
@@ -409,6 +410,10 @@ static RPCMethod getindexinfo()
 
     if (g_txospenderindex) {
         result.pushKVs(SummaryToJSON(g_txospenderindex->GetSummary(), index_name));
+    }
+
+    if (g_addressindex) {
+        result.pushKVs(SummaryToJSON(g_addressindex->GetSummary(), index_name));
     }
 
     ForEachBlockFilterIndex([&result, &index_name](const BlockFilterIndex& index) {
