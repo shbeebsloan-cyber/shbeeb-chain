@@ -6,9 +6,11 @@ because every partial sum stays below 2^24 (same trick as ShbeebHash); everythin
 same seed and data give bit-identical weights on NVIDIA, AMD, Apple or CPU, and anyone can check a trainer's
 work by replaying a random slice of it and comparing fingerprints.
 
-Model (small, for the protocol; the real model swaps in): next-byte prediction from the previous 8 bytes.
-  bytes -> embedding E[256,64] -> x[512] -> h = relu(x W1 >> S1) [512] -> logits = h W2 [256]
+Models (ARCHS): next-byte prediction from the previous CTX bytes by an integer MLP.
+  byte-v1  bytes -> E[256,64] -> x[512] -> h = relu(x W1 >> 8) [512] -> logits = h W2 [256]        ~410k weights
+  byte-v2  bytes -> E[256,64] -> x[1024] -> relu(. W1) [1024] -> relu(. W2) [1024] -> logits W3   ~2.4M weights
 Weights live as int32 "master" values (scale 2^8); the int8 copy used in the math is clamp(master >> 8).
+Every matrix multiply sums at most 1040 products of two int8 values (1040*127*127 < 2^24), so float32 is exact.
 
   ptrain.py demo                       train, show loss falling, check CPU vs GPU give the same fingerprints
 """
@@ -19,12 +21,19 @@ import time
 
 import numpy as np
 
-CTX, EMB, HID, VOCAB, BATCH = 8, 64, 512, 256, 256
-IN = CTX * EMB
-S1, S2, S3, S4 = 8, 10, 6, 8          # requantization shifts (forward hidden, logits, backward hidden, input grad)
+VOCAB, BATCH = 256, 256
 MASTER = 8                             # master weights carry 8 extra fraction bits
-LR_SHIFT = {"W1": 8, "W2": 10, "E": 7}
-WD_SHIFT = 0                           # optional weight decay (master -= master >> WD_SHIFT); not needed
+# Architectures. HID: hidden layer widths. SF: forward requantization shift per hidden layer; S2: logits shift;
+# SB: backward shift of the hidden gradient per hidden layer; S4: input-gradient shift; LR: learning-rate shift
+# per weight (E, then W1..W{n+1}). byte-v1's numbers are frozen (its history is on chain).
+ARCHS = {
+    "byte-v1": dict(CTX=8, EMB=64, HID=[512], SF=[8], S2=10, SB=[6], S4=8, LR={"E": 7, "W1": 8, "W2": 10}),
+    "byte-v2": dict(CTX=16, EMB=64, HID=[1024, 1024], SF=[9, 10], S2=10, SB=[7, 6], S4=8,
+                    LR={"E": 7, "W1": 8, "W2": 9, "W3": 9}),
+}
+# old names, for byte-v1
+CTX, EMB, HID = 8, 64, 512
+IN = CTX * EMB
 EXP_C = 984625593                      # 2^30 * 2^(-1/8), exact integer (see derive_exp_table)
 MASK64 = (1 << 64) - 1
 
@@ -63,12 +72,20 @@ def clamp8(x):
     return np.clip(x, -127, 127)
 
 
+def shapes(arch):
+    """[(name, shape)] of an architecture's weights, in layer order."""
+    a = ARCHS[arch]
+    dims = [a["CTX"] * a["EMB"]] + a["HID"] + [VOCAB]
+    return [("E", (VOCAB, a["EMB"]))] + [(f"W{i + 1}", (dims[i], dims[i + 1])) for i in range(len(dims) - 1)]
+
+
 class Model:
-    def __init__(self, seed):
+    def __init__(self, seed, arch="byte-v1"):
         def init(name, shape, amp):
             r = splitmix(seed_from(seed, name), int(np.prod(shape)))
             return ((r % np.uint64(2 * amp + 1)).astype(np.int64) - amp).reshape(shape) << MASTER
-        self.m = {"E": init("E", (VOCAB, EMB), 63), "W1": init("W1", (IN, HID), 31), "W2": init("W2", (HID, VOCAB), 31)}
+        self.arch = arch
+        self.m = {k: init(k, shape, 63 if k == "E" else 31) for k, shape in shapes(arch)}
 
     def w(self, name):
         return clamp8(rshift(self.m[name], MASTER))
@@ -82,6 +99,7 @@ class Model:
 
     def copy(self):
         c = Model.__new__(Model)
+        c.arch = self.arch
         c.m = {k: v.copy() for k, v in self.m.items()}
         return c
 
@@ -113,37 +131,53 @@ class Torch:
         return r.cpu().numpy().astype(np.int64)
 
 
-def batch(data, seed, step):
-    pos = splitmix(seed_from(seed, "batch", step), BATCH) % np.uint64(len(data) - CTX - 1)
-    idx = pos.astype(np.int64)[:, None] + np.arange(CTX + 1)
+def batch(data, seed, step, ctx_len=CTX):
+    pos = splitmix(seed_from(seed, "batch", step), BATCH) % np.uint64(len(data) - ctx_len - 1)
+    idx = pos.astype(np.int64)[:, None] + np.arange(ctx_len + 1)
     win = data[idx]
-    return win[:, :CTX], win[:, CTX]
+    return win[:, :ctx_len], win[:, ctx_len]
+
+
+def _forward(model, backend, ctx):
+    """(layer inputs [x, h1, ..], integer logits) for a batch of contexts."""
+    a = ARCHS[model.arch]
+    acts = [model.w("E")[ctx].reshape(BATCH, a["CTX"] * a["EMB"])]          # int8 range
+    for i, sf in enumerate(a["SF"]):
+        acts.append(np.clip(rshift(backend.mm(acts[-1], model.w(f"W{i + 1}")), sf), 0, 127))   # relu + requantize
+    z = rshift(backend.mm(acts[-1], model.w(f"W{len(a['HID']) + 1}")), a["S2"])   # logits, units of 1/8 bit
+    return acts, z
+
+
+def _softmax(z):
+    e = EXP[np.clip(z.max(axis=1, keepdims=True) - z, 0, 255)]                # 2^24 * 2^(-(max - z)/8)
+    return (e << 15) // e.sum(axis=1, keepdims=True)                          # 2^15 scale
 
 
 def step(model, backend, data, seed, n, lr_extra=0):
     """One exact training step (learning rate divided by 2^lr_extra). Returns the (float, display-only) loss."""
-    ctx, target = batch(data, seed, n)
-    E, W1, W2 = model.w("E"), model.w("W1"), model.w("W2")
-    x = E[ctx].reshape(BATCH, IN)                                   # int8 range
-    a1 = backend.mm(x, W1)                                          # |sum| <= 512*127*127 < 2^24
-    h = np.clip(rshift(a1, S1), 0, 127)                             # relu + requantize
-    z = rshift(backend.mm(h, W2), S2)                               # logits, units of 1/8 bit
-    k = np.clip(z.max(axis=1, keepdims=True) - z, 0, 255)
-    e = EXP[k]                                                      # 2^24 * 2^(-(max - z)/8)
-    p = (e << 15) // e.sum(axis=1, keepdims=True)                   # softmax, 2^15 scale
+    a = ARCHS[model.arch]
+    ctx, target = batch(data, seed, n, a["CTX"])
+    acts, z = _forward(model, backend, ctx)
+    p = _softmax(z)
     g = p.copy()
     g[np.arange(BATCH), target] -= 1 << 15                          # d loss / d logits
     d = clamp8(rshift(g, 8))
-    dW2 = backend.mm(h.T, d)                                        # <= 256*127*127
-    dh = backend.mm(d, W2.T) * ((h > 0) & (h < 127))               # <= 256*127*127; no grad where clipped
-    dhq = clamp8(rshift(dh, S3))
-    dW1 = backend.mm(x.T, dhq)
-    dx = clamp8(rshift(backend.mm(dhq, W1.T), S4)).reshape(BATCH * CTX, EMB)
+    nl = len(a["HID"])
+    grads = {}
+    for i in range(nl + 1, 0, -1):                                  # layer i: acts[i-1] @ W{i}
+        W = model.w(f"W{i}")
+        grads[f"W{i}"] = backend.mm(acts[i - 1].T, d)               # <= 256*127*127
+        back = backend.mm(d, W.T)                                   # <= 1040*127*127
+        if i > 1:
+            h = acts[i - 1]
+            d = clamp8(rshift(back * ((h > 0) & (h < 127)), a["SB"][i - 2]))   # no grad where clipped
+        else:
+            dx = clamp8(rshift(back, a["S4"])).reshape(BATCH * a["CTX"], a["EMB"])
     dE = np.zeros_like(model.m["E"])
     np.add.at(dE, ctx.reshape(-1), dx)
-    for name, grad in (("W1", dW1), ("W2", dW2), ("E", dE)):
-        mw = model.m[name]
-        mw = mw - rshift(grad, LR_SHIFT[name] + lr_extra) - (rshift(mw, WD_SHIFT) if WD_SHIFT else 0)
+    grads["E"] = dE
+    for name in ["W" + str(i) for i in range(1, nl + 2)] + ["E"]:
+        mw = model.m[name] - rshift(grads[name], a["LR"][name] + lr_extra)
         model.m[name] = np.clip(mw, -(127 << MASTER), 127 << MASTER)
     # display only: cross-entropy in bits from the integer softmax
     pt = p[np.arange(BATCH), target]
@@ -152,14 +186,10 @@ def step(model, backend, data, seed, n, lr_extra=0):
 
 def score(model, backend, data, seed, batches):
     """Exact held-out score: sum of the model's integer probability (2^15 scale) on the right next byte."""
-    E, W1, W2 = model.w("E"), model.w("W1"), model.w("W2")
     total = 0
     for n in range(batches):
-        ctx, target = batch(data, seed, n)
-        h = np.clip(rshift(backend.mm(E[ctx].reshape(BATCH, IN), W1), S1), 0, 127)
-        z = rshift(backend.mm(h, W2), S2)
-        e = EXP[np.clip(z.max(axis=1, keepdims=True) - z, 0, 255)]
-        p = (e << 15) // e.sum(axis=1, keepdims=True)
+        ctx, target = batch(data, seed, n, ARCHS[model.arch]["CTX"])
+        p = _softmax(_forward(model, backend, ctx)[1])
         total += int(p[np.arange(BATCH), target].sum())
     return total
 
@@ -175,10 +205,17 @@ def to_bytes(model):
     return b"".join(k.encode() + model.m[k].astype("<i4").tobytes() for k in sorted(model.m))
 
 
+def checkpoint_size(arch):
+    return sum(len(k) + 4 * int(np.prod(shape)) for k, shape in shapes(arch))
+
+
 def from_bytes(data):
+    """Model from canonical checkpoint bytes; the architecture is the one whose checkpoint has this size."""
+    arch = next((a for a in ARCHS if checkpoint_size(a) == len(data)), None)
+    assert arch, "not a checkpoint"
     m = Model.__new__(Model)
-    m.m, off = {}, 0
-    for k, shape in (("E", (VOCAB, EMB)), ("W1", (IN, HID)), ("W2", (HID, VOCAB))):
+    m.arch, m.m, off = arch, {}, 0
+    for k, shape in sorted(shapes(arch)):
         assert data[off:off + len(k)] == k.encode(), "not a checkpoint"
         off += len(k)
         n = int(np.prod(shape)) * 4
@@ -193,9 +230,11 @@ def save(model, path):
 
 
 def load(path):
-    m = Model.__new__(Model)
     with np.load(path) as z:
-        m.m = {k: z[k].astype(np.int64) for k in ("E", "W1", "W2")}
+        names = set(z.files)
+        arch = next(a for a in ARCHS if {k for k, _ in shapes(a)} == names)
+        m = Model.__new__(Model)
+        m.arch, m.m = arch, {k: z[k].astype(np.int64) for k in names}
     return m
 
 
@@ -225,9 +264,11 @@ CORPUS_SHA256 = "b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a9
 CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly these bytes
     "v1": (CORPUS_FILE, CORPUS_SHA256),
     "ft-v1": ("corpus-ft-v1.txt", "14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d"),   # fine-tune text: Shbeeb Chain's own docs (MIT)
+    "v2": ("corpus-v2.txt", "cc66ce54eed83c2ebd02299d0de6b84c4b08b7813805eead179c213d89ffd188"),   # Bitcoin Core 32.1 C++ source (MIT); make_corpus_v2.py rebuilds it
 }
 # The automatic schedule (protocol.STAGES): phase -> (corpus, extra learning-rate shift).
-PHASES = [("v1", 0), ("ft-v1", 1)]       # pretrain; then fine-tune at half the learning rate
+PHASES = [("v1", 0), ("ft-v1", 1),       # byte-v1: pretrain; then fine-tune at half the learning rate
+          ("v2", 0), ("ft-v1", 1)]       # byte-v2: the same, on the bigger text
 
 
 def load_corpus(name="v1", path=None):

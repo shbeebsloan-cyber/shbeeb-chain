@@ -7,20 +7,20 @@ HOST=${1:-ubuntu@SEED_HOST}
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 scp -q ~/shbeeb-node/linux-out/shbeebd ~/shbeeb-node/linux-out/shbeeb-cli "$ROOT/contrib/shbeeb/seed/shbeeb-front.py" \
   "$ROOT"/contrib/shbeeb/training/corpus-v1.txt "$ROOT"/contrib/shbeeb/training/corpus-ft-v1.txt \
-  "$ROOT"/dist/shbeeb-mainnet-*.zip "$HOST:/tmp/"
+  "$ROOT"/contrib/shbeeb/training/corpus-v2.txt "$ROOT"/dist/shbeeb-mainnet-*.zip "$HOST:/tmp/"
 ssh "$HOST" 'set -e
 C=~/.shbeeb/shbeeb.conf
 grep -q "^txindex=1" $C || sed -i "s/^\[main\]$/[main]\ntxindex=1/" $C
-sudo systemctl stop shbeebd shbeebd-main
+sudo systemctl stop shbeebd-main      # the test network (shbeebd) is shut down
 cp /tmp/shbeebd /tmp/shbeeb-cli ~/shbeeb-node/bin/
-sudo systemctl start shbeebd shbeebd-main
+sudo systemctl start shbeebd-main
 cp ~/shbeeb-node/front/shbeeb-front.py ~/shbeeb-node/front/shbeeb-front.py.bak
 cp /tmp/shbeeb-front.py ~/shbeeb-node/front/
 mv /tmp/shbeeb-mainnet-*.zip ~/shbeeb-downloads/
 B="$HOME/shbeeb-node/bin/shbeeb-cli -datadir=$HOME/.shbeeb"
-for i in $(seq 1 90); do $B getblockcount >/dev/null 2>&1 && $B -testnet4 getblockcount >/dev/null 2>&1 && break; sleep 2; done
-for net in "" -testnet4; do for f in corpus-v1.txt corpus-ft-v1.txt; do   # this node also brings the training text
-  $B $net importtrainingfile /tmp/$f >/dev/null; done; done
+for i in $(seq 1 90); do $B getblockcount >/dev/null 2>&1 && break; sleep 2; done
+for f in corpus-v1.txt corpus-ft-v1.txt corpus-v2.txt; do   # this node also brings the training text
+  $B importtrainingfile /tmp/$f >/dev/null; done
 sudo systemctl restart shbeeb-front
-echo "main $($B getblockcount) (rules v$($B gettraininginfo | grep -o "\"version\": [0-9]" | grep -o "[0-9]$")), testnet $($B -testnet4 getblockcount)"
+echo "main $($B getblockcount) (rules v$($B gettraininginfo | grep -o "\"version\": [0-9]" | grep -o "[0-9]$"))"
 $B getindexinfo'

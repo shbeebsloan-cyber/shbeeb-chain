@@ -140,6 +140,7 @@ public:
         std::unordered_map<Consensus::DeploymentPos, VersionBitsParameters> version_bits_parameters{};
         std::unordered_map<Consensus::BuriedDeployment, int> activation_heights{};
         std::optional<int> training_v3_height{}; // -testactivationheight=trainingv3@N
+        std::optional<int> training_model2_height{}; // -testactivationheight=trainingmodel2@N
     };
 
     /**

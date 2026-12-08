@@ -117,7 +117,7 @@ def main():
     log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints and training text "
         f"are shared peer to peer by the node ({rpc('listtrainingfiles')['dir']})")
     log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round")
-    last, last_phase = None, None
+    last, last_phase, active = None, None, False
     while True:
         try:
             h = rpc("getblockcount")
@@ -127,10 +127,13 @@ def main():
                 phase = "commit" if off < half else "check"
                 log(f"block {h}: round {e}, {phase} window ({off + 1}/{L})")
                 st = me.ledger.state_for(e)
-                if st["phase"] != last_phase:
-                    last_phase = st["phase"]
+                now_active = st["phase"] < P.stages_for(e, p)
+                if (st["phase"], now_active) != (last_phase, active):
+                    last_phase, active = st["phase"], now_active
+                    waiting = st["phase"] < P.COMPLETE
                     log(f"round {e}: network schedule is at phase {st['phase']} ({P.phase_name(st['phase'])})"
-                        + (" - nothing to train until a next model is added" if st["phase"] >= P.COMPLETE else
+                        + (f" - waiting for its upgrade to activate at block {p['MODEL2']:,}" if not active and waiting
+                           else " - nothing to train until a next model is added" if not active else
                            f"; {st['nscored']} scored rounds, best {st['best']:,}, {st['since']} without progress"
                            f" (switches after {p['MIN']}+ rounds and {p['PATIENCE']} in a row without progress)"))
             # report finished rounds we took part in
@@ -174,7 +177,7 @@ def main():
                         state["reported"].append(k)
                         save()
             # commit early in the round (leave 2 blocks of margin so it confirms inside the window)
-            if e not in me.commits and off <= half - 3 and last_phase is not None and last_phase < P.COMPLETE:
+            if e not in me.commits and off <= half - 3 and active:
                 bal = wrpc("getbalance")
                 need = 0.002 + (p["DEPOSIT"] / P.COIN if P.version_for(e, p) >= 3 else 0)
                 if bal < need:

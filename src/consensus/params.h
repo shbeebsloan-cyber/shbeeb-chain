@@ -139,6 +139,8 @@ struct Params {
     int training_v2_height{0};
     /** First height whose round uses proof-of-training v3 (deposits, escrowed pay, disputes). Default: never. */
     int training_v3_height{std::numeric_limits<int>::max()};
+    /** First height whose round may train the byte-v2 phases of the schedule (node/training.h). Default: never. */
+    int training_model2_height{std::numeric_limits<int>::max()};
     /** v3: minimum commit deposit and dispute bond (burned to OP_RETURN "SHBD", re-issued by the coinbase). */
     CAmount training_deposit{0};
     CAmount training_bond{0};

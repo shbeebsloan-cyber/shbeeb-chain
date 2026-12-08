@@ -49,7 +49,13 @@ more than 1/GAIN is progress. A phase is complete once it has at least MIN score
 in a row without progress. Then the next round starts the next phase from the last model (weights carry over):
   phase 0  pretrain  byte-v1 on corpus-v1 (held-out score on corpus-v1)
   phase 1  finetune  byte-v1 on corpus-ft-v1 at half the learning rate (held-out score on corpus-ft-v1)
-  phase 2  complete  no commits count and no training rewards are paid, until a next model is added to STAGES.
+  phase 2  pretrain  byte-v2 (6x larger) on corpus-v2, from its own fresh model (held-out score on corpus-v2)
+  phase 3  finetune  byte-v2 on corpus-ft-v1 at half the learning rate
+  phase 4  complete  no commits count and no training rewards are paid, until a next model is added to STAGES.
+Phases 2 and 3 exist only for rounds starting at or after PARAMS[...]["MODEL2"] (the byte-v2 upgrade). A network
+that finishes phase 1 earlier waits in phase 2 like in "complete" (nothing trains, nothing is paid) until then.
+When the schedule moves to a phase that trains a different model, the next round starts from that model's fresh
+weights (Model(MODEL_SEEDS[model], model)) instead of the last model.
 """
 import hashlib
 import struct
@@ -67,14 +73,17 @@ COIN = 100_000_000
 NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
-                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10),   # tests: -testactivationheight=trainingv3@N
+                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER),
+    # tests: -testactivationheight=trainingv3@N, -testactivationheight=trainingmodel2@N
 }
-STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune")]   # index = phase; ptrain.PHASES says how to train each
+# index = phase; ptrain.PHASES says how to train each. Frozen: append only, as a coordinated upgrade.
+STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune"), ("byte-v2", "pretrain"), ("byte-v2", "finetune")]
 COMPLETE = len(STAGES)
+MODEL_SEEDS = {"byte-v1": "shbeeb-model-v1", "byte-v2": "shbeeb-model-v2"}   # fresh weights of each model
 SCORE_CAP = 1 << 40             # scores above this count as this in the schedule math (keeps it in 64 bits)
 START_STATE = {"phase": 0, "nscored": 0, "best": 0, "since": 0}
 
@@ -83,9 +92,20 @@ def phase_name(phase):
     return "complete" if phase >= COMPLETE else f"{STAGES[phase][0]} {STAGES[phase][1]}"
 
 
-def advance(state, round_score, p):
-    """State after a round that ran in state["phase"]. round_score is None if nothing was accepted."""
-    if state["phase"] >= COMPLETE or round_score is None:
+def stages_for(e, p):
+    """How many phases of STAGES round e may train (the rest wait for their upgrade's activation height)."""
+    return COMPLETE if e * p["L"] >= p["MODEL2"] else 2
+
+
+def model_of(phase):
+    """The model a phase trains (phases past the end keep the last one)."""
+    return STAGES[min(phase, COMPLETE - 1)][0]
+
+
+def advance(state, round_score, p, nstages=COMPLETE):
+    """State after a round that ran in state["phase"] with nstages phases available. round_score is None if nothing
+    was accepted."""
+    if state["phase"] >= nstages or round_score is None:
         return dict(state)
     s = min(round_score, SCORE_CAP)
     st = dict(state, nscored=state["nscored"] + 1)
@@ -96,7 +116,25 @@ def advance(state, round_score, p):
     if st["nscored"] >= p["MIN"] and st["since"] >= p["PATIENCE"]:
         st = dict(START_STATE, phase=st["phase"] + 1)
     return st
-GENESIS_MODEL_SEED = "shbeeb-model-v1"
+GENESIS_MODEL_SEED = MODEL_SEEDS["byte-v1"]
+_init_fps = {}
+
+
+def init_fp(model):
+    """Fingerprint of a model's fresh weights (the start of its first phase)."""
+    if model not in _init_fps:
+        import ptrain
+        _init_fps[model] = ptrain.Model(MODEL_SEEDS[model], model).fingerprint()
+    return _init_fps[model]
+
+
+def init_model(fp):
+    """The fresh model with fingerprint fp, or None if fp isn't one."""
+    import ptrain
+    for model, seed in MODEL_SEEDS.items():
+        if init_fp(model) == fp:
+            return ptrain.Model(seed, model)
+    return None
 
 
 def subsidy(height, p):
@@ -269,13 +307,9 @@ class Ledger:
         self.chain = rpc("getblockchaininfo")["chain"]
         self.p = PARAMS[self.chain]
         self.rounds = {}
-        self._genesis_fp = None
 
     def genesis_fp(self):
-        if self._genesis_fp is None:
-            import ptrain
-            self._genesis_fp = ptrain.Model(GENESIS_MODEL_SEED).fingerprint()
-        return self._genesis_fp
+        return init_fp("byte-v1")
 
     def block(self, h):
         return self.rpc("getblock", self.rpc("getblockhash", h), 2)
@@ -307,7 +341,7 @@ class Ledger:
             return self.rounds[e]
         base = self.model_for(e)
         start = self.state_for(e)
-        parked = start["phase"] >= COMPLETE
+        parked = start["phase"] >= stages_for(e, self.p)
         nslices = self.p["STEPS"] // self.p["SLICE"]
         ver = version_for(e, self.p)
         prev_v3 = ver == 3 and e >= 1 and version_for(e - 1, self.p) == 3
@@ -415,10 +449,13 @@ class Ledger:
         if len(accepted) > MAX_PAYOUTS:
             accepted = sorted(sorted(accepted, key=lambda t: -score[t])[:MAX_PAYOUTS])   # stable: ties keep txid order
         result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
-        state = advance(start, score[best] if best else None, self.p)
+        state = advance(start, score[best] if best else None, self.p, stages_for(e, self.p))
+        canonical = commits[best]["fps"][-1] if best else base
+        if state["phase"] != start["phase"] and model_of(state["phase"]) != model_of(start["phase"]):
+            canonical = init_fp(model_of(state["phase"]))     # next phase trains another model: start it fresh
         info = {"epoch": e, "version": ver, "phase": start["phase"], "start": start, "state": state, "base": base, "commits": commits, "order": order, "assign": assign,
                 "mid_hash": mid_hash, "result": result, "accepted": accepted,
-                "canonical": commits[best]["fps"][-1] if best else base, "end_hash": end_hash,
+                "canonical": canonical, "end_hash": end_hash,
                 "passed": passed, "jobs": jobs, "scores": scores, "juror_bad": juror_bad,
                 "disputes": disputes, "jury": jury, "good": good}
         info["final_prev"] = self._final(prev, info) if prev_v3 else None

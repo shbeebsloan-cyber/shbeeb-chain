@@ -298,7 +298,7 @@ def model_box():
             f'<p>The shared model every trainer starts from in round {t["round"]:,}. Anyone can download it; '
             f'its fingerprint is recorded on chain, so you can check your copy is the network\'s.</p>'
             f'<p class=mono>{fp}</p>{model_download(fp, "Download current model")}'
-            f'<p class=note>Raw integer weights (tiny byte-level text model, ~410k parameters); its SHA256 is the fingerprint '
+            f'<p class=note>Raw integer weights (byte-level text model: byte-v1 ~410k weights, byte-v2 ~2.4M); its SHA256 is the fingerprint '
             f'above. Load it with <code>ptrain.from_bytes()</code> from the <code>trainer</code> folder in any download '
             f'package. Every node keeps a copy and passes it to its peers; this page just shows this node&rsquo;s. '
             f'<a href="/round/{t["round"]}">This round&rsquo;s trainers</a></p></div>')
@@ -343,6 +343,10 @@ def schedule_text(t):
     sc, rule = t["schedule"], t.get("rule") or {}
     if sc["name"] == "complete":
         return "complete &middot; waiting for the next model"
+    if sc.get("active") is False:
+        h = rule.get("model2_height")
+        return (f'{html.escape(sc["name"])} &middot; byte-v1 is done; the bigger model starts training at block '
+                f'{h:,}' if h else f'{html.escape(sc["name"])} &middot; waiting for its upgrade to activate')
     return (f'{html.escape(sc["name"])} &middot; {sc["scored_rounds"]} scored round{"s" if sc["scored_rounds"] != 1 else ""}, '
             f'{sc["rounds_without_progress"]} without progress (moves on after {rule.get("min_rounds", "?")}+ rounds and '
             f'{rule.get("patience", "?")} in a row without progress)')
@@ -798,6 +802,10 @@ PC and a Linux server produce bit-for-bit identical results.</p></div><div>
 improving, the network switches from pretraining to fine-tuning (same weights, a focused text set, half the
 learning rate), and when that levels off it moves on to the next model in the schedule. No vote or developer
 key is involved: every node reaches the same answer from the chain.</p>
+<p><b>The models.</b> First <i>byte-v1</i> (about 410 thousand weights, trained on Bitcoin Core&rsquo;s
+documentation), then <i>byte-v2</i>: about 2.4 million weights, two hidden layers and twice the context, trained
+on Bitcoin Core&rsquo;s C++ source (8 MB) and then fine-tuned like byte-v1. byte-v2 starts from fresh weights and
+can train from block 2,400 on; if byte-v1 finishes earlier the network waits for that block.</p>
 <p><b>From block 1,800: deposits and disputes.</b> Each training commit puts down a 10 SHBC deposit, and a
 round&rsquo;s pay arrives two rounds later instead of one. In between, anyone can dispute a commit for a 1 SHBC
 bond; a jury of the next round&rsquo;s trainers replays it. Honest trainers get their deposit back with their

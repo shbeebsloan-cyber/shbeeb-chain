@@ -65,9 +65,9 @@ void Save(BlockManager& blockman, const uint256& end, const uint256& canonical, 
 }
 
 /** Mirrors advance(). round_score is nullopt when nothing was accepted. */
-TrainingState Advance(const TrainingState& in, std::optional<uint64_t> round_score, const Consensus::Params& p)
+TrainingState Advance(const TrainingState& in, std::optional<uint64_t> round_score, const Consensus::Params& p, int nstages)
 {
-    if (in.phase >= TRAINING_STAGES || !round_score) return in;
+    if (in.phase >= nstages || !round_score) return in;
     const uint64_t s = std::min(*round_score, TRAINING_SCORE_CAP);
     TrainingState st = in;
     ++st.nscored;
@@ -225,6 +225,10 @@ uint64_t ModBE(const std::vector<unsigned char>& bytes, uint64_t m)
 }
 
 uint256 GenesisModel(const Consensus::Params& p) { return p.training_genesis_model; }
+uint256 ModelInit(int model, const Consensus::Params& p)
+{
+    return model == 0 ? GenesisModel(p) : uint256::FromHex(TRAINING_MODELS[model].init_fp).value();
+}
 
 uint256 Sha256(const std::vector<unsigned char>& b)
 {
@@ -316,7 +320,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
     r.state = start;
     r.canonical = base;
     r.complete = tip->nHeight >= (e + 1) * L - 1;
-    const bool parked = start.phase >= TRAINING_STAGES; // schedule complete: no commits count, nothing is paid
+    const bool parked = start.phase >= TrainingStagesFor(e, p); // complete (or waiting): no commits count, nothing is paid
     const CScript deposit_script = TrainingDepositScript();
     std::map<std::pair<std::string, uint32_t>, std::vector<Msg>> verdicts; // by input 0 outpoint
     std::vector<std::pair<std::string, TrainingDispute>> dispute_list;    // (target, dispute) in chain order
@@ -486,7 +490,10 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
         std::sort(r.accepted.begin(), r.accepted.end());
     }
     r.canonical = best ? r.commits[*best].fps.back() : base;
-    r.state = Advance(start, best ? std::optional{best_score} : std::nullopt, p);
+    r.state = Advance(start, best ? std::optional{best_score} : std::nullopt, p, TrainingStagesFor(e, p));
+    if (r.state.phase != start.phase && TrainingModelOf(r.state.phase) != TrainingModelOf(start.phase)) {
+        r.canonical = ModelInit(TrainingModelOf(r.state.phase), p); // the next phase trains another model: fresh weights
+    }
     if (prev_v3 && prev && prev->level >= 1) r.final_prev = Final(*prev, r);
     return r;
 }
@@ -498,8 +505,17 @@ const char* TrainingPhaseName(int phase)
     switch (phase) {
     case 0: return "byte-v1 pretrain";
     case 1: return "byte-v1 finetune";
+    case 2: return "byte-v2 pretrain";
+    case 3: return "byte-v2 finetune";
     default: return "complete";
     }
+}
+
+int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0, TRAINING_STAGES - 1)]; }
+
+int TrainingStagesFor(int epoch, const Consensus::Params& p)
+{
+    return int64_t{epoch} * p.training_epoch >= p.training_model2_height ? TRAINING_STAGES : 2;
 }
 
 int TrainingVersion(int epoch, const Consensus::Params& p)
@@ -590,10 +606,11 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
     const int e = tip->nHeight / p.training_epoch;
     for (int k = std::max(0, e - 1); k <= e; ++k) {
         const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
-        out[r.base] = TRAINING_CHECKPOINT_SIZE;
-        if (r.complete) out[r.canonical] = TRAINING_CHECKPOINT_SIZE;
+        const uint32_t size = TRAINING_MODELS[TrainingModelOf(r.start.phase)].checkpoint_size;
+        out[r.base] = size;
+        if (r.complete) out[r.canonical] = TRAINING_MODELS[TrainingModelOf(r.state.phase)].checkpoint_size;
         for (const auto& [_, c] : r.commits) {
-            for (const uint256& fp : c.fps) out[fp] = TRAINING_CHECKPOINT_SIZE;
+            for (const uint256& fp : c.fps) out[fp] = size;
         }
     }
     return out;

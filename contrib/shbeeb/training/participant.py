@@ -132,12 +132,12 @@ class Participant:
         """Train round e and post the commit. Returns its txid, or None once the schedule is complete."""
         p = self.ledger.p
         phase = self.ledger.state_for(e)["phase"]
-        if phase >= P.COMPLETE:
+        if phase >= P.stages_for(e, p):
             return None
         ver = P.version_for(e, p)
         v2 = ver >= 2
         base_fp = self.ledger.model_for(e)
-        model = self.store.get(base_fp) if base_fp != self.ledger.genesis_fp() else ptrain.Model(P.GENESIS_MODEL_SEED)
+        model = P.init_model(base_fp) or self.store.get(base_fp)    # a model's first round starts from fresh weights
         self.store.put(model)
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
@@ -174,7 +174,7 @@ class Participant:
             return True, 1, os.urandom(32).hex()
         start_fp = info["base"] if s == 0 else c["fps"][s - 1]
         try:
-            model = self.store.get(start_fp)
+            model = P.init_model(start_fp) or self.store.get(start_fp)
         except LookupError:
             return False, 0, None                           # checkpoints withheld: fail
         reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],

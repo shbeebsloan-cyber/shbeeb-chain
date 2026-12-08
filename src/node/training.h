@@ -60,24 +60,42 @@ inline CScript TrainingDepositScript() { return CScript() << OP_RETURN << std::v
  * score is the next model's score (rounds with nothing accepted don't count). A phase ends once it has at least
  * training_plateau_min scored rounds and training_plateau_patience in a row that didn't beat the phase's best by
  * more than 1/training_plateau_gain; the next round starts the next phase from the last model.
- * Phases: 0 byte-v1 pretrain, 1 byte-v1 finetune, 2 complete (commits ignored, no training rewards).
+ * Phases: 0 byte-v1 pretrain, 1 byte-v1 finetune, 2 byte-v2 pretrain, 3 byte-v2 finetune, 4 complete (commits
+ * ignored, no training rewards). Phases 2-3 only train in rounds starting at or after training_model2_height
+ * (TrainingStagesFor); a network that gets there earlier waits as if complete. When the schedule moves to a phase
+ * that trains another model, the next round starts from that model's fresh weights (TRAINING_MODELS init_fp).
  */
-static constexpr int TRAINING_STAGES{2};
+static constexpr int TRAINING_STAGES{4};
+/** The models the schedule trains: fingerprint of their fresh weights (byte-v1's is the chain's
+ *  training_genesis_model) and their exact checkpoint size. */
+struct TrainingModel {
+    const char* init_fp;
+    uint32_t checkpoint_size;
+};
+static constexpr TrainingModel TRAINING_MODELS[]{
+    {nullptr, 1638405},                                                              // byte-v1, ~410k weights
+    {"16875111a3eaa5859e675ab377db68dcef93c52bb86586b6a0f292398db13065", 9502727},  // byte-v2, ~2.4M weights
+};
+/** Model index each phase trains (phases past the end keep the last one); mirrors protocol.model_of. */
+static constexpr int TRAINING_STAGE_MODEL[TRAINING_STAGES]{0, 0, 1, 1};
+int TrainingModelOf(int phase);
+/** How many phases round `epoch` may train (mirrors protocol.stages_for). */
+int TrainingStagesFor(int epoch, const Consensus::Params& p);
 static constexpr uint64_t TRAINING_SCORE_CAP{uint64_t{1} << 40};
 const char* TrainingPhaseName(int phase);
 
-/** Files the network shares peer to peer (node/blobs.h), named by SHA256: the training text of each phase
- *  (index = phase; must match ptrain.CORPORA/PHASES) and byte-v1 checkpoints (exact size, so a commit can't make
- *  nodes download anything bigger). */
+/** Files the network shares peer to peer (node/blobs.h), named by SHA256: the training texts (must match
+ *  ptrain.CORPORA) and checkpoints (exact size of the round's model, so a commit can't make nodes download
+ *  anything bigger). */
 struct TrainingText {
     const char* sha256;
     uint32_t size;
 };
-static constexpr TrainingText TRAINING_TEXT[TRAINING_STAGES]{
+static constexpr TrainingText TRAINING_TEXT[]{
     {"b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a98", 404479},  // corpus-v1
     {"14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d", 22140},   // corpus-ft-v1
+    {"cc66ce54eed83c2ebd02299d0de6b84c4b08b7813805eead179c213d89ffd188", 8064944}, // corpus-v2
 };
-static constexpr uint32_t TRAINING_CHECKPOINT_SIZE{1638405};
 
 struct TrainingState {
     int phase{0};

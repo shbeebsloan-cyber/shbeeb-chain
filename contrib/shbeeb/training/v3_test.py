@@ -236,7 +236,7 @@ def main():
 
         # ---- until the schedule completes; the first parked round still makes the round before it final
         e = R4
-        while ledger.state_for(e)["phase"] < P.COMPLETE:
+        while ledger.state_for(e)["phase"] < P.stages_for(e, ledger.p):
             assert e < R4 + 6, "schedule never completed"
             train(e)
             check(e, {})

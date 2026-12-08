@@ -33,9 +33,23 @@ Nobody decides when a model is "done": every node measures it from chain data an
   0. `byte-v1 pretrain`: corpus-v1 (Bitcoin Core docs), normal learning rate, held-out score on corpus-v1.
   1. `byte-v1 finetune`: same weights, corpus-ft-v1 (Shbeeb Chain's own docs, frozen copy, sha256 pinned in
      `ptrain.CORPORA`), half the learning rate, held-out score on corpus-ft-v1.
-  2. `complete`: commits are ignored and no training rewards are paid (the whole subsidy goes to the miner) until
-     a next model is added to the schedule. Adding one is a coordinated upgrade (new training code), activated at
-     a height like v2 was.
+  2. `byte-v2 pretrain`: the next, larger model (`ptrain.ARCHS["byte-v2"]`: 16-byte context, two 1024-wide
+     hidden layers, ~2.4M weights vs byte-v1's ~410k; checkpoints 9,502,727 bytes) on corpus-v2 (Bitcoin Core 32.1's
+     C++ source, 8 MB, MIT; `make_corpus_v2.py` rebuilds it byte for byte). It starts from its own fresh weights
+     (`Model("shbeeb-model-v2", "byte-v2")`, fingerprint `16875111…3065`), not from byte-v1.
+  3. `byte-v2 finetune`: same weights, corpus-ft-v1, half the learning rate.
+  4. `complete`: commits are ignored and no training rewards are paid (the whole subsidy goes to the miner) until
+     a next model is added to the schedule.
+- **Adding a model** is a coordinated upgrade: append its phases to `STAGES`/`PHASES`/`TRAINING_STAGE_MODEL`, give
+  them an activation height, and ship new nodes and trainers before it. byte-v2's is `MODEL2` /
+  `training_model2_height` = block 2,400 (round 40) on main and testnet; regtest: `-testactivationheight=trainingmodel2@N`.
+  Before it, a round may only train phases 0-1 (`stages_for`); a network that finishes byte-v1 earlier waits in
+  phase 2 exactly like `complete` (old nodes see the same thing, so there is no split until activation).
+  When the schedule moves into a phase that trains a different model, the round's next model is that model's fresh
+  weights instead of the winning commit's.
+- **byte-v2 numbers** (CPU, 4,200 steps = 7 rounds on corpus-v2): held-out 2.38 bits/byte vs byte-v1's 2.45 and a
+  14% higher score, and the gap grows with training; ~14 steps/s on a 10-core Mac CPU, so a round's 600 steps take
+  under a minute. Every matmul sums at most 1,024 int8 products, so float32 GPUs stay exact (checked on Apple MPS).
 - **State** (`phase, scored rounds, best, since`) is part of each finished round; the node saves it next to the
   round's model in `blocks/training_rounds.txt` so restarts don't re-read the chain.
 - **Caveat**: scores come from checkers. A trainer with a majority of colluding checkers could inflate scores to

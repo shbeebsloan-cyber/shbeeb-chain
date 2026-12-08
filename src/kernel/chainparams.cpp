@@ -103,6 +103,7 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         }
     }
     if (opts.training_v3_height) consensus.training_v3_height = *opts.training_v3_height;
+    if (opts.training_model2_height) consensus.training_model2_height = *opts.training_model2_height;
 
     for (const auto& [deployment_pos, version_bits_params] : opts.version_bits_parameters) {
         consensus.vDeployments[deployment_pos].nStartTime = version_bits_params.start_time;
@@ -144,6 +145,7 @@ public:
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.training_v2_height = 0;               // v2 from the start (no trainer could afford a ticket before block 101)
         consensus.training_v3_height = 1800;            // v3 (deposits, disputes) from round 30
+        consensus.training_model2_height = 2400;        // byte-v2 phases may train from round 40
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -321,6 +323,7 @@ public:
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.training_v2_height = 360;             // round 6; rounds 0-5 used v1
         consensus.training_v3_height = 1800;            // v3 (deposits, disputes) from round 30
+        consensus.training_model2_height = 2400;        // byte-v2 phases may train from round 40
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
 
@@ -519,6 +522,7 @@ public:
         consensus.training_genesis_model = uint256{"607520611571fa9944c935389b20c2fc2148b9e5c5d8f3d2b4ec5903e1efa22b"};
         consensus.training_v2_height = 0;
         consensus.training_v3_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingv3@N
+        consensus.training_model2_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingmodel2@N
         consensus.training_deposit = 1 * COIN;
         consensus.training_bond = COIN / 10;
         consensus.training_plateau_min = 2;             // tests run through every phase in a few rounds

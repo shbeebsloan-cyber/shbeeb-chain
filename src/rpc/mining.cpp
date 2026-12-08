@@ -744,21 +744,23 @@ static RPCMethod gettraininginfo()
     out.pushKV("length", p.training_epoch);
     out.pushKV("version", node::TrainingVersion(epoch, p));
     out.pushKV("complete", r.complete);
-    auto state_obj = [](const node::TrainingState& st) {
+    auto state_obj = [&](const node::TrainingState& st, int e) {
         UniValue o(UniValue::VOBJ);
         o.pushKV("phase", st.phase);
         o.pushKV("name", node::TrainingPhaseName(st.phase));
+        o.pushKV("active", st.phase < node::TrainingStagesFor(e, p)); // false: complete, or waiting for an upgrade
         o.pushKV("scored_rounds", st.nscored);
         o.pushKV("best_score", st.best);
         o.pushKV("rounds_without_progress", st.since);
         return o;
     };
-    out.pushKV("schedule", state_obj(r.start));
-    out.pushKV("schedule_after", state_obj(r.state));
+    out.pushKV("schedule", state_obj(r.start, epoch));
+    out.pushKV("schedule_after", state_obj(r.state, epoch + 1));
     UniValue rule(UniValue::VOBJ);
     rule.pushKV("min_rounds", p.training_plateau_min);
     rule.pushKV("patience", p.training_plateau_patience);
     rule.pushKV("gain", p.training_plateau_gain);
+    if (p.training_model2_height < std::numeric_limits<int>::max()) rule.pushKV("model2_height", p.training_model2_height);
     out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());
