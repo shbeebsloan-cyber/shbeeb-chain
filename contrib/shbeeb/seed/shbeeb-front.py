@@ -394,14 +394,19 @@ def layout(title, body, active="", refresh=False, wide_title=None, script=False)
     meta = "<meta http-equiv=refresh content=60>" if refresh else ""
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{html.escape(wide_title or title + " · Shbeeb Coin")}</title>
-<meta name=description content="Shbeeb Coin: a Bitcoin-style currency whose miners train an open AI model.">{meta}
+<meta name=description content="Shbeeb Coin (SHBC): a GPU-mined, Bitcoin-style currency whose miners also train an open AI model together. Wallets, explorer, mining guide.">{meta}
+<link rel=canonical href="{COIN_SITE}{PAGE_PATH.get()}"><meta property=og:type content=website><meta property=og:site_name content="Shbeeb Coin">
+<meta property=og:title content="{html.escape(wide_title or title + " · Shbeeb Coin")}"><meta property=og:url content="{COIN_SITE}{PAGE_PATH.get()}">
+<meta property=og:description content="A GPU-mined currency whose miners train an open AI model together."><meta name=twitter:card content=summary>
 <style>{CSS}</style></head><body><div class=wrap>
 <header><a class=brand href="/">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a><nav>{nav}</nav></header>
 {body}
 <footer><div class=fcols><div><b>Shbeeb Coin</b><br>Experimental software without a security review. SHBC has no
 promised value; mine it because it's interesting.</div><div><b>Site</b><br>{" &middot; ".join(f'<a href="{u}">{n}</a>' for u, n in NAV)}</div>
 <div><b>This server</b><br>A seed node: an ordinary Shbeeb node that new nodes contact first. Main network only.
-Numbers update every 20 seconds. <a href="/api/status">JSON</a></div></div></footer>
+Numbers update every 20 seconds. <a href="/api/status">JSON</a></div>
+<div><b>Also from Shbeeb</b><br><a href="https://sloanshbeeb.com/ai.html">Shbeeb AI</a> (spend SHBC on AI credits) &middot;
+<a href="https://shbeebpool.com/">Shbeeb Pool</a> (Bitcoin mining) &middot; <a href="https://github.com/shbeebsloan-cyber/shbeeb-chain">Source code</a></div></div></footer>
 </div>{'<script src="/copy.js?v=2" defer></script>' if script else ""}</body></html>"""
 
 
@@ -1064,7 +1069,7 @@ See <a href="/training">proof of training</a>.</p></div></div></section>
 <p class=note>Your node finds the network on its own through this seed. To add it by hand, put this line in
 <code>shbeeb.conf</code>: <code>addnode=16.58.177.144:9733</code></p>
 <p class=note>More projects, including the Shbeeb AI desktop app and web chat, are at
-<a href="https://sloan-shbeeb.tail4a894c.ts.net/projects.html">sloan-shbeeb</a>.</p></section>"""
+<a href="https://sloanshbeeb.com/ai.html">sloanshbeeb.com</a>.</p></section>"""
     return layout("Start mining", body, "/mine", script=True)
 
 
@@ -1143,7 +1148,7 @@ def page_api():
 No key needed; responses allow any origin. Please stay under about {EXPLORER_PER_MIN} explorer and {WALLET_PER_MIN}
 wallet requests a minute.</p>
 <table class=list><tr><th>Method</th><th>Path</th><th>Returns</th></tr>{rows}</table>
-<p class=note>Example: <code>curl -s https://sloan-shbeeb.tail4a894c.ts.net/coin/api/status</code></p></section>"""
+<p class=note>Example: <code>curl -s https://shbeebcoin.com/api/status</code></p></section>"""
     return layout("API", body, "/api")
 
 
@@ -1689,6 +1694,8 @@ async def proxy_to(target, data, reader, writer):
     up_w.write(data)
     await asyncio.gather(pipe(reader, up_w), pipe(up_r, writer))
 BASE = contextvars.ContextVar("BASE", default="")
+PAGE_PATH = contextvars.ContextVar("PAGE_PATH", default="/")
+COIN_SITE = "https://shbeebcoin.com"
 LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 
 
@@ -1823,8 +1830,16 @@ async def serve_http(first, reader, writer):
             out = respond("200 OK" if res[0] == "200" else "404 Not Found", res[1].encode())
     elif path in PAGES or (path.endswith("/") and path[:-1] in PAGES):
         key = path if path in PAGES else path[:-1]
+        PAGE_PATH.set(key)
         out = respond("200 OK", (await asyncio.to_thread(PAGES[key][0])).encode(),
                       csp=SCRIPT_CSP if key in SCRIPT_PAGES else None)
+    elif path == "/robots.txt":
+        out = respond("200 OK", f"User-agent: *\nDisallow: /api/\nDisallow: /search\nAllow: /\n\nSitemap: {COIN_SITE}/sitemap.xml\n".encode(),
+                      "text/plain; charset=utf-8")
+    elif path == "/sitemap.xml":
+        locs = "".join(f"<url><loc>{COIN_SITE}{p}</loc></url>" for p in sorted(PAGES) + ["/explorer", "/wallet/"])
+        out = respond("200 OK", ('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                                 + locs + "</urlset>").encode(), "application/xml")
     elif path == "/copy.js":
         out = respond("200 OK", COPY_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
     elif path == "/api/chain":
