@@ -1666,6 +1666,28 @@ def explore(path, query):
 # The same site is also served under a path prefix (e.g. /coin on the Sloan Shbeeb site, through Tailscale Funnel):
 # requests under it are handled as if at the root, and every site-relative link in the page gets the prefix back.
 BASES = ("/coin",)
+# Public domains. The AI site lives on its own domain; the coin site answers everything else
+# (its own domain, the bare IP, the Tailscale address).
+AI_HOSTS = ("sloanshbeeb.com", "www.sloanshbeeb.com")
+COIN_HOST = "shbeebcoin.com"
+TLS_HOSTS = set()        # domains with an HTTPS certificate (filled by tls_context)
+
+
+def request_host(data):
+    m = re.search(rb"\r\nHost:[ \t]*([A-Za-z0-9.-]{1,253})(?::\d+)?[ \t]*\r\n", data, re.I)
+    return m.group(1).decode().lower().rstrip(".") if m else ""
+
+
+async def proxy_to(target, data, reader, writer):
+    """Passes the whole HTTP exchange to a local web server (streams both ways, so live updates work)."""
+    host, port = target.rsplit(":", 1)
+    try:
+        up_r, up_w = await asyncio.open_connection(host, int(port))
+    except OSError:
+        writer.write(respond("502 Bad Gateway", b"the site is restarting, try again in a moment\n", "text/plain"))
+        return
+    up_w.write(data)
+    await asyncio.gather(pipe(reader, up_w), pipe(up_r, writer))
 BASE = contextvars.ContextVar("BASE", default="")
 LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 
@@ -1732,6 +1754,17 @@ async def serve_http(first, reader, writer):
             writer.write(respond("200 OK", open(f, "rb").read(), "text/plain"))
         else:
             writer.write(respond("404 Not Found", b"no such token\n", "text/plain"))
+        return
+    host = request_host(data)
+    secure = writer.get_extra_info("sslcontext") is not None
+    canonical = AI_HOSTS[0] if host in AI_HOSTS else COIN_HOST if host in (COIN_HOST, "www." + COIN_HOST) else None
+    if canonical and ((host != canonical) or (not secure and canonical in TLS_HOSTS)):
+        scheme = "https" if canonical in TLS_HOSTS else "http"
+        target = f"{scheme}://{canonical}{path}" + (f"?{query}" if query else "")
+        writer.write(respond("301 Moved Permanently", b"", "text/plain", f"Location: {target}\r\n"))
+        return
+    if canonical == AI_HOSTS[0]:
+        await proxy_to(ARGS.ai_upstream, data, reader, writer)
         return
     for base in BASES:
         if path == base or path.startswith(base + "/"):
@@ -1890,14 +1923,36 @@ async def handle(reader, writer):
 
 
 def tls_context():
-    """TLS for --tls-listen, from --tls-cert/--tls-key; None until the certificate exists."""
-    if not (ARGS.tls_listen and ARGS.tls_cert and os.path.isfile(ARGS.tls_cert)):
+    """TLS for --tls-listen: one certificate per domain from --tls-sites/<domain>/ (picked by SNI), plus the
+    older single --tls-cert/--tls-key. None until at least one certificate exists."""
+    if not ARGS.tls_listen:
         return None
     import ssl
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(ARGS.tls_cert, ARGS.tls_key)
-    return ctx
+
+    def make(cert, key):
+        c = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        c.minimum_version = ssl.TLSVersion.TLSv1_2
+        c.load_cert_chain(cert, key)
+        return c
+    by_host = {}
+    if ARGS.tls_sites and os.path.isdir(ARGS.tls_sites):
+        for name in sorted(os.listdir(ARGS.tls_sites)):
+            cert, key = (os.path.join(ARGS.tls_sites, name, f) for f in ("fullchain.pem", "privkey.pem"))
+            if os.path.isfile(cert) and os.path.isfile(key):
+                by_host[name] = by_host["www." + name] = make(cert, key)
+                TLS_HOSTS.add(name)
+    default = None
+    if ARGS.tls_cert and os.path.isfile(ARGS.tls_cert):
+        default = make(ARGS.tls_cert, ARGS.tls_key)
+        TLS_HOSTS.add(AI_HOSTS[0])          # the older single certificate is sloanshbeeb.com's
+    default = default or next(iter(by_host.values()), None)
+    if default and by_host:
+        def pick(sslobj, server_name, _ctx):
+            if server_name and server_name.lower() in by_host:
+                sslobj.context = by_host[server_name.lower()]
+        for c in {id(c): c for c in [default, *by_host.values()]}.values():
+            c.sni_callback = pick
+    return default
 
 
 async def main():
@@ -1923,6 +1978,8 @@ if __name__ == "__main__":
     ap.add_argument("--tls-listen", help="also serve HTTPS here, e.g. 172.26.3.59:8443 (port 443 is redirected to it)")
     ap.add_argument("--tls-cert", help="certificate chain (PEM); HTTPS starts once this file exists")
     ap.add_argument("--tls-key", help="private key (PEM)")
+    ap.add_argument("--tls-sites", help="folder with one <domain>/fullchain.pem + privkey.pem per HTTPS domain")
+    ap.add_argument("--ai-upstream", default="127.0.0.1:8789", help="local web server for the Shbeeb AI site (sloanshbeeb.com)")
     ap.add_argument("--acme-dir", help="webroot for Let's Encrypt HTTP-01 tokens (certbot --webroot -w DIR)")
     ARGS = ap.parse_args()
     asyncio.run(main())

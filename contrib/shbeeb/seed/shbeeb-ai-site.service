@@ -1,0 +1,14 @@
+[Unit]
+Description=Shbeeb AI website (sloanshbeeb.com): static site + account/chat service
+After=network.target shbeeb-account.service
+
+[Service]
+User=ubuntu
+ExecStart=/usr/bin/node /home/ubuntu/shbeeb-node/front/ai-site.js --listen 127.0.0.1:8789 --root /var/www/sloanshbeeb --service 127.0.0.1:8787
+Restart=always
+RestartSec=3
+ProtectSystem=strict
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
