@@ -145,6 +145,8 @@ struct Params {
     int training_ladder_height{std::numeric_limits<int>::max()};
     /** First height whose round's next model is the exact average of every accepted commit (node/training.h). */
     int training_merge_height{std::numeric_limits<int>::max()};
+    /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
+    int training_transformer_height{std::numeric_limits<int>::max()};
     /** v3: minimum commit deposit and dispute bond (burned to OP_RETURN "SHBD", re-issued by the coinbase). */
     CAmount training_deposit{0};
     CAmount training_bond{0};

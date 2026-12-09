@@ -12,8 +12,9 @@ coinbase pays the round's verified trainers.
 Later rounds (everyone honest) run the automatic schedule: byte-v1 pretrain and fine-tune, then a wait for the
 byte-v2 upgrade's activation (round MODEL2_ROUND), then byte-v2 (the 6x larger model, from fresh weights) pretrain
 and fine-tune, then a wait for the model ladder's activation (round LADDER_ROUND), then byte-v3, byte-v4 and byte-v5
-(each from its own fresh weights, on corpus-v3), then byte-v5's never-ending continual phases (the test stops once
-the first continual phase has ended and the second, on the next text, has started).
+(each from its own fresh weights, on corpus-v3), then (from round TRANSFORMER_ROUND) tok-t1, the first transformer,
+on corpus-v3 as word tokens, then tok-t1's never-ending continual phases (the test stops once the first continual
+phase has ended and the second, on the next text, has started).
 Also: payouts in the next round's coinbases, the model improves, the node's ledger matches the reference in every
 round, a block that skips the trainers is rejected, and the node's own miner pays them.
 
@@ -42,7 +43,8 @@ import ptrain as P_TRAIN        # noqa: E402
 
 RPCPORT, P2PPORT = 29752, 29753
 MODEL2_ROUND = 15               # byte-v2 phases may train from this round (regtest rounds are 12 blocks)
-LADDER_ROUND = 26               # the model ladder (byte-v3..v5, continual) may train from this round
+LADDER_ROUND = 26               # the model ladder (byte-v3..v5) may train from this round
+TRANSFORMER_ROUND = 30          # tok-t1 and the continual phases may train from this round
 
 
 def rpc_for(datadir, wallet=None):
@@ -103,6 +105,7 @@ def main():
     d = tempfile.mkdtemp(prefix="shbeeb-pot-")
     P.PARAMS["regtest"]["MODEL2"] = MODEL2_ROUND * P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["LADDER"] = LADDER_ROUND * P.PARAMS["regtest"]["L"]
+    P.PARAMS["regtest"]["TRANSFORMER"] = TRANSFORMER_ROUND * P.PARAMS["regtest"]["L"]
     rpc = rpc_for(d)
 
     def restart():
@@ -110,7 +113,8 @@ def main():
         node = subprocess.Popen([os.path.join(a.bin, "shbeebd"), f"-datadir={d}", "-regtest", f"-rpcport={RPCPORT}",
                                  f"-port={P2PPORT}", "-listen=0", "-fallbackfee=0.0001", "-printtoconsole=0",
                                  f"-testactivationheight=trainingmodel2@{P.PARAMS['regtest']['MODEL2']}",
-                                 f"-testactivationheight=trainingladder@{P.PARAMS['regtest']['LADDER']}"])
+                                 f"-testactivationheight=trainingladder@{P.PARAMS['regtest']['LADDER']}",
+                                 f"-testactivationheight=trainingtransformer@{P.PARAMS['regtest']['TRANSFORMER']}"])
         for _ in range(120):
             try:
                 rpc("getblockcount")
@@ -180,7 +184,7 @@ def main():
                 print(f"  block {h} coinbase pays round {e - 1}'s {len(prev['accepted'])} accepted trainers "
                       f"{each / P.COIN} SHBC each")
             if phase >= P.stages_for(e, ledger.p):            # its upgrade isn't active yet: wait
-                upgrade = MODEL2_ROUND if phase < 4 else LADDER_ROUND
+                upgrade = MODEL2_ROUND if phase < 4 else LADDER_ROUND if phase < 7 else TRANSFORMER_ROUND
                 assert all(p.train_and_commit(e, urls) is None for p in people.values())
                 mine_to((e + 1) * L - 1)
                 info = ledger.round(e)
@@ -250,10 +254,11 @@ def main():
         mine_to(e * L)                                           # round e's first block: the round has started
         if node_rules:
             nv = rpc("gettraininginfo", e)
-            assert nv["schedule"]["name"] == P.phase_name(P.CONTINUAL + 1) == "byte-v5 continual 2", nv["schedule"]
+            assert nv["schedule"]["name"] == P.phase_name(P.CONTINUAL + 1) == "tok-t1 continual 2", nv["schedule"]
             assert nv["schedule"]["active"] and nv["schedule_rule"]["ladder_height"] == LADDER_ROUND * L, nv
-        print(f"phases by round: {seen} (0-1 byte-v1, 2-3 byte-v2, 4-6 the ladder byte-v3/v4/v5, {P.CONTINUAL} byte-v5 "
-              f"continual 1, now continual 2) - switched automatically, waited for activations at rounds {sorted(waited)}")
+            assert nv["schedule_rule"]["transformer_height"] == TRANSFORMER_ROUND * L, nv
+        print(f"phases by round: {seen} (0-1 byte-v1, 2-3 byte-v2, 4-6 the ladder byte-v3/v4/v5, 7 tok-t1, "
+              f"{P.CONTINUAL} tok-t1 continual 1, now continual 2) - switched automatically, waited for activations at rounds {sorted(waited)}")
         print(f"best held-out score per round, by phase (held-out text changes each round): {phase_scores}")
         assert phase_scores[0][-1] > phase_scores[0][0], phase_scores
         # a restart keeps the same schedule (saved round results)

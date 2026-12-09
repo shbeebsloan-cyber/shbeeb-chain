@@ -42,6 +42,11 @@ ARCHS = {
                     LR={"E": 7, "W1": 9, "W2": 9, "W3": 9}),
     "byte-v5": dict(CTX=96, EMB=48, HID=[2560, 2560, 2048], SF=[10, 11, 9], S2=10, SB=[7, 7, 7], S4=9,
                     LR={"E": 7, "W1": 9, "W2": 9, "W3": 9, "W4": 9}),
+    # transformers (KIND "tf", see tf_forward): word tokens (TOK), CTX tokens of context, L layers of width D with
+    # H heads and an F-wide MLP, B sequences per step (every position predicts its next token). Shifts: SZ attention
+    # scores -> 1/8 bits, SO attention out, S1/S2 MLP, SL logits; LRB: log2 of the mean step in master units.
+    "tok-t1": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=128, D=384, H=6, F=1536, L=6, B=8,
+                   SZ=11, SO=9, S1=8, S2=9, SL=10, LRB=5, SR=1),
 }
 CHUNK = 1024                           # longest float32 dot product (exact: 1024 * 127 * 127 < 2^24)
 # old names, for byte-v1
@@ -88,6 +93,8 @@ def clamp8(x):
 def shapes(arch):
     """[(name, shape)] of an architecture's weights, in layer order."""
     a = ARCHS[arch]
+    if a.get("KIND") == "tf":
+        return tf_shapes(a)
     dims = [a["CTX"] * a["EMB"]] + a["HID"] + [VOCAB]
     return [("E", (VOCAB, a["EMB"]))] + [(f"W{i + 1}", (dims[i], dims[i + 1])) for i in range(len(dims) - 1)]
 
@@ -98,7 +105,7 @@ class Model:
             r = splitmix(seed_from(seed, name), int(np.prod(shape)))
             return ((r % np.uint64(2 * amp + 1)).astype(np.int64) - amp).reshape(shape) << MASTER
         self.arch = arch
-        self.m = {k: init(k, shape, 63 if k == "E" else 31) for k, shape in shapes(arch)}
+        self.m = {k: init(k, shape, init_amp(arch, k)) for k, shape in shapes(arch)}
 
     def w(self, name):
         return clamp8(rshift(self.m[name], MASTER))
@@ -147,7 +154,7 @@ class Torch:
 def mm(backend, a, b):
     """Exact integer matrix product a @ b: one backend call per 1024-long piece of the shared dimension."""
     k = a.shape[1]
-    if k <= CHUNK:
+    if k <= CHUNK or isinstance(backend, CPU):         # float64 on the CPU is exact for any length used here
         return backend.mm(a, b)
     out = backend.mm(a[:, :CHUNK], b[:CHUNK])
     for i in range(CHUNK, k, CHUNK):
@@ -177,9 +184,18 @@ def _softmax(z):
     return (e << 15) // e.sum(axis=1, keepdims=True)                          # 2^15 scale
 
 
+def init_amp(arch, name):
+    """Fresh weights are uniform in [-amp, amp] (int8 units). Byte models: frozen values (their history is on chain)."""
+    if ARCHS[arch].get("KIND") == "tf":
+        return 63 if name in ("E", "P") else 15 if name.endswith((".Wo", ".W2")) else 31
+    return 63 if name == "E" else 31
+
+
 def step(model, backend, data, seed, n, lr_extra=0):
     """One exact training step (learning rate divided by 2^lr_extra). Returns the (float, display-only) loss."""
     a = ARCHS[model.arch]
+    if a.get("KIND") == "tf":
+        return tf_step(model, backend, data, seed, n, lr_extra)
     ctx, target = batch(data, seed, n, a["CTX"])
     acts, z = _forward(model, backend, ctx)
     p = _softmax(z)
@@ -210,6 +226,8 @@ def step(model, backend, data, seed, n, lr_extra=0):
 
 def score(model, backend, data, seed, batches):
     """Exact held-out score: sum of the model's integer probability (2^15 scale) on the right next byte."""
+    if ARCHS[model.arch].get("KIND") == "tf":
+        return tf_score(model, backend, data, seed, batches)
     total = 0
     for n in range(batches):
         ctx, target = batch(data, seed, n, ARCHS[model.arch]["CTX"])
@@ -300,6 +318,372 @@ def merkle(leaves):
     return level[0].hex()
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Transformer models (ARCHS with KIND "tf"): word tokens in, next-token prediction at every position.
+#
+# Still all integers and still exact on float32 GPUs: every matrix multiply sums int8 products over at most 1,024
+# terms (longer weight-gradient sums go through `mm`'s 1,024-long pieces). What's new:
+#  - normalization by powers of two: a row r becomes clamp8(r * 2^-s) with s = bitlen(max|r|) - 7, so its largest
+#    entry lands in [64, 127] (an integer RMSNorm-like step; also used on each head's q, k and v);
+#  - attention: scores q.k shifted into 1/8-bit units, causal integer softmax with the same EXP table as the
+#    output, probabilities requantized to 0..127 to weight v;
+#  - backward in block floating point: a gradient is (int64 array, exponent); before each multiply it's cut to int8
+#    with a per-tensor shift and deterministic stochastic rounding (SR; without it the tiny probabilities of the
+#    8,191 wrong tokens round to zero and a 6-layer model stalls above the unigram level), and the two paths into
+#    the residual stream are added at a common exponent;
+#  - updates normalized per tensor: a weight's step is its gradient shifted so the mean step is 2^LRB master units
+#    (clipped at 8x that), so the absolute gradient scale never matters.
+# ---------------------------------------------------------------------------------------------------------------
+SM_C = 89                              # ln(2)/8 ~ 89/1024: d softmax / d logit for logits in 1/8-bit units
+
+
+def tf_shapes(a):
+    D, F, V = a["D"], a["F"], a["V"]
+    out = [("E", (V, D)), ("P", (a["CTX"], D))]
+    for i in range(a["L"]):
+        out += [(f"L{i}.Wq", (D, D)), (f"L{i}.Wk", (D, D)), (f"L{i}.Wv", (D, D)), (f"L{i}.Wo", (D, D)),
+                (f"L{i}.W1", (D, F)), (f"L{i}.W2", (F, D))]
+    return out + [("Wout", (D, V))]
+
+
+def sh(x, s):
+    """x * 2^-s, rounded half up; s an integer or an integer array broadcast against x (negative = shift left)."""
+    s = np.asarray(s, dtype=np.int64)
+    if s.ndim == 0:
+        s = int(s)
+        return rshift(x, s) if s > 0 else x if s == 0 else x << -s
+    pos = np.maximum(s, 0)
+    half = np.where(pos > 0, np.left_shift(np.int64(1), np.maximum(pos - 1, 0)), 0)
+    return np.where(s >= 0, (x + half) >> pos, x << np.maximum(-s, 0))
+
+
+def bitlen(m):
+    """Bit length of non-negative integers below 2^53 (exact via frexp)."""
+    return np.frexp(np.asarray(m, dtype=np.float64))[1].astype(np.int64)
+
+
+def nrm(r):
+    """Row-wise power-of-two normalization over the last axis: (clamp8(r * 2^-s), s), max |result| in [64, 127]."""
+    s = bitlen(np.abs(r).max(axis=-1, keepdims=True)) - 7
+    return clamp8(sh(r, s)), s
+
+
+def q8(g, key=None):
+    """Gradient to int8 with one shift for the whole tensor: g ~ g8 * 2^s. With a key, rounding is stochastic but
+    deterministic (floor((g + r) / 2^s), r uniform in [0, 2^s) from SplitMix64 seeded by key): small gradients
+    survive on average instead of rounding to zero (e.g. the 8,191 wrong tokens' probabilities next to the right
+    token's -1), and every machine draws the same r."""
+    s = int(bitlen(int(np.abs(g).max()))) - 7
+    if key is None or s <= 0:
+        return clamp8(sh(g, s)), s
+    return clamp8((g + rbits(key, g.size, s).reshape(g.shape)) >> s), s
+
+
+def rbits(key, n, s):
+    """n deterministic random integers in [0, 2^s): SplitMix64 words cut into 8-, 16- or 64-bit pieces."""
+    width = 8 if s <= 8 else 16 if s <= 16 else 64
+    per = 64 // width
+    words = splitmix(key, (n + per - 1) // per).astype("<u8")
+    r = words.view(f"<u{width // 8}")[:n] if width < 64 else words
+    return (r & ((1 << s) - 1)).astype(np.int64)
+
+
+def rows_back(g, s):
+    """Gradient through y = x * 2^-s (s per row): returns (G, e) with dx ~ G * 2^e, where g is in units 2^0."""
+    lo = int(s.min())
+    return sh(g, s - lo), -lo
+
+
+def addg(a, b):
+    """Sum of two block-float gradients (G, e)."""
+    if a is None:
+        return b
+    e = max(a[1], b[1])
+    return sh(a[0], e - a[1]) + sh(b[0], e - b[1]), e
+
+
+def fit(g, bits=30):
+    """Keep a block-float gradient's integers below 2^bits."""
+    G, e = g
+    s = int(bitlen(int(np.abs(G).max()))) - bits
+    return (sh(G, s), e + s) if s > 0 else g
+
+
+class _BMM:
+    """Batched exact products over a short shared axis (<= 1024 terms, so float32 is exact)."""
+    @staticmethod
+    def run(backend, a, b):
+        assert a.shape[-1] <= CHUNK
+        if hasattr(backend, "bmm"):
+            return backend.bmm(a, b)
+        return np.matmul(a.astype(np.float64), b.astype(np.float64)).astype(np.int64)
+
+
+def _torch_bmm(self, a, b):
+    t = self.t
+    r = t.matmul(t.from_numpy(a.astype(np.float32)).to(self.dev), t.from_numpy(b.astype(np.float32)).to(self.dev))
+    return r.cpu().numpy().astype(np.int64)
+
+
+Torch.bmm = _torch_bmm
+
+
+def tf_batch(data, seed, step, a):
+    """B windows of CTX + 1 tokens: inputs and the next token at every position."""
+    T = a["CTX"]
+    pos = splitmix(seed_from(seed, "batch", step), a["B"]) % np.uint64(len(data) - T - 1)
+    win = data[pos.astype(np.int64)[:, None] + np.arange(T + 1)]
+    return win[:, :T], win[:, 1:]
+
+
+def _masked_softmax(z, causal):
+    """Integer softmax over the last axis (z in 1/8-bit units), 2^15 scale; masked entries get exactly 0."""
+    if causal is not None:
+        z = np.where(causal, z, np.iinfo(np.int64).min // 4)
+    e = EXP[np.clip(z.max(axis=-1, keepdims=True) - z, 0, 255)]
+    if causal is not None:
+        e = np.where(causal, e, 0)
+    return (e << 15) // e.sum(axis=-1, keepdims=True)
+
+
+class _W:
+    """The int8 view of a model's weights, computed once per step."""
+    def __init__(self, model):
+        self.model, self.c = model, {}
+
+    def __call__(self, name):
+        if name not in self.c:
+            self.c[name] = self.model.w(name)
+        return self.c[name]
+
+
+def tf_forward(model, backend, tok, keep=False, W=None):
+    """Logits (1/8-bit units) for every position of tok [B, T]; with keep, also what the backward pass needs."""
+    a = ARCHS[model.arch]
+    W = W or _W(model)
+    B, T = tok.shape
+    D, H = a["D"], a["H"]
+    dh = D // H
+    causal = np.tril(np.ones((T, T), dtype=bool))
+    r = W("E")[tok] + W("P")[:T][None]                   # residual stream [B, T, D], int
+    saved = []
+    for i in range(a["L"]):
+        x, sx = nrm(r)
+        x2 = x.reshape(B * T, D)
+        heads = []
+        for w in ("Wq", "Wk", "Wv"):
+            f = mm(backend, x2, W(f"L{i}.{w}")).reshape(B, T, H, dh).transpose(0, 2, 1, 3)
+            heads.append(nrm(f))                                       # per (row, head)
+        (q, sq), (k, sk), (v, sv) = heads
+        z = sh(_BMM.run(backend, q, k.transpose(0, 1, 3, 2)), a["SZ"])  # [B, H, T, T]
+        p = _masked_softmax(z, causal)
+        p8 = np.minimum(sh(p, 8), 127)
+        o = sh(_BMM.run(backend, p8, v), 7)                            # [B, H, T, dh]
+        o8 = clamp8(o).transpose(0, 2, 1, 3).reshape(B * T, D)
+        r = r + sh(mm(backend, o8, W(f"L{i}.Wo")), a["SO"]).reshape(B, T, D)
+        y, sy = nrm(r)
+        y2 = y.reshape(B * T, D)
+        h = np.clip(sh(mm(backend, y2, W(f"L{i}.W1")), a["S1"]), 0, 127)
+        r = r + sh(mm(backend, h, W(f"L{i}.W2")), a["S2"]).reshape(B, T, D)
+        if keep:
+            saved.append(dict(x2=x2, sx=sx, q=q, sq=sq, k=k, sk=sk, v=v, sv=sv, p=p, p8=p8, o=o, o8=o8,
+                              y2=y2, sy=sy, h=h))
+    f, sf = nrm(r)
+    f2 = f.reshape(B * T, D)
+    z = sh(mm(backend, f2, W("Wout")), a["SL"])                 # [B*T, V]
+    return (z, saved, f2, sf) if keep else z
+
+
+def _update(model, name, G, lrb):
+    """Normalized step: mean |step| ~ 2^lrb master units, each step at most 8x that."""
+    if not G.any():
+        return
+    G = sh(G, int(bitlen(int(np.abs(G).max()))) - 30)
+    mean = int(np.abs(G).sum()) // G.size
+    U = np.clip(sh(G, int(mean).bit_length() - lrb), -(8 << lrb), 8 << lrb)
+    model.m[name] = np.clip(model.m[name] - U, -(127 << MASTER), 127 << MASTER)
+
+
+def tf_step(model, backend, data, seed, n, lr_extra=0):
+    a = ARCHS[model.arch]
+    tok, target = tf_batch(data, seed, n, a)
+    B, T = tok.shape
+    D, H = a["D"], a["H"]
+    dh = D // H
+    W = _W(model)
+    sr = a.get("SR", 0)
+    keys = iter(range(1 << 20))
+
+    def k():
+        return seed_from(seed, "sr", n, next(keys)) if sr else None
+    z, saved, f2, sf = tf_forward(model, backend, tok, keep=True, W=W)
+    p = _masked_softmax(z, None)
+    g = p.copy()
+    rows = np.arange(B * T)
+    tgt = target.reshape(-1)
+    g[rows, tgt] -= 1 << 15                                            # d loss / d logits (any common scale)
+    grads = {}
+    d8, s = q8(g, k())
+    grads["Wout"] = mm(backend, f2.T, d8)
+    df = mm(backend, d8, W("Wout").T)                            # exponent s - SL
+    G, e = rows_back(df.reshape(B, T, D), sf)
+    dr = fit((G, e + s - a["SL"]))
+    for i in reversed(range(a["L"])):
+        c = saved[i]
+        # MLP: r += (relu(y W1 >> S1) W2) >> S2
+        d8, s = q8(dr[0], k())
+        d8 = d8.reshape(B * T, D)
+        es = dr[1] + s - a["S2"]                                       # exponent of d8 as the gradient of h W2
+        grads[f"L{i}.W2"] = mm(backend, c["h"].T, d8)
+        dh_ = mm(backend, d8, W(f"L{i}.W2").T) * ((c["h"] > 0) & (c["h"] < 127))
+        d8b, sb = q8(dh_, k())
+        grads[f"L{i}.W1"] = mm(backend, c["y2"].T, d8b)
+        dy = mm(backend, d8b, W(f"L{i}.W1").T)                   # exponent es + sb - S1
+        G, e = rows_back(dy.reshape(B, T, D), c["sy"])
+        dr = fit(addg(dr, (G, e + es + sb - a["S1"])))
+        # attention: r += (concat_h(softmax(q k) v) Wo) >> SO
+        d8, s = q8(dr[0], k())
+        d8 = d8.reshape(B * T, D)
+        es = dr[1] + s - a["SO"]
+        grads[f"L{i}.Wo"] = mm(backend, c["o8"].T, d8)
+        do = mm(backend, d8, W(f"L{i}.Wo").T).reshape(B, T, H, dh).transpose(0, 2, 1, 3)
+        do = do * (np.abs(c["o"]) < 127)
+        do8, so = q8(do, k())
+        eo = es + so - 7                                               # exponent of do8 as d(p8 v)
+        dp8 = _BMM.run(backend, do8, c["v"].transpose(0, 1, 3, 2))    # [B, H, T, T]
+        dv = _BMM.run(backend, c["p8"].transpose(0, 1, 3, 2), do8)     # [B, H, T, dh], exponent eo
+        # softmax backward: dz_j = p_j (t_j - sum_i p_i t_i) * ln2/8, p in 2^15 units, t = d p (exponent eo - 8)
+        t, st = q8(dp8 * (c["p8"] < 127), k())
+        t = t.astype(np.int64)
+        S = (c["p"] * t).sum(axis=-1, keepdims=True)                   # <= 2^15 * 127
+        dz = (c["p"] * ((t << 15) - S) * SM_C) >> 10                   # exponent eo - 8 + st - 30 ... (common, dropped)
+        ds8, sd = q8(dz, k())
+        # dz's exponent: eo - 8 + st - 30 + 15 (dL/dP = dL/dp * 2^15); then scores = z * 2^SZ
+        ez = eo - 8 + st - 15 + sd - a["SZ"]
+        dq = _BMM.run(backend, ds8, c["k"])                            # exponent ez (units of q's int8)
+        dk = _BMM.run(backend, ds8.transpose(0, 1, 3, 2), c["q"])
+        dx = None
+        for name, dv_, sv_, ev in (("Wq", dq, c["sq"], ez), ("Wk", dk, c["sk"], ez), ("Wv", dv, c["sv"], eo)):
+            G, e = rows_back(dv_, sv_)                                 # back through the per-head normalization
+            G = G.transpose(0, 2, 1, 3).reshape(B * T, D)
+            g8, sg = q8(G, k())
+            grads[f"L{i}.{name}"] = mm(backend, c["x2"].T, g8)
+            dx = addg(dx, (mm(backend, g8, W(f"L{i}.{name}").T), e + ev + sg))
+        G, e = rows_back(dx[0].reshape(B, T, D), c["sx"])
+        dr = fit(addg(dr, (G, e + dx[1])))
+    # embeddings: r0 = E[tok] + P[pos]
+    G = dr[0].reshape(B * T, D)
+    dE = np.zeros(model.m["E"].shape, dtype=np.int64)
+    np.add.at(dE, tok.reshape(-1), G)
+    grads["E"] = dE
+    grads["P"] = np.zeros(model.m["P"].shape, dtype=np.int64)
+    grads["P"][:T] = dr[0].sum(axis=0)
+    lrb = a["LRB"] - lr_extra
+    for name in sorted(grads):
+        _update(model, name, grads[name], lrb)
+    pt = p[rows, tgt]
+    return float(np.mean(-np.log2(np.maximum(pt, 1) / (1 << 15))))
+
+
+def tf_score(model, backend, data, seed, batches):
+    """Exact held-out score: sum of the integer probability (2^15 scale) of the right next token at every position."""
+    a = ARCHS[model.arch]
+    total = 0
+    for n in range(batches):
+        tok, target = tf_batch(data, seed, n, a)
+        p = _masked_softmax(tf_forward(model, backend, tok), None)
+        total += int(p[np.arange(p.shape[0]), target.reshape(-1)].sum())
+    return total
+
+
+def tf_next(model, backend, tok):
+    """Integer probabilities (2^15 scale) of the next token after a 1-D token list (the last CTX used)."""
+    a = ARCHS[model.arch]
+    t = np.asarray(tok[-a["CTX"]:], dtype=np.int64)[None]
+    return _masked_softmax(tf_forward(model, backend, t)[-1:], None)[0]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Word tokens (tok-v1): ids 0-255 are raw bytes; ids 256..8191 are the 7,936 most frequent multi-byte pieces of
+# corpus-v3 (a piece: an optional space plus a run of letters, of digits or of other symbols, or a whitespace run).
+# Any text encodes (unknown pieces fall back to " " + piece, then to bytes) and decodes back exactly. The vocabulary
+# is rebuilt from the frozen text by every trainer (a few seconds) and checked against TOKENIZERS' SHA256.
+# ---------------------------------------------------------------------------------------------------------------
+import re  # noqa: E402
+
+_PIECE = re.compile(rb" ?[A-Za-z]+| ?[0-9]+| ?[^\sA-Za-z0-9]+|\s+")
+TOKENIZERS = {"tok-v1": dict(V=8192, SOURCE="v3", SHA256="361b1ca2ece87bcd9609f0d9cd82a8cee3b5ed9b3a638b48a332f6dc94a056b8")}
+_VOCAB = {}
+
+
+def _chunks(raw, size=1 << 20):
+    """Split text at piece boundaries (a newline followed by a letter) so chunked counting equals whole counting."""
+    out, i = [], 0
+    while i < len(raw):
+        j = i + size
+        while j < len(raw) and not (raw[j - 1:j] == b"\n" and raw[j:j + 1].isalpha()):
+            j += 1
+        out.append(raw[i:j])
+        i = j
+    return out
+
+
+def tokenizer(name="tok-v1", path=None):
+    """(pieces list by id, piece -> id) for a frozen tokenizer, built from its frozen text and checked."""
+    if name in _VOCAB:
+        return _VOCAB[name]
+    from collections import Counter
+    spec = TOKENIZERS[name]
+    raw = load_corpus(spec["SOURCE"], path).astype(np.uint8).tobytes()
+    counts = Counter()
+    for c in _chunks(raw):
+        counts.update(_PIECE.findall(c))
+    top = sorted((p for p in counts if len(p) >= 2), key=lambda p: (-counts[p], p))[:spec["V"] - 256]
+    pieces = [bytes([b]) for b in range(256)] + top
+    sha = hashlib.sha256(b"".join(struct.pack("<H", len(p)) + p for p in pieces)).hexdigest()
+    if spec["SHA256"] and sha != spec["SHA256"]:
+        raise SystemExit(f"{name}: vocabulary {sha[:16]} isn't the frozen one")
+    _VOCAB[name] = (pieces, {p: i for i, p in enumerate(pieces)}, sha)
+    return _VOCAB[name]
+
+
+def encode(raw, name="tok-v1", path=None):
+    pieces, ids, _ = tokenizer(name, path)
+    out = []
+    for c in _chunks(raw):
+        for p in _PIECE.findall(c):
+            i = ids.get(p)
+            if i is not None:
+                out.append(i)
+            elif p[:1] == b" " and p[1:] in ids:
+                out += (32, ids[p[1:]])
+            else:
+                out += p
+    return np.array(out, dtype=np.int64)
+
+
+def decode(toks, name="tok-v1"):
+    pieces = tokenizer(name)[0]
+    return b"".join(pieces[int(t)] for t in toks)
+
+
+def load_tokens(corpus, name="tok-v1", path=None, tok_path=None):
+    """corpus (by CORPORA name) as tokens; cached next to the text (or in ~/.cache/shbeeb) after the first time."""
+    import os
+    data = load_corpus(corpus, path)
+    _, _, vsha = tokenizer(name, tok_path)
+    key = f"{CORPORA[corpus][1][:16]}-{vsha[:16]}.npy"
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "shbeeb")
+    f = os.path.join(cache, key)
+    if os.path.exists(f):
+        return np.load(f).astype(np.int64)
+    t = encode(data.astype(np.uint8).tobytes(), name, tok_path)
+    os.makedirs(cache, exist_ok=True)
+    np.save(f + ".tmp.npy", t.astype(np.int32))
+    os.replace(f + ".tmp.npy", f)
+    return t
+
+
 CORPUS_FILE = "corpus-v1.txt"   # frozen training text (Bitcoin Core docs, MIT); every trainer must have the same bytes
 CORPUS_SHA256 = "b425163d74edae663dd0282b42414d552ee04522cc73d82a38b5edeb30307a98"
 CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly these bytes
@@ -309,11 +693,13 @@ CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly 
     "v3": ("corpus-v3.txt", "437381d9c95a852542fb9c2f8146ec6574c54b68533cae1c07b79f16c41b25b5"),   # 40 public-domain books + Python 3.14 stdlib (PSF); make_corpus_v3.py
 }
 # The automatic schedule (protocol.STAGES): phase -> (corpus, extra learning-rate shift).
+# An entry's optional third item is a tokenizer: the text is trained on as word tokens (transformer models).
 PHASES = [("v1", 0), ("ft-v1", 1),       # byte-v1: pretrain; then fine-tune at half the learning rate
           ("v2", 0), ("ft-v1", 1),       # byte-v2: the same, on the bigger text
-          ("v3", 0), ("v3", 0), ("v3", 0)]   # the model ladder: byte-v3, byte-v4, byte-v5 on books + code
+          ("v3", 0), ("v3", 0), ("v3", 0),   # the model ladder: byte-v3, byte-v4, byte-v5 on books + code
+          ("v3", 0, "tok-v1")]           # tok-t1: the first transformer, on the same text as word tokens
 # After the ladder the last model trains forever (protocol.CONTINUAL): phase PHASES + k uses CONTINUAL[k % len].
-CONTINUAL = [("v3", 1), ("v2", 1)]
+CONTINUAL = [("v3", 1, "tok-v1"), ("v2", 1, "tok-v1")]
 
 
 def load_corpus(name="v1", path=None):
@@ -328,14 +714,24 @@ def load_corpus(name="v1", path=None):
 
 
 def phase_spec(phase):
-    """(corpus name, extra learning-rate shift) a schedule phase trains with."""
-    return PHASES[phase] if phase < len(PHASES) else CONTINUAL[(phase - len(PHASES)) % len(CONTINUAL)]
+    """(data name, extra learning-rate shift) a schedule phase trains with. The data name is a CORPORA name, or
+    "corpus+tokenizer" for word-token phases (corpus_of gives the text)."""
+    e = PHASES[phase] if phase < len(PHASES) else CONTINUAL[(phase - len(PHASES)) % len(CONTINUAL)]
+    return (e[0] + "+" + e[2] if len(e) > 2 else e[0]), e[1]
 
 
-def phase_data(phase, path=None):
-    """(train data, held-out data, extra learning-rate shift) for a schedule phase."""
+def corpus_of(name):
+    """The CORPORA text behind a phase_spec data name."""
+    return name.partition("+")[0]
+
+
+def phase_data(phase, path=None, tok_path=None):
+    """(train data, held-out data, extra learning-rate shift) for a schedule phase. path: where its text is;
+    tok_path: where the tokenizer's source text is (word-token phases)."""
     name, lr_extra = phase_spec(phase)
-    train, held = split_corpus(load_corpus(name, path))
+    corpus, _, tok = name.partition("+")
+    data = load_tokens(corpus, tok, path, tok_path) if tok else load_corpus(corpus, path)
+    train, held = split_corpus(data)
     return train, held, lr_extra
 
 

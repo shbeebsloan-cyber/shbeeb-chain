@@ -75,8 +75,35 @@ def show(b):
     return {10: "⏎", 9: "⇥", 32: "␣"}.get(b, bytes([b]).decode("latin-1") if 32 < b < 127 else f"\\x{b:02x}")
 
 
+def generate_tokens(m, prompt, n, temp, seed):
+    """Word-token models: sample whole tokens with the network's exact integer forward pass."""
+    rng = np.random.default_rng(seed)
+    toks = list(ptrain.encode(prompt.encode("utf-8"))) or [10]
+    pieces = ptrain.tokenizer(ptrain.ARCHS[m.arch]["TOK"])[0]
+    out, first = [], None
+    for i in range(n):
+        p = ptrain.tf_next(m, ptrain.CPU(), toks + out).astype(np.float64)
+        z = np.log2(np.maximum(p, 1e-9) / p.sum())
+        pr = p / p.sum()
+        if i == 0:
+            first = [{"byte": pieces[int(t)].decode("utf-8", "replace").replace("\n", "⏎").replace(" ", "␣"),
+                      "p": round(float(pr[t]) * 100, 1)} for t in np.argsort(-pr)[:8]]
+        if temp <= 0:
+            t = int(np.argmax(pr))
+        else:
+            q = np.exp2((z - z.max()) / temp)
+            t = int(rng.choice(len(q), p=q / q.sum()))
+        out.append(t)
+    ctx = ptrain.ARCHS[m.arch]["CTX"]
+    sees = ptrain.decode(toks[-ctx:])
+    return {"text": ptrain.decode(out).decode("utf-8", errors="replace"), "next": first,
+            "sees": "".join(show(b) for b in sees[-200:]), "ctx": ctx, "arch": m.arch}
+
+
 def generate(fp, prompt, n, temp, seed):
     m = model(fp)
+    if ptrain.ARCHS[m.arch].get("KIND") == "tf":
+        return generate_tokens(m, prompt, max(1, n // 3), temp, seed)
     rng = np.random.default_rng(seed)
     text = prompt.encode("utf-8")
     out = bytearray()
@@ -105,6 +132,14 @@ def bits_per_byte(fp, phase):
     m = model(fp)
     if phase not in HELD:
         HELD[phase] = ptrain.phase_data(phase)[1]
+    if ptrain.ARCHS[m.arch].get("KIND") == "tf":         # word tokens: bits per token / bytes per token
+        a = ptrain.ARCHS[m.arch]
+        held = HELD[phase]
+        npos = a["B"] * a["CTX"]
+        tok, tgt = ptrain.tf_batch(held, "playground", 0, a)
+        nbytes = len(ptrain.decode(tgt.reshape(-1)))
+        p = ptrain._masked_softmax(ptrain.tf_forward(m, ptrain.CPU(), tok), None)[np.arange(npos), tgt.reshape(-1)]
+        return round(float(np.sum(-np.log2(np.maximum(p, 1) / (1 << 15)))) / nbytes, 3)
     held, ctx = HELD[phase], ptrain.ARCHS[m.arch]["CTX"]
     total, count = 0.0, 0
     for n in range(4):

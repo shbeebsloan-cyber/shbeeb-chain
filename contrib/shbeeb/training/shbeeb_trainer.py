@@ -130,7 +130,7 @@ def main():
                 now_active = st["phase"] < P.stages_for(e, p)
                 if (st["phase"], now_active) != (last_phase, active):
                     last_phase, active = st["phase"], now_active
-                    upgrade = p["MODEL2"] if st["phase"] < 4 else p["LADDER"]
+                    upgrade = p["MODEL2"] if st["phase"] < 4 else p["LADDER"] if st["phase"] < 7 else p["TRANSFORMER"]
                     log(f"round {e}: network schedule is at phase {st['phase']} ({P.phase_name(st['phase'])})"
                         + (f" - waiting for its upgrade to activate at block {upgrade:,}" if not active else
                            f"; {st['nscored']} scored rounds, best {st['best']:,}, {st['since']} without progress"

@@ -712,14 +712,14 @@ static RPCMethod gettraininginfo()
                 {RPCResult::Type::OBJ_DYN, "outcomes", "disputed target -> won, lost or undecided", {{RPCResult::Type::STR, "target", ""}}},
             }},
             {RPCResult::Type::OBJ, "schedule", "automatic schedule state this round runs in", {
-                {RPCResult::Type::NUM, "phase", "0 = byte-v1 pretrain, 1 = byte-v1 finetune, 2 = complete"},
+                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8+ tok-t1 continual"},
                 {RPCResult::Type::STR, "name", "phase name"},
                 {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
                 {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
                 {RPCResult::Type::NUM, "rounds_without_progress", "scored rounds in a row that didn't beat it by more than 1/gain"},
             }},
             {RPCResult::Type::OBJ, "schedule_after", "the same after this round (what the next round runs in)", {
-                {RPCResult::Type::NUM, "phase", "0 = byte-v1 pretrain, 1 = byte-v1 finetune, 2 = complete"},
+                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8+ tok-t1 continual"},
                 {RPCResult::Type::STR, "name", "phase name"},
                 {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
                 {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
@@ -767,6 +767,7 @@ static RPCMethod gettraininginfo()
     if (p.training_model2_height < std::numeric_limits<int>::max()) rule.pushKV("model2_height", p.training_model2_height);
     if (p.training_ladder_height < std::numeric_limits<int>::max()) rule.pushKV("ladder_height", p.training_ladder_height);
     if (p.training_merge_height < std::numeric_limits<int>::max()) rule.pushKV("merge_height", p.training_merge_height);
+    if (p.training_transformer_height < std::numeric_limits<int>::max()) rule.pushKV("transformer_height", p.training_transformer_height);
     out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());

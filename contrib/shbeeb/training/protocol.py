@@ -55,10 +55,12 @@ in a row without progress. Then the next round starts the next phase from the la
   phase 4  pretrain  byte-v3 (~5.9M weights, 32-byte context)
   phase 5  pretrain  byte-v4 (~11M weights, 64-byte context)
   phase 6  pretrain  byte-v5 (~24M weights, 96-byte context)
-  phase 7+ continual byte-v5 keeps training forever, cycling ptrain.CONTINUAL texts at half the learning rate
+  phase 7  pretrain  tok-t1, the first transformer (~17M weights, 128 word tokens of context), on corpus-v3 as
+                     word tokens (ptrain.TOKENIZERS "tok-v1")
+  phase 8+ continual tok-t1 keeps training forever, cycling ptrain.CONTINUAL texts at half the learning rate
            (a phase still ends on a plateau; the next one moves to the next text). The schedule never parks again.
-Phases 2 and 3 exist only for rounds starting at or after PARAMS[...]["MODEL2"] (the byte-v2 upgrade), phases 4 and
-up only from PARAMS[...]["LADDER"]. A network that gets to a phase before its upgrade waits there like "complete"
+Phases 2 and 3 exist only for rounds starting at or after PARAMS[...]["MODEL2"] (the byte-v2 upgrade), phases 4-6
+only from PARAMS[...]["LADDER"], phase 7 and up only from PARAMS[...]["TRANSFORMER"]. A network that gets to a phase before its upgrade waits there like "complete"
 (no commits count, nothing is paid) until the activation height.
 When the schedule moves to a phase that trains a different model, the next round starts from that model's fresh
 weights (Model(MODEL_SEEDS[model], model)) instead of the last model.
@@ -79,20 +81,21 @@ COIN = 100_000_000
 NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
-                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER),
-    # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N
+                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER),
+    # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
+    # trainingtransformer@N
 }
 # index = phase; ptrain.PHASES says how to train each. Frozen: append only, as a coordinated upgrade.
 STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune"), ("byte-v2", "pretrain"), ("byte-v2", "finetune"),
-          ("byte-v3", "pretrain"), ("byte-v4", "pretrain"), ("byte-v5", "pretrain")]
+          ("byte-v3", "pretrain"), ("byte-v4", "pretrain"), ("byte-v5", "pretrain"), ("tok-t1", "pretrain")]
 CONTINUAL = len(STAGES)         # first never-ending phase: the last model keeps training (ptrain.CONTINUAL texts)
 UNLIMITED = 1 << 30             # stages_for once the ladder is active: every phase may train
 MODEL_SEEDS = {"byte-v1": "shbeeb-model-v1", "byte-v2": "shbeeb-model-v2", "byte-v3": "shbeeb-model-v3",
-               "byte-v4": "shbeeb-model-v4", "byte-v5": "shbeeb-model-v5"}   # fresh weights of each model
+               "byte-v4": "shbeeb-model-v4", "byte-v5": "shbeeb-model-v5", "tok-t1": "shbeeb-model-t1"}   # fresh weights of each model
 SCORE_CAP = 1 << 40             # scores above this count as this in the schedule math (keeps it in 64 bits)
 START_STATE = {"phase": 0, "nscored": 0, "best": 0, "since": 0}
 
@@ -106,7 +109,7 @@ def phase_name(phase):
 def stages_for(e, p):
     """How many phases round e may train (the rest wait for their upgrade's activation height)."""
     h = e * p["L"]
-    return UNLIMITED if h >= p["LADDER"] else 4 if h >= p["MODEL2"] else 2
+    return (UNLIMITED if h >= p["TRANSFORMER"] else 7 if h >= p["LADDER"] else 4 if h >= p["MODEL2"] else 2)
 
 
 def merges(e, p):

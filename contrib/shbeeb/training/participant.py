@@ -95,7 +95,11 @@ class Participant:
         """(train, held-out, extra lr shift) for a schedule phase; loaded once."""
         name, lr_extra = ptrain.phase_spec(phase)
         if name not in self._data:   # by text, not phase: the ladder and continual phases reuse big texts
-            self._data[name] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[name][1], "training text"))[:2]
+            corpus = ptrain.corpus_of(name)
+            tok = ptrain.ARCHS.get(P.model_of(phase), {}).get("TOK")
+            tok_path = self.store.file(ptrain.CORPORA[ptrain.TOKENIZERS[tok]["SOURCE"]][1], "training text") if tok else None
+            self._data[name] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[corpus][1], "training text"),
+                                                 tok_path)[:2]
         return (*self._data[name], lr_extra)
 
     def model(self, fp):

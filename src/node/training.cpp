@@ -527,9 +527,9 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
 std::string TrainingPhaseName(int phase)
 {
     static constexpr const char* NAMES[TRAINING_STAGES]{"byte-v1 pretrain", "byte-v1 finetune", "byte-v2 pretrain",
-        "byte-v2 finetune", "byte-v3 pretrain", "byte-v4 pretrain", "byte-v5 pretrain"};
+        "byte-v2 finetune", "byte-v3 pretrain", "byte-v4 pretrain", "byte-v5 pretrain", "tok-t1 pretrain"};
     if (phase >= 0 && phase < TRAINING_STAGES) return NAMES[phase];
-    return strprintf("byte-v5 continual %d", phase - TRAINING_STAGES + 1);
+    return strprintf("tok-t1 continual %d", phase - TRAINING_STAGES + 1);
 }
 
 int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0, TRAINING_STAGES - 1)]; }
@@ -537,7 +537,8 @@ int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0
 int TrainingStagesFor(int epoch, const Consensus::Params& p)
 {
     const int64_t h{int64_t{epoch} * p.training_epoch};
-    return h >= p.training_ladder_height ? TRAINING_UNLIMITED : h >= p.training_model2_height ? 4 : 2;
+    return h >= p.training_transformer_height ? TRAINING_UNLIMITED : h >= p.training_ladder_height ? 7 :
+           h >= p.training_model2_height     ? 4 : 2;
 }
 
 bool TrainingMerges(int epoch, const Consensus::Params& p)

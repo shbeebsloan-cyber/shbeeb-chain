@@ -19,7 +19,8 @@ checked way to earn.
 | **Model ladder + never-ending training** | ✅ built, active from block 2,700 (round 45) on main and testnet: byte-v3 (~5.9M) → byte-v4 (~11M) → byte-v5 (~24M weights) on corpus-v3 (40 public-domain books + Python's stdlib), each starting by itself when the one before plateaus; then byte-v5 trains forever ("continual" phases cycling texts). Wider layers stay exact with 1024-long float32 chunks added in int64 (`ptrain.mm`). `e2e_test.py` runs the whole ladder on regtest |
 | Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart; the v2→v3 switchover (last v2 round paid as before, one round with no trainer pay) and the schedule completing under v3 (the parked round still makes the last round final and it gets paid) |
 | **Merging** (next model = exact average of all accepted commits) | ✅ built, active from block 3,600 (round 60) on main and testnet. Measured off-chain: 8 trainers ≈ 2× faster progress, the old best-wins rule ≈ no gain. `merge_test.py`: best-wins before activation; a cheater left out of the average; the merge id as the next base, built independently by every trainer; one accepted commit → that checkpoint; node = reference every round and after a restart |
-| Real model (Shbeeb 3B) in exact integer form | not built; `ptrain.py` is the small protocol model |
+| **First transformer** (tok-t1: word tokens, 6-layer transformer, ~17M weights) | ✅ built, active from block 4,800 (round 80) on main and testnet: phase 7, then its continual phases. Integer attention, normalization and block-float backward, exact on any GPU. `tables_test.py` (node tables = reference); `tf_experiment.py` (learning) |
+| Real model (Shbeeb 3B) in exact integer form | not built; next after tok-t1: bigger transformers need checkpoint shards (128 MB P2P limit) |
 
 ## Automatic schedule
 
@@ -124,6 +125,50 @@ testnet; regtest `-testactivationheight=trainingmerge@N`; node `TrainingMerges`/
   them); averaging is one pass of additions.
 - **Open points:** a trainer could grind ticket scripts for lucky data seeds (small effect once averaged); with
   byte-v5 and many trainers the downloads grow (~97 MB per accepted commit), so a big round needs the shard plan.
+
+## The first transformer: tok-t1 (built, active from block 4,800 on main and testnet)
+
+After byte-v5 the ladder moves from "bytes into a plain network" to a real language-model shape: **word tokens into
+a transformer**. Phase 7 is `tok-t1 pretrain` (from fresh weights, fingerprint `e93727e1…a1e9`), and the
+never-ending continual phases (8+) now keep training tok-t1 instead of byte-v5.
+
+- **Word tokens (`ptrain.TOKENIZERS["tok-v1"]`).** ids 0–255 are raw bytes; ids 256–8191 are the 7,936 most
+  frequent multi-byte pieces of corpus-v3 (an optional space plus a run of letters, digits or other symbols, or a
+  run of whitespace, so `" the"`, `"\n    "` and `"self"` are single tokens). Every trainer rebuilds the
+  vocabulary from the frozen text in ~5 s and checks it against a pinned SHA256 (`361b1ca2…56b8`), so there is
+  no new file to share. Any text encodes and decodes back exactly. corpus-v3 is 2.64 bytes per token,
+  corpus-v2 (C++) 1.65.
+- **Model** (`ptrain.ARCHS["tok-t1"]`): 8,192-token embedding plus learned positions, 6 layers of width 384 (6
+  attention heads of 64, MLP 1,536), causal attention over 128 tokens, untied output layer: 16,957,440 weights,
+  checkpoints 67,829,946 bytes (under the 128 MB P2P file limit, so no shards needed yet). Every position predicts
+  its next token, 8 sequences per step.
+- **Still exact on any GPU.** Every multiply is int8 × int8 summed over at most 1,024 terms in float32 (attention
+  sums over 64 or 128). New integer pieces: power-of-two normalization (a row is shifted so its largest entry lands
+  in 64..127: an integer RMSNorm, also used on each head's q, k and v); attention softmax with the same `EXP` table
+  as the output; backward pass in block floating point (int64 gradient plus one exponent, cut to int8 with one
+  shift per tensor before each multiply, rounding **stochastically** with SplitMix64 numbers seeded by the step, so every machine rounds the same way); and normalized updates (each tensor's step is its gradient scaled so the
+  mean step is 2^LRB master units, capped at 8×), so the absolute gradient scale never matters.
+  Same fingerprints on the M4's CPU and Apple GPU (MPS) and on the PC's CPU and RX 580 (DirectML).
+- **Speed:** one step ~1.4 s on an M4 CPU, ~2.5 s on a Ryzen 5 5500, so a round's 600 steps take 15–25 minutes, inside
+  the commit window. Checkers replay 60 steps.
+- **Activation:** `training_transformer_height` / `PARAMS TRANSFORMER` = block 4,800 (round 80) on main and
+  testnet; regtest `-testactivationheight=trainingtransformer@N`. From the ladder's activation until then, rounds
+  may train phases 0–6 only (`stages_for` returns 7); no network can reach phase 7 before about round 117 (byte-v3,
+  v4 and v5 need 24+ rounds each), so old and new nodes can't disagree before everyone upgrades.
+  `tables_test.py` checks the node's tables (fresh fingerprints, sizes, phase names, gates) against the reference.
+- **Learning** (`tf_experiment.py`, PC CPU, corpus-v3 as tokens; for reference the text's word-frequency entropy is
+  8.21 bits/token and a perfect next-word-from-previous-word table 5.45). Training loss, bits/token (bits/byte):
+
+  | step | without stochastic rounding (LRB 4) | stochastic rounding, LRB 4 | **stochastic rounding, LRB 5 (chosen)** |
+  |---|---|---|---|
+  | 100 | 8.78 (3.33) | 8.27 (3.14) | 8.03 (3.04) |
+  | 400 | 8.50 (3.22) | 6.78 (2.57) | 6.54 (2.48) |
+  | 800 | — (stuck at ~8.5 from step 200) | 6.57 (2.49) | **6.25 (2.37)** |
+
+  Without stochastic rounding the 6-layer model stalls above the word-frequency level: rounding a gradient to
+  int8 zeroes the small probabilities of the 8,191 wrong tokens. A zero-layer version (embedding + output only)
+  learned fine either way (7.0 bits/token at 300 steps), which pointed at the layers' gradients. byte-v1 needed
+  ~8,000 steps to reach ~2.2 bits/byte; tok-t1 is at 2.37 after 800.
 
 ## After the last model: serving (planned, not built)
 
