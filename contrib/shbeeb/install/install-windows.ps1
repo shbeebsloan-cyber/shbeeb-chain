@@ -1,4 +1,5 @@
-# Shbeeb Chain one-step installer for Windows 10/11 (x64). No admin needed.
+# Shbeeb Chain one-step installer for Windows 10/11 (x64). No admin needed; Windows asks once to let other
+# nodes connect in through Windows Firewall (say No and the node still works, it just can't help others find the network).
 #   powershell -ExecutionPolicy Bypass -File install-windows.ps1
 #   ... -Peer 1.2.3.4:9733       also connect to this node (repeatable: -Peer a,b)
 #   ... -Testnet                 the test network instead (main network is the default)
@@ -50,6 +51,19 @@ $existing = Get-Content $Conf
 foreach ($p in $Peer) { if ($existing -notcontains "addnode=$p") { Add-Content -Path $Conf -Value "addnode=$p" -Encoding ascii } }
 
 $Exe = Join-Path $Home_ 'bin\shbeebd.exe'
+# Let other nodes connect in, so this node helps new ones find the network (every reachable node is a seed).
+# The node also asks the router to open the port (PCP/NAT-PMP, on by default); Windows Firewall would still block it.
+$Port = if ($Mainnet) { 9733 } else { 19733 }
+$Rule = "Shbeeb node ($Net, TCP $Port)"
+if (-not (Get-NetFirewallRule -DisplayName $Rule -ErrorAction SilentlyContinue)) {
+  "==> Asking Windows to let other Shbeeb nodes connect in (TCP $Port); click Yes on the prompt"
+  $cmd = "New-NetFirewallRule -DisplayName '$Rule' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $Port -Program '$Exe' -Profile Any | Out-Null"
+  try {
+    Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $cmd
+  } catch { }
+  if (Get-NetFirewallRule -DisplayName $Rule -ErrorAction SilentlyContinue) { "==> Firewall: other nodes can connect in on TCP $Port" }
+  else { "==> Firewall not changed (the node still works; it just can't accept incoming connections)" }
+}
 $Action = New-ScheduledTaskAction -Execute $Exe
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
@@ -84,7 +98,7 @@ $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 "  AMD/Intel:  python -m pip install numpy pyopencl"
 "  python `"$Home_\miner\gpu_miner.py`" $(if (-not $Mainnet) {'--testnet4 '})--address $Addr"
 ""
-"To earn SHBC by training the network's AI model (needs some SHBC for a 0.001 ticket per round):"
+"To earn SHBC by training the network's AI model (needs about 11 SHBC: a 10 SHBC deposit you get back after good rounds, a 0.001 ticket and fees):"
 "  python -m pip install numpy"
 "  python `"$Home_\trainer\shbeeb_trainer.py`" $(if (-not $Mainnet) {'--testnet4'})"
 "Check your balance:  `"$Cli`" $NetFlag getbalance"

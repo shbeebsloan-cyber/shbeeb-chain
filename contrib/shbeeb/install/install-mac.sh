@@ -80,7 +80,7 @@ echo "To mine on this Mac's GPU:"
 echo "  ${PY:-python3} -m pip install numpy pyopencl"
 echo "  ${PY:-python3} $HOME_DIR/miner/gpu_miner.py ${NETFLAG:+--testnet4 }--address $ADDR"
 echo
-echo "To earn SHBC by training the network's AI model (needs some SHBC for a 0.001 ticket per round):"
+echo "To earn SHBC by training the network's AI model (needs about 11 SHBC: a 10 SHBC deposit you get back after good rounds, a 0.001 ticket and fees):"
 echo "  ${PY:-python3} -m pip install numpy torch"
 echo "  ${PY:-python3} $HOME_DIR/trainer/shbeeb_trainer.py ${NETFLAG:+--testnet4}"
 echo "Check your balance:  $CLI getbalance"

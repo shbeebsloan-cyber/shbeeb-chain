@@ -76,8 +76,8 @@ main { padding: 28px 32px; max-width: 1100px; width: 100%; }
 .c-shbc { background: linear-gradient(135deg, var(--gold2), #c98a1c); color: #1a1305; }
 .c-btc { background: #f7931a; } .c-eth { background: #627eea; } .c-bnb { background: #f0b90b; color: #222; }
 .c-tron { background: #eb0029; } .c-sol { background: linear-gradient(135deg, #9945ff, #14f195); }
-.amount { font-size: 22px; font-weight: 700; margin: 14px 0 2px; font-variant-numeric: tabular-nums; word-break: break-all; }
-.amount span { font-size: 13px; color: var(--muted); font-weight: 600; }
+.amount { font-size: 22px; font-weight: 700; margin: 14px 0 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.amount span { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .coin .row { margin-top: 12px; }
 .coin .btn { flex: 1; }
 
