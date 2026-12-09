@@ -18,8 +18,8 @@ mined the first blocks while the network was being brought up.
 ## Get started
 - **Download:** see [Releases](../../releases) for Windows, macOS (Apple Silicon) and Linux packages, each with a node,
   GPU miner and trainer.
-- **Mining guide:** http://16.58.177.144/mine (copy-paste steps for each OS)
-- **Explorer and status:** http://16.58.177.144/
+- **Mining guide:** https://shbeebcoin.com/mine (copy-paste steps for each OS)
+- **Explorer and status:** https://shbeebcoin.com/
 - **Pool:** https://shbeebpool.com/coin/
 
 ## Docs
