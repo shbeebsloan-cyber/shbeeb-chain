@@ -29,7 +29,7 @@ const DEFAULTS = {
   priceApi: 'https://api.coingecko.com/api/v3',
   tronApi: 'https://api.trongrid.io',
   solRpc: 'https://solana-rpc.publicnode.com',
-  contracts: { eth: '', bnb: '', tron: '', pol: '' },   // ShbeebSwap addresses, filled in once deployed
+  contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F' },   // ShbeebSwap addresses, filled in once deployed
 };
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem('shbx.' + k)); } catch { return null; } },
@@ -38,19 +38,20 @@ const store = {
 };
 const settings = () => {
   const s = { ...DEFAULTS, ...(store.get('settings') || {}) };
-  s.contracts = { ...DEFAULTS.contracts, ...(s.contracts || {}) };
+  s.contracts = { ...DEFAULTS.contracts, ...Object.fromEntries(Object.entries(s.contracts || {}).filter(([, v]) => v)) };   // a blank saved value keeps the default
   for (const [k, v] of new URLSearchParams(location.search)) if (k in DEFAULTS && k !== 'contracts') s[k] = v;   // dev overrides
   return s;
 };
 
-const COINS = ['shbc', 'btc', 'ltc', 'eth', 'usdc', 'pol', 'usdcpol', 'bnb', 'tron', 'sol'];
+// TRON is left out for now (its swap contract costs ~70–150 TRX to deploy); the TRON code stays for later.
+const COINS = ['shbc', 'btc', 'ltc', 'eth', 'usdc', 'pol', 'usdcpol', 'bnb', 'sol'];
 const NAMES = { shbc: 'Shbeeb Coin', btc: 'Bitcoin', ltc: 'Litecoin', eth: 'Ethereum', usdc: 'USD Coin on Ethereum', pol: 'Polygon',
   usdcpol: 'USD Coin on Polygon', bnb: 'BNB Smart Chain', tron: 'TRON', sol: 'Solana' };
 const DECIMALS = { shbc: 8, btc: 8, ltc: 8, eth: 18, usdc: 6, pol: 18, usdcpol: 6, bnb: 18, tron: 6, sol: 9 };   // base unit of each balance
 // USDC contracts (Circle's native USDC on each chain). Sends need a little ETH / POL for the network fee.
 const USDC = { usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', usdcpol: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359' };
 const EVM_NATIVE = ['eth', 'bnb', 'pol'];                                          // amounts sent as ether strings
-// CoinGecko ids for the USD prices shown next to balances and on the exchange (SHBC has no market price yet).
+// CoinGecko ids for the USD prices shown next to balances and on the exchange (SHBC's comes from its own trades).
 const PRICE_IDS = { btc: 'bitcoin', ltc: 'litecoin', eth: 'ethereum', usdc: 'usd-coin', usdcpol: 'usd-coin', pol: 'polygon-ecosystem-token',
   bnb: 'binancecoin', tron: 'tron', sol: 'solana' };
 const usd = v => v == null || !isFinite(v) ? '' : '$' + (v >= 1 || v === 0 ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -122,14 +123,12 @@ function connect(secret) {
     pol: new EvmWallet('pol', cfg.polRpc, acc.pol, cfg.contracts.pol || null),
     usdcpol: new TokenWallet('usdcpol', cfg.polRpc, acc.pol, USDC.usdcpol),
     bnb: new EvmWallet('bnb', cfg.bnbRpc, acc.bnb, cfg.contracts.bnb || null),
-    tron: new TronWallet(new TronApi(cfg.tronApi), acc.tron, cfg.contracts.tron || null),
     sol: new SolWallet(cfg.solRpc, acc.sol),
   };
   const chains = { btc: utxoAdapter(w.btc), ltc: utxoAdapter(w.ltc) };
   if (cfg.contracts.pol) chains.pol = evmAdapter(w.pol);
   if (cfg.contracts.eth) chains.eth = evmAdapter(w.eth);
   if (cfg.contracts.bnb) chains.bnb = evmAdapter(w.bnb);
-  if (cfg.contracts.tron) chains.tron = tronAdapter(w.tron);
   const me = w.shbc.account.address;
   const swapStore = { get: k => store.get(`${me}.${k}`), set: (k, v) => store.set(`${me}.${k}`, v) };
   const engine = new SwapEngine({ shbc: w.shbc, chains, store: swapStore,
@@ -192,11 +191,15 @@ function shbcBook(coin) {
   return { ask, bid, mid: ask != null && bid != null ? (ask + bid) / 2 : ask ?? bid };
 }
 /** SHBC in USD from the order books (the pair with an offer and a known USD price), or null. */
+// The most recent SHBC trade: 0.00004018 BTC for 1,000 SHBC. Used for SHBC's price until an offer book gives a better one.
+const LAST_TRADE = { btc: 0.00004018, shbc: 1000 };
 function shbcUsd() {
   for (const c of PAIRS) {
     const m = shbcBook(c).mid, p = S.prices[c]?.usd;
-    if (m != null && p) return { usd: m * p, via: c };
+    if (m != null && p) return { usd: m * p, via: c, why: `from the SHBC/${SYMBOL[c]} book` };
   }
+  const b = S.prices.btc?.usd;
+  if (b) return { usd: LAST_TRADE.btc / LAST_TRADE.shbc * b, via: 'btc', why: `last trade: ${LAST_TRADE.btc} BTC per ${LAST_TRADE.shbc.toLocaleString('en-US')} SHBC` };
   return null;
 }
 const valueUsd = c => {
@@ -232,12 +235,12 @@ function render() {
 }
 
 function card(...kids) { return h('div', { class: 'card' }, ...kids); }
-function brand() { return h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'S'), h('div', {}, h('b', {}, 'Shbeeb Wallet'), h('small', {}, 'SHBC · BTC · LTC · ETH · USDC · POL · BNB · TRX · SOL'))); }
+function brand() { return h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'S'), h('div', {}, h('b', {}, 'Shbeeb Wallet'), h('small', {}, 'SHBC · BTC · LTC · ETH · USDC · POL · BNB · SOL'))); }
 
 function welcomeScreen() {
   return h('div', { class: 'center' }, card(brand(),
     h('h1', {}, 'Your coins, your keys'),
-    h('p', { class: 'muted' }, 'One wallet for Shbeeb Coin, Bitcoin, Litecoin, Ethereum, USDC, Polygon, BNB, TRON and Solana, with a built-in peer-to-peer exchange. Your recovery phrase is encrypted with your password and never leaves this device.'),
+    h('p', { class: 'muted' }, 'One wallet for Shbeeb Coin, Bitcoin, Litecoin, Ethereum, USDC, Polygon, BNB and Solana, with a built-in peer-to-peer exchange. Your recovery phrase is encrypted with your password and never leaves this device.'),
     h('div', { class: 'stack' },
       h('button', { class: 'btn primary big', onclick: () => createFlow() }, 'Create a new wallet'),
       h('button', { class: 'btn big', onclick: () => restoreFlow() }, 'I already have a recovery phrase'))));
@@ -287,7 +290,7 @@ function restoreFlow() {
   const err = h('div', { class: 'err' });
   swapIn(h('div', { class: 'center' }, card(brand(),
     h('h2', {}, 'Restore your wallet'),
-    h('p', { class: 'muted' }, 'Enter your 12 or 24-word recovery phrase. It works with phrases from other BIP39 wallets too (same addresses for BTC, LTC, ETH, USDC, POL, BNB, TRON and SOL).'),
+    h('p', { class: 'muted' }, 'Enter your 12 or 24-word recovery phrase. It works with phrases from other BIP39 wallets too (same addresses for BTC, LTC, ETH, USDC, POL, BNB and SOL).'),
     ta, err,
     h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => render() }, 'Back'),
@@ -378,7 +381,7 @@ function walletView() {
       h('div', { class: 'muted small' }, v != null && bal > 0n ? `≈ ${usd(v)} · ` : '',
         pr ? `1 ${SYMBOL[c]} = ${usd(pr.usd)}` : c === 'shbc' ? 'No market price yet' : '',
         pr?.change != null ? h('span', { class: pr.change >= 0 ? 'up' : 'down' }, ` ${pr.change >= 0 ? '+' : ''}${pr.change.toFixed(1)}%`) : null,
-        c === 'shbc' && pr ? ` (from the SHBC/${SYMBOL[pr.via]} book)` : null),
+        c === 'shbc' && pr ? ` (${pr.why})` : null),
       err ? h('div', { class: 'err small', title: err }, 'Could not load the balance') : null,
       c === 'shbc' && S.wallets.shbc.immature > 0n ? h('div', { class: 'muted small' }, `+ ${fmtBase('shbc', S.wallets.shbc.immature)} from mining, spendable after 100 blocks`) : null,
       c === 'shbc' && S.shbcSource === 'node' ? h('div', { class: 'muted small' }, 'Using your node wallet’s keys') : null,
@@ -463,7 +466,7 @@ function showSend(c) {
 }
 
 // ------------------------------------------------------------------ exchange view
-const PAIRS = ['btc', 'ltc', 'eth', 'pol', 'bnb', 'tron', 'sol'];
+const PAIRS = ['btc', 'ltc', 'eth', 'pol', 'bnb', 'sol'];
 const STATUS = {
   open: ['Waiting for a taker', 'Your offer is in the book. Keep the wallet open so it can answer when someone takes it.'],
   filled: ['Locked both sides', 'You answered a taker and locked your side. Waiting for them to claim, which lets you claim theirs.'],
@@ -536,7 +539,7 @@ function marketCard() {
   });
   const s = shbcUsd();
   return card(h('div', { class: 'head' }, h('h3', {}, 'Market prices'),
-      h('span', { class: 'muted small' }, s ? `SHBC ≈ ${usd(s.usd)} (from the SHBC/${SYMBOL[s.via]} book)` : 'SHBC has no market price until someone posts an offer')),
+      h('span', { class: 'muted small' }, s ? `SHBC ≈ ${usd(s.usd)} (${s.why})` : 'SHBC price loads with the BTC price')),
     h('table', { class: 'book' }, h('tr', {}, h('th', {}, 'Coin'), h('th', {}, 'Price (USD, 24 h)'), h('th', {}, 'Cheapest SHBC for sale'), h('th', {}, 'Best bid for SHBC')), rows),
     h('p', { class: 'muted small' }, S.pricesAt ? `USD prices from CoinGecko, updated ${new Date(S.pricesAt).toLocaleTimeString()}. SHBC prices come only from offers in this exchange.`
       : S.pricesError ? 'Could not load USD prices right now.' : 'Loading prices…'));
@@ -641,10 +644,9 @@ function settingsView() {
     field('btcApi', 'Bitcoin server', 'An Esplora API such as mempool.space/api.'),
     field('ltcApi', 'Litecoin server', 'An Esplora API such as litecoinspace.org/api.'),
     field('ethRpc', 'Ethereum RPC'), field('polRpc', 'Polygon RPC'), field('bnbRpc', 'BNB Smart Chain RPC'),
-    field('tronApi', 'TRON API', 'TronGrid or another node with the /wallet HTTP API.'),
     field('solRpc', 'Solana RPC'),
     field('contracts.eth', 'ShbeebSwap contract on Ethereum'), field('contracts.bnb', 'ShbeebSwap contract on BNB Smart Chain'),
-    field('contracts.tron', 'ShbeebSwap contract on TRON'), field('contracts.pol', 'ShbeebSwap contract on Polygon'),
+    field('contracts.pol', 'ShbeebSwap contract on Polygon'),
     field('priceApi', 'Price server', 'CoinGecko API, used only to show USD values.'),
   ];
   const save = h('button', { class: 'btn primary', onclick: () => {
