@@ -357,6 +357,7 @@ class CudaHasher(OpenCLHasher):
         import cupy as cp
         self.cp = cp
         cp.cuda.Device(device_index).use()
+        self.device_index = device_index
         props = cp.cuda.runtime.getDeviceProperties(device_index)
         self.name = props["name"].decode() if isinstance(props["name"], bytes) else str(props["name"])
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shbeebhash.cl")).read()
@@ -492,10 +493,38 @@ def pool_post(url, obj):
         delay = min(delay * 2, 60)
 
 
+def gpu_bus_id(hasher):
+    """PCI bus number of the card, so monitors like HiveOS can match it to their GPU list (None if unknown)."""
+    dev = getattr(hasher, "dev", None)
+    for attr in ("topology_amd", "pci_bus_id_nv"):
+        try:
+            v = getattr(dev, attr)
+            return int(v.bus if attr == "topology_amd" else v)
+        except Exception:
+            pass
+    try:
+        bus = hasher.cp.cuda.runtime.getDeviceProperties(getattr(hasher, "device_index", 0))["pciBusID"]
+        return int(bus)
+    except Exception:
+        return None
+
+
+def write_stats(a, hasher, label, rate, shares, rejected, found, t0):
+    if not a.stats_file:
+        return
+    data = {"hashrate": rate, "shares": shares, "rejected": rejected, "blocks": found, "device": label,
+            "gpu": a.gpu, "bus": gpu_bus_id(hasher), "uptime": int(time.time() - t0), "updated": int(time.time())}
+    tmp = a.stats_file + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, a.stats_file)   # readers never see a half-written file
+
+
 def pool_loop(a, hasher, label):
     """Pool mining: get work, look for shares (and blocks), send them back."""
     base = a.pool.rstrip("/")
-    found, shares, hashes, t0, last_report = 0, 0, 0, time.time(), time.time()
+    found, shares, rejected, hashes, t0, last_report = 0, 0, 0, 0, time.time(), time.time()
+    since_hashes, since_t = 0, time.time()
     print(f"mining in the pool {base} ({a.mode} mode) as {a.address}.{a.worker} on {label}", flush=True)
     while not a.blocks or found < a.blocks:
         w = pool_post(base + "/api/work", {"address": a.address, "worker": a.worker, "mode": a.mode})
@@ -518,14 +547,18 @@ def pool_loop(a, hasher, label):
                 elif "stale" in str(r.get("error")):
                     break
                 else:
+                    rejected += 1
                     print(f"share rejected: {r.get('error') or r.get('block_rejected')}", flush=True)
             else:
                 hashes += count
                 start += count
-        if time.time() - last_report > 60:
-            last_report = time.time()
-            print(f"{hashes / (time.time() - t0):,.0f} hashes/s on {label}; {shares} shares accepted, "
+        if time.time() - last_report > a.report_every:
+            now = time.time()
+            rate = (hashes - since_hashes) / (now - since_t)   # speed over the last interval, not since start
+            since_hashes, since_t, last_report = hashes, now, now
+            print(f"{rate:,.0f} hashes/s on {label}; {shares} shares accepted, "
                   f"{found} blocks", flush=True)
+            write_stats(a, hasher, label, rate, shares, rejected, found, t0)
 
 
 def main():
@@ -549,6 +582,9 @@ def main():
     ap.add_argument("--mode", choices=("solo", "public"), default="solo",
                     help="pool mode: solo (a block you find pays you) or public (every block pays everyone's shares)")
     ap.add_argument("--worker", default=socket.gethostname().split(".")[0][:32], help="worker name shown on the pool")
+    ap.add_argument("--gpu", type=int, default=0, help="which graphics card to use with opencl/cuda (0 = first)")
+    ap.add_argument("--stats-file", help="write speed and share counts here as JSON (for HiveOS and other monitors)")
+    ap.add_argument("--report-every", type=int, default=60, help="seconds between speed reports (default 60)")
     a = ap.parse_args()
 
     port = a.rpcport or (19743 if a.regtest else 19732 if a.testnet4 else 9732)
@@ -570,12 +606,12 @@ def main():
     if a.batch is None:
         a.batch = 16384 if a.device == "cuda" and not a.torch else 4096  # NVIDIA L4: 263k/s at 16384 vs 158k at 4096
     if a.device == "cuda" and not a.torch:
-        hasher = CudaHasher(a.batch)
+        hasher = CudaHasher(a.batch, a.gpu)
         opencl_self_test(hasher)
         print(f"CUDA on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
         label = f"CUDA {hasher.name}"
     elif a.device == "opencl":
-        hasher = OpenCLHasher(a.batch, a.platform)
+        hasher = OpenCLHasher(a.batch, a.platform, a.gpu)
         opencl_self_test(hasher)
         print(f"OpenCL on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
         label = f"OpenCL {hasher.name}"
