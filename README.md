@@ -1,12 +1,15 @@
 # Shbeeb Chain (SHBC)
 
+[![Shbeeb Coin: GPU mining that trains an open AI model](contrib/shbeeb/seed/brand/og.png)](https://shbeebcoin.com)
+
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).
 - **Proof of training.** Every 60 blocks, trainers train a shared small language model on a fixed text. Randomly
   chosen checkers replay slices of the work, and accepted trainers earn 25% of the next round's block rewards.
-  From block 3,600, every accepted trainer's work is averaged into the next model.
+  From block 3,600, every accepted trainer's work is averaged into the next model; from block 4,800 the network
+  trains transformers (tok-t1, ~17M weights, then tok-t2, ~126M, from block 6,000).
 - **Bitcoin's rules otherwise:** 21,000,000 max supply, 10 SHBC block reward halving every 1,050,000 blocks,
   2-minute blocks with ASERT difficulty, and SegWit and Taproot from block 1.
 
@@ -21,6 +24,7 @@ mined the first blocks while the network was being brought up.
 - **Mining guide:** https://shbeebcoin.com/mine (copy-paste steps for each OS)
 - **Explorer and status:** https://shbeebcoin.com/
 - **Pool:** https://shbeebpool.com/coin/
+- **Discord:** https://discord.gg/hmAFEsrgeq (mining, training and wallet help, live blocks)
 
 ## Docs
 - [SHBEEB.md](SHBEEB.md): chain settings, ports, running a node, building, mining
