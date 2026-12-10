@@ -107,6 +107,14 @@ def coinbase(tpl, outputs, extranonce, tag=b"/shbeeb-pool/"):
 
 
 # ---------------------------------------------------------------- node
+def block_reward(tpl):
+    """The block reward a miner competes for: subsidy + fees. Not coinbasevalue: at the start of a
+    training round that also holds trainers' returned deposits, which go back to them, not to the miner."""
+    halvings = tpl["height"] // 1_050_000
+    subsidy = 0 if halvings >= 64 else (10 * COIN) >> halvings
+    return subsidy + sum(t.get("fee", 0) for t in tpl.get("transactions", []))
+
+
 class Node:
     def __init__(self, port, datadir, sub="", user=None, password=None, host="127.0.0.1"):
         self.url = f"http://{host}:{port}/"
@@ -306,10 +314,19 @@ class Pool:
         return guesses / max(30, min(span, now - first + SHARE_SECONDS))
 
     def hashrate(self, where="", args=(), span=600):
-        now = time.time()
-        return sum(self.rate(g, first, now, span) for g, first in self.db.execute(
-            f"SELECT SUM(guesses), MIN(t) FROM shares WHERE t > ? {where} GROUP BY address, worker, mode",
-            (now - span, *args)))
+        """Pool-wide guesses/s: all share work in the last `span` s over `span` s. Not a sum of per-worker rates:
+        miners that reconnect under fresh worker names would each be timed from their first share, and a lucky
+        early share then counts the same work several times over (the pool showed more speed than the network)."""
+        g, = self.db.execute(f"SELECT SUM(guesses) FROM shares WHERE t > ? {where}", (time.time() - span, *args)).fetchone()
+        return (g or 0) / span
+
+    def network_hashrate(self, info):
+        """Network guesses/s over the last 60 blocks (~1 hour). The node's default (120 blocks) lags well behind when
+        miners join or leave quickly, which made the pool look faster than the whole network."""
+        try:
+            return self.node.call("getnetworkhashps", 60)
+        except Exception:
+            return info.get("networkhashps")
 
     def stats(self):
         tpl = self.template()
@@ -329,8 +346,8 @@ class Pool:
         tot = sum(w for _, w in win) or 1
         return {
             "network": {"height": tpl["height"] - 1, "difficulty": info.get("difficulty"),
-                        "hashrate": info.get("networkhashps"), "block_guesses": block_guesses,
-                        "reward": tpl["coinbasevalue"], "training_share": sum(t["amount"] for t in tpl.get("trainingpayouts", []))},
+                        "hashrate": self.network_hashrate(info), "block_guesses": block_guesses,
+                        "reward": block_reward(tpl), "training_share": sum(t["amount"] for t in tpl.get("trainingpayouts", []))},
             "pool": {"hashrate": self.hashrate(), "solo_hashrate": self.hashrate("AND mode='solo'"),
                      "public_hashrate": self.hashrate("AND mode='public'"), "miners": miners, "fee_pct": FEE_PCT,
                      "window_blocks": WINDOW},
