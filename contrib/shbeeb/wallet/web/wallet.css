@@ -124,7 +124,9 @@ table.book { width: 100%; border-collapse: collapse; font-size: 14px; font-varia
 @media (max-width: 800px) {
   .shell { grid-template-columns: 1fr; }
   aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 12px; gap: 12px; }
-  aside nav { flex-direction: row; }
+  aside nav { flex-direction: row; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  aside { min-width: 0; max-width: 100vw; box-sizing: border-box; }
+  main { min-width: 0; }
   .lockbtn { margin: 0 0 0 auto; }
   main { padding: 18px 14px; }
   .two, .fields { grid-template-columns: 1fr; }
@@ -141,3 +143,24 @@ table.book { width: 100%; border-collapse: collapse; font-size: 14px; font-varia
 .total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 4px 0 14px; }
 .total b { font-size: 28px; letter-spacing: -.02em; }
 table.book tr.on td { background: var(--panel2); }
+.price-why { margin: 4px 0 12px; }
+.price-why summary { cursor: pointer; color: var(--muted, #9aa3b2); font-size: 13px; }
+.price-why table { margin-top: 8px; }
+.small-tabs { margin: 8px 0 6px; }
+.small-tabs .tab { padding: 5px 10px; font-size: 12px; }
+.toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.chart-wrap { position: relative; }
+.chart { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+.chart .tick { fill: var(--muted); font-size: 11px; }
+.chart .bar path { fill: var(--gold); }
+.chart .bar:hover path { fill: var(--gold2); }
+.chart .hit { fill: transparent; }
+.chart-tip { position: absolute; top: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; pointer-events: none; box-shadow: 0 6px 18px #0008; min-width: 150px; }
+@media (forced-colors: active) { .chart .bar path { fill: CanvasText; } }
+.filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.filters .small-tabs { margin: 4px 0; }
+.pill.ok { color: var(--green); border-color: #23604a; }
+table.offers td { vertical-align: top; }
+.table-wrap { overflow-x: auto; max-width: 100%; }

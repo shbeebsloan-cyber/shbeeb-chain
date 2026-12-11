@@ -9,7 +9,11 @@ const HOUR = 3600;
 // claimMargin: the taker only reveals the secret (by claiming) while the maker's lock is this far from its refund time.
 // Later, the maker could refund AND use the revealed secret to take the taker's coins. Covers block-time lag
 // (Bitcoin's CLTV clock runs ~1 h behind) and a slow confirmation.
-export const TIMING = { takerLock: 24 * HOUR, makerLock: 8 * HOUR, minTakerLeft: 16 * HOUR, confirmations: 1, claimMargin: 2 * HOUR };
+// confirmations: blocks a lock must be buried under before the other side acts on it, per coin. A shallow lock can be
+// undone by a reorg after the secret is out (the locker double-spends it and still claims with the secret), so SHBC,
+// whose hash power sits with a few miners, waits for 3. A plain number applies to every coin.
+export const TIMING = { takerLock: 24 * HOUR, makerLock: 8 * HOUR, minTakerLeft: 16 * HOUR,
+  confirmations: { shbc: 3, btc: 1, ltc: 2, default: 1 }, claimMargin: 2 * HOUR };
 
 /** Adapter for a Bitcoin-style chain (SHBC or BTC) over a UtxoWallet. Identity = compressed public key. */
 export function utxoAdapter(wallet) {
@@ -34,7 +38,8 @@ export function utxoAdapter(wallet) {
       let secret = null;
       const w = o.spent?.witness || [];
       if (w.length === 4 && w[1].length === 64 && hex.encode(sha256(hex.decode(w[1]))) === hex.encode(hash)) secret = hex.decode(w[1]);
-      return { txid, vout: Number(vout), amount: BigInt(o.amount), confirmed: o.height != null, spent: !!o.spent, secret,
+      const confs = o.height != null ? Math.max(0, Number((await wallet.backend.tip()).height) - Number(o.height) + 1) : 0;
+      return { txid, vout: Number(vout), amount: BigInt(o.amount), confirmed: o.height != null, confs, spent: !!o.spent, secret,
         witnessScript: ws, locktime };
     },
     async claim(lock, secret) {
@@ -93,6 +98,14 @@ export class SwapEngine {
     return this._update(id, { status: 'cancelled' });
   }
 
+  /** Is this lock on `chain` buried deep enough to act on? (adapters without a count report only `confirmed`) */
+  _deep(chain, lock) {
+    const c = this.timing.confirmations;
+    const need = typeof c === 'object' ? (c[chain] ?? c.default ?? 1) : c;
+    if (!(need > 0)) return true;
+    return lock.confs != null ? lock.confs >= need : !!lock.confirmed;
+  }
+
   _ticket(s) { return { txid: s.offer.txid, vout: 1, amount: OFFER_TICKET, script: this.shbc.script }; }
 
   async _makerTick(s) {
@@ -107,7 +120,7 @@ export class SwapEngine {
           ? await this.shbcAdapter.find({ hash, claimer: this.shbc.account.pub, refunder: hex.decode(take.taker_pub), locktime: take.locktime, ref: hex.decode(take.txid) })
           : await this.adapter(o.chain).find({ hash, claimer: this.adapter(o.chain).id(), refunder: hex.decode(take.taker_other), locktime: take.locktime, ref: hex.decode(take.lock_ref), amount: o.other });
         const want = BigInt(r.takerPays === 'shbc' ? o.shbc : o.other);
-        if (!lock || lock.spent || lock.amount < want || (this.timing.confirmations > 0 && !lock.confirmed)) continue;
+        if (!lock || lock.spent || lock.amount < want || !this._deep(r.takerPays, lock)) continue;
         // the taker's coins are locked for us: lock ours, shorter
         const T2 = Math.min(now + this.timing.makerLock, take.locktime - (this.timing.minTakerLeft - this.timing.makerLock));
         const fill = encodeFill({ offer: o.txid, take: take.txid, locktime: T2 });
@@ -195,12 +208,12 @@ export class SwapEngine {
         : await ad.find({ hash, claimer: ad.id(), refunder: hex.decode(o.maker_other), locktime: fill.locktime, amount: o.other });
       const want = BigInt(r.makerPays === 'shbc' ? o.shbc : o.other);
       const late = now >= fill.locktime - (this.timing.claimMargin ?? 0);
-      if (lock && !lock.spent && lock.amount >= want && (this.timing.confirmations === 0 || lock.confirmed) && late && !s.tooLate) {
+      if (lock && !lock.spent && lock.amount >= want && this._deep(r.makerPays, lock) && late && !s.tooLate) {
         this.log(`Swap ${o.txid.slice(0, 12)}…: the maker's coins are too close to their refund time to claim safely; ` +
           `keeping the secret and refunding ours after ${new Date(s.T1 * 1000).toLocaleString()}`);
         return this._update(s.id, { tooLate: true });
       }
-      if (lock && !lock.spent && lock.amount >= want && (this.timing.confirmations === 0 || lock.confirmed) && !late) {
+      if (lock && !lock.spent && lock.amount >= want && this._deep(r.makerPays, lock) && !late) {
         const txid = await ad.claim(lock, hex.decode(s.secret));
         this.log(`Swap ${o.txid.slice(0, 12)}… complete: received ${r.takerGets.toUpperCase()} (${String(txid).slice(0, 12)}…)`);
         return this._update(s.id, { status: 'complete', claim: String(txid) });

@@ -26,6 +26,9 @@ export class ShbeebApi {
   tx(txid) { return j(`${this.base}/api/w/tx/${txid}`); }
   async broadcast(rawHex) { return (await j(`${this.base}/api/w/broadcast`, { method: 'POST', body: rawHex })).txid; }
   offers() { return j(`${this.base}/api/w/offers`).then(r => r.offers); }
+  trades() { return j(`${this.base}/api/w/trades`).then(r => r.trades); }
+  network() { return j(`${this.base}/api/w/network`); }
+  priceHistory(range) { return j(`${this.base}/api/w/price-history/${range}`); }
   swap(offerTxid) { return j(`${this.base}/api/w/swap/${offerTxid}`); }
   /** Outputs paying a P2WSH script: [{outpoint, amount, height, spent: {txid, witness} | null}]. */
   htlc(scriptHex, _witnessScript) { return j(`${this.base}/api/w/htlc/${scriptHex}`).then(r => r.outputs); }

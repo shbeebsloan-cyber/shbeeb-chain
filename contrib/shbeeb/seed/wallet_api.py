@@ -12,6 +12,10 @@ an offer book and follow each swap (takes, fills, and the HTLC spends that revea
   GET  /api/w/offers                  open offers (ticket unspent, not expired)
   GET  /api/w/swap/<offer_txid>       the offer, its takes and fill, and spends of their SHBC locks
   GET  /api/w/htlc/<script_hex>       outputs paying this P2WSH script and how each was spent (witness)
+  GET  /api/w/trades                  completed swaps (SHBC lock claimed with the secret), newest first
+  GET  /api/w/network                 network hash rate, block subsidy and spacing (for the price estimate)
+  GET  /api/w/price-history/<range>   SHBC estimate as bars: 1m 5m 30m 1h 12h 24h 7d 30d 1y 10y all
+                                      (recorded by wallet/scripts_price_recorder.mjs into PRICE_DIR)
 
 Run standalone for tests: python3 wallet_api.py --rpcport N --datadir D --chain regtest --listen 127.0.0.1:P
 """
@@ -26,9 +30,59 @@ import time
 import urllib.request
 
 MAGIC = b"SHBX"
-CHAINS = {1: "btc", 2: "eth", 3: "bnb", 4: "tron", 5: "sol", 6: "ltc", 7: "pol"}
+CHAINS = {1: "btc", 2: "eth", 3: "bnb", 4: "tron", 5: "sol", 6: "ltc", 7: "pol", 8: "usdcpol", 9: "usdc"}
 SCAN_BACK = 30 * 720              # blocks of history indexed (~30 days at 2-minute blocks)
 MIN_TICKET = 1000
+PRICE_DIR = os.environ.get("SHBEEB_PRICE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "price-history"))
+# range -> (window seconds, bar seconds, source file); "all" picks its bar size from the data
+PRICE_RANGES = {
+    "1m": (60, 10, "fine"), "5m": (300, 30, "fine"), "30m": (1800, 60, "fine"), "1h": (3600, 120, "fine"),
+    "12h": (43200, 1800, "fine"), "24h": (86400, 3600, "fine"), "7d": (7 * 86400, 6 * 3600, "coarse"),
+    "30d": (30 * 86400, 86400, "coarse"), "1y": (365 * 86400, 7 * 86400, "coarse"),
+    "10y": (3650 * 86400, 91 * 86400, "coarse"), "all": (None, None, "coarse"),
+}
+
+
+def price_history(rng, now=None, directory=None):
+    """Bars of SHBC's estimated USD price: each bar is the average of the samples in it (low/high = the estimate's
+    range at its widest), or None where nothing was recorded."""
+    window, step, src = PRICE_RANGES[rng]
+    now = int(now or time.time())
+    def read(name):
+        out = []
+        try:
+            with open(os.path.join(directory or PRICE_DIR, name + ".jsonl")) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                        out.append((int(r["t"]), float(r["usd"]), float(r["low"]), float(r["high"]), int(r.get("n", 1))))
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except FileNotFoundError:
+            pass
+        return out
+    rows = read(src)
+    if src == "coarse":                                 # the newest minutes aren't averaged yet: add them from fine
+        done = max((r[0] for r in rows), default=0) + 600
+        rows += [r for r in read("fine") if r[0] >= done]
+    if window is None:                                  # all time: about 40 bars from the first sample on
+        first = min((r[0] for r in rows), default=now)
+        window = max(600, now - first + 600)
+        step = max(600, -(-window // 40) // 600 * 600 or 600)
+    start = now - window
+    start -= start % step
+    n = -(-(now - start) // step)
+    acc = [None] * n
+    for t, usd, lo, hi, w in rows:
+        i = (t - start) // step
+        if 0 <= i < n:
+            a = acc[i] or [0.0, 0, lo, hi]
+            a[0] += usd * w; a[1] += w; a[2] = min(a[2], lo); a[3] = max(a[3], hi)
+            acc[i] = a
+    bars = [None if a is None else {"t": start + i * step, "usd": a[0] / a[1], "low": a[2], "high": a[3]}
+            for i, a in enumerate(acc)]
+    return {"range": rng, "step": step, "from": start, "to": now, "bars": bars,
+            "since": min((r[0] for r in rows), default=None)}
 
 
 class RpcError(Exception):
@@ -122,6 +176,7 @@ class Index:
         self.scripts = {}                 # P2WSH script hex -> ["txid:vout", ...] (outputs indexed by script)
         self.outputs = {}                 # "txid:vout" -> {"script", "amount", "height"}
         self.mempool_seen = 0
+        self.times = {}                   # height -> block time
 
     def _add_tx(self, tx, height):
         for vin in tx.get("vin", []):
@@ -156,6 +211,7 @@ class Index:
             self.scripts[s] = [k for k in keys if k in self.outputs]
         for h in [h for h in self.hashes if h >= height]:
             del self.hashes[h]
+            self.times.pop(h, None)
         self.height = min(self.height, height - 1)
 
     def refresh(self):
@@ -175,6 +231,7 @@ class Index:
                 for tx in b["tx"][1:]:
                     self._add_tx(tx, h)
                 self.hashes[h] = b["hash"]
+                self.times[h] = b["time"]
                 self.height = h
             for txid in self.rpc("getrawmempool"):
                 try:
@@ -206,6 +263,30 @@ class Index:
             if key in self.outputs:
                 locks[key] = dict(self.outputs[key], spent=self.spends.get(key))
         return {"offer": offer, "takes": takes, "fill": fills[0] if fills else None, "locks": locks}
+
+    def trades(self):
+        """Swaps that finished: an SHBC lock of the swap was spent by a witness that reveals the take's secret
+        (sha256(secret) == hash). A refund has no such item, so refunded swaps are left out."""
+        out = []
+        for take in self.msgs.values():
+            if take["kind"] != "take":
+                continue
+            offer = self.msgs.get(take["offer"])
+            if not offer or offer["kind"] != "offer":
+                continue
+            fills = [f for f in self.msgs.values() if f["kind"] == "fill" and f["offer"] == offer["txid"]
+                     and f["take"] == take["txid"]]
+            want = bytes.fromhex(take["hash"])
+            for m in [take] + fills:
+                sp = self.spends.get(f'{m["txid"]}:1')
+                if not sp or sp["height"] is None:
+                    continue
+                if any(len(w) == 64 and hashlib.sha256(bytes.fromhex(w)).digest() == want for w in sp["witness"]):
+                    out.append({"offer": offer["txid"], "chain": offer["chain"], "side": offer["side"],
+                                "shbc": offer["shbc"], "other": offer["other"], "height": sp["height"],
+                                "time": self.times.get(sp["height"])})
+                    break
+        return sorted(out, key=lambda t: -t["height"])
 
     def htlc(self, script_hex):
         return [dict(self.outputs[k], outpoint=k, spent=self.spends.get(k)) for k in self.scripts.get(script_hex, [])]
@@ -270,6 +351,17 @@ class Api:
                 return 200, {"txid": txid}
             if method != "GET":
                 return 405, {"error": "method not allowed"}
+            m = re.fullmatch(r"price-history/([0-9a-z]{2,3})", p)
+            if m:
+                if m.group(1) not in PRICE_RANGES:
+                    return 400, {"error": "range must be one of " + " ".join(PRICE_RANGES)}
+                return 200, price_history(m.group(1))
+            if p == "network":
+                info = self.rpc("getblockchaininfo")
+                halvings = info["blocks"] // (150 if info["chain"] == "regtest" else 1_050_000)
+                return 200, {"height": info["blocks"], "hashps": self.rpc("getnetworkhashps", 120),
+                             "subsidy": (10 * 100_000_000) >> halvings if halvings < 64 else 0,
+                             "training_share": 0.25, "spacing": 120}
             if p == "tip":
                 info = self.rpc("getblockchaininfo")
                 fee = self.rpc("estimatesmartfee", 6).get("feerate")
@@ -289,6 +381,8 @@ class Api:
                 tx.setdefault("confirmations", 0)
                 return 200, tx
             self._fresh()
+            if p == "trades":
+                return 200, {"trades": self.index.trades()}
             if p == "offers":
                 return 200, {"offers": self.index.offers(int(time.time()))}
             m = re.fullmatch(r"swap/([0-9a-f]{64})", p)

@@ -5,10 +5,11 @@ import { hex } from '@scure/base';
 import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, encryptSecret, decryptPhrase, parseNodeKey, parseNodeKeys, nodeKeys, SHBC_NETS, BTC_NETS, LTC_NETS } from './keys.js';
 import { UtxoWallet, validAddress } from './utxo.js';
 import { ShbeebApi, EsploraApi } from './backends.js';
-import { EvmWallet, TokenWallet, evmAdapter } from './evm.js';
+import { EvmWallet, TokenWallet, evmAdapter, tokenAdapter } from './evm.js';
 import { TronApi, TronWallet, tronAdapter } from './tron.js';
 import { SolWallet, validSolAddress } from './sol.js';
 import { tronToHex20, p2wpkhAddress } from './keys.js';
+import { estimateShbcUsd } from './price.js';
 import { SwapEngine, utxoAdapter } from './swap.js';
 import { roles, SYMBOL, UNITS, toUnits } from './swapmsg.js';
 import { isAddress } from 'ethers';
@@ -29,7 +30,8 @@ const DEFAULTS = {
   priceApi: 'https://api.coingecko.com/api/v3',
   tronApi: 'https://api.trongrid.io',
   solRpc: 'https://solana-rpc.publicnode.com',
-  contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F' },   // ShbeebSwap addresses, filled in once deployed
+  // ShbeebSwap addresses (native coins), and ShbeebTokenSwap addresses for USDC (usdc = on Ethereum, usdcpol = on Polygon)
+  contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F', usdc: '', usdcpol: '' },
 };
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem('shbx.' + k)); } catch { return null; } },
@@ -119,9 +121,9 @@ function connect(secret) {
       : new UtxoWallet('btc', BTC_NETS[net] || BTC_NETS.main, btcBackend, acc.btc),
     ltc: new UtxoWallet('ltc', LTC_NETS[net] || LTC_NETS.main, new EsploraApi(cfg.ltcApi, LTC_NETS[net] || LTC_NETS.main), acc.ltc),
     eth: new EvmWallet('eth', cfg.ethRpc, acc.eth, cfg.contracts.eth || null),
-    usdc: new TokenWallet('usdc', cfg.ethRpc, acc.eth, USDC.usdc),
+    usdc: new TokenWallet('usdc', cfg.ethRpc, acc.eth, USDC.usdc, cfg.contracts.usdc || null),
     pol: new EvmWallet('pol', cfg.polRpc, acc.pol, cfg.contracts.pol || null),
-    usdcpol: new TokenWallet('usdcpol', cfg.polRpc, acc.pol, USDC.usdcpol),
+    usdcpol: new TokenWallet('usdcpol', cfg.polRpc, acc.pol, USDC.usdcpol, cfg.contracts.usdcpol || null),
     bnb: new EvmWallet('bnb', cfg.bnbRpc, acc.bnb, cfg.contracts.bnb || null),
     sol: new SolWallet(cfg.solRpc, acc.sol),
   };
@@ -129,6 +131,8 @@ function connect(secret) {
   if (cfg.contracts.pol) chains.pol = evmAdapter(w.pol);
   if (cfg.contracts.eth) chains.eth = evmAdapter(w.eth);
   if (cfg.contracts.bnb) chains.bnb = evmAdapter(w.bnb);
+  if (cfg.contracts.usdcpol) chains.usdcpol = tokenAdapter(w.usdcpol);
+  if (cfg.contracts.usdc) chains.usdc = tokenAdapter(w.usdc);
   const me = w.shbc.account.address;
   const swapStore = { get: k => store.get(`${me}.${k}`), set: (k, v) => store.set(`${me}.${k}`, v) };
   const engine = new SwapEngine({ shbc: w.shbc, chains, store: swapStore,
@@ -149,7 +153,7 @@ function shbcWallet(shbcKey, shbcExtra, net, api, phraseAccount) {
 
 /** Re-render after a background refresh, unless the user is typing in a form (then wait until they finish). */
 function softRender() {
-  const busyForm = [...document.querySelectorAll('main input, main textarea')].some(i => i.value) ||
+  const busyForm = [...document.querySelectorAll('main input, main textarea')].some(i => i.type !== 'checkbox' && i.type !== 'radio' && i.value) ||
     ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (busyForm) { S.pending = true; return; }
   S.pending = false; render();
@@ -190,17 +194,10 @@ function shbcBook(coin) {
   const ask = asks.length ? Math.min(...asks) : null, bid = bids.length ? Math.max(...bids) : null;
   return { ask, bid, mid: ask != null && bid != null ? (ask + bid) / 2 : ask ?? bid };
 }
-/** SHBC in USD from the order books (the pair with an offer and a known USD price), or null. */
-// The most recent SHBC trade: 0.00004018 BTC for 1,000 SHBC. Used for SHBC's price until an offer book gives a better one.
-const LAST_TRADE = { btc: 0.00004018, shbc: 1000 };
+/** SHBC in USD from the price model (src/price.js): trades, a two-sided book and mining cost, bounded by the book. */
 function shbcUsd() {
-  for (const c of PAIRS) {
-    const m = shbcBook(c).mid, p = S.prices[c]?.usd;
-    if (m != null && p) return { usd: m * p, via: c, why: `from the SHBC/${SYMBOL[c]} book` };
-  }
-  const b = S.prices.btc?.usd;
-  if (b) return { usd: LAST_TRADE.btc / LAST_TRADE.shbc * b, via: 'btc', why: `last trade: ${LAST_TRADE.btc} BTC per ${LAST_TRADE.shbc.toLocaleString('en-US')} SHBC` };
-  return null;
+  const e = estimateShbcUsd({ trades: S.trades || [], offers: S.offers || [], prices: S.prices, network: S.network });
+  return e && { ...e, why: `estimate, likely ${usd(e.low)}–${usd(e.high)}` };
 }
 const valueUsd = c => {
   const bal = S.balances[c];
@@ -210,8 +207,15 @@ const valueUsd = c => {
 };
 
 async function refreshOffers() {
-  try { S.offers = await S.wallets.shbc.backend.offers(); S.offersError = null; } catch (e) { S.offersError = e.message; }
-  if (S.view === 'exchange') softRender();
+  const be = S.wallets.shbc.backend;
+  try { S.offers = await be.offers(); S.offersError = null; } catch (e) { S.offersError = e.message; }
+  // finished trades and network figures feed the SHBC price estimate; older servers may not have them
+  const [t, n] = await Promise.allSettled([be.trades?.(), be.network?.()]);
+  if (t.status === 'fulfilled' && t.value) S.trades = t.value;
+  if (n.status === 'fulfilled' && n.value) S.network = n.value;
+  if (S.view === 'wallet') softRender();
+  if (S.view === 'exchange' || S.view === 'offers') softRender();
+  refreshFunding();
 }
 async function tickSwaps() {
   if (!S.engine) return;
@@ -221,8 +225,8 @@ async function tickSwaps() {
   if (S.view === 'exchange') softRender();
 }
 function startTimers() {
-  refreshBalances(); refreshOffers(); tickSwaps(); refreshPrices();
-  S.timers.push(setInterval(refreshBalances, 60_000), setInterval(refreshOffers, 30_000), setInterval(tickSwaps, 30_000),
+  refreshBalances(); refreshOffers(); tickSwaps(); refreshPrices(); refreshHistory();
+  S.timers.push(setInterval(refreshHistory, 15_000), setInterval(refreshBalances, 60_000), setInterval(refreshOffers, 30_000), setInterval(tickSwaps, 30_000),
     setInterval(refreshPrices, 120_000));
 }
 
@@ -345,11 +349,12 @@ function shell() {
   const main = h('main', {});
   if (S.view === 'wallet') main.append(walletView());
   else if (S.view === 'exchange') main.append(exchangeView());
+  else if (S.view === 'offers') main.append(offersView());
   else main.append(settingsView());
   const net = settings().network;
   return h('div', { class: 'shell' },
     h('aside', {}, brand(),
-      h('nav', {}, nav('wallet', 'Wallet', '◎'), nav('exchange', 'Exchange', '⇄'), nav('settings', 'Settings', '⚙')),
+      h('nav', {}, nav('wallet', 'Wallet', '◎'), nav('exchange', 'Exchange', '⇄'), nav('offers', 'Offers', '☰'), nav('settings', 'Settings', '⚙')),
       net !== 'main' ? h('div', { class: 'pill warn' }, `${net} network`) : null,
       h('button', { class: 'nav lockbtn', onclick: lock }, h('span', { class: 'ico' }, '🔒'), 'Lock')),
     main);
@@ -466,7 +471,11 @@ function showSend(c) {
 }
 
 // ------------------------------------------------------------------ exchange view
-const PAIRS = ['btc', 'ltc', 'eth', 'pol', 'bnb', 'sol'];
+const PAIRS = ['btc', 'ltc', 'eth', 'pol', 'usdcpol', 'usdc', 'bnb', 'sol'];
+const PAIR_LABEL = c => ({ usdcpol: 'USDC (Polygon)', usdc: 'USDC (Ethereum)' }[c] || SYMBOL[c]);
+// A pair is shown only once it can actually trade: BTC and LTC always (HTLCs), EVM chains once ShbeebSwap is deployed there.
+const tradable = (c, cfg = settings()) => c === 'btc' || c === 'ltc' || (['eth', 'bnb', 'pol', 'usdcpol', 'usdc'].includes(c) && !!cfg.contracts[c]);
+const openPairs = (cfg = settings()) => PAIRS.filter(c => tradable(c, cfg));
 const STATUS = {
   open: ['Waiting for a taker', 'Your offer is in the book. Keep the wallet open so it can answer when someone takes it.'],
   filled: ['Locked both sides', 'You answered a taker and locked your side. Waiting for them to claim, which lets you claim theirs.'],
@@ -479,15 +488,18 @@ const STATUS = {
 
 function exchangeView() {
   const cfg = settings();
-  const ready = c => c === 'btc' || c === 'ltc' || (['eth', 'bnb', 'tron', 'pol'].includes(c) && cfg.contracts[c]);
+  const ready = c => tradable(c, cfg);
+  const open = openPairs(cfg);
+  if (!open.includes(S.pair)) S.pair = open[0];
   const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Exchange'),
     h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshOffers(); await tickSwaps(); }) }, 'Refresh')));
   wrap.append(h('p', { class: 'muted' }, 'Trade SHBC directly with other people using atomic swaps. Both sides lock their coins with the same secret: either both payments happen, or everyone gets their coins back. No company holds your coins, and there are no fees beyond normal network fees.'));
   if (S.panel) wrap.append(S.panel);
+  wrap.append(priceChart());
   wrap.append(marketCard());
 
-  const pairs = h('div', { class: 'tabs' }, PAIRS.map(c => h('button', { class: 'tab' + (S.pair === c ? ' on' : ''), onclick: () => { S.pair = c; S.panel = null; render(); } },
-    `SHBC / ${SYMBOL[c]}`, ready(c) ? null : h('span', { class: 'soon' }, 'soon'))));
+  const pairs = h('div', { class: 'tabs' }, open.map(c => h('button', { class: 'tab' + (S.pair === c ? ' on' : ''), onclick: () => { S.pair = c; S.panel = null; render(); } },
+    `SHBC / ${PAIR_LABEL(c)}`, ready(c) ? null : h('span', { class: 'soon' }, 'soon'))));
   wrap.append(pairs);
   const c = S.pair;
   if (!ready(c)) {
@@ -529,20 +541,194 @@ function exchangeView() {
 
 /** Market prices: what each coin is worth in USD, and SHBC's best ask / bid on every open pair. */
 function marketCard() {
-  const rows = PAIRS.map(c => {
+  const rows = openPairs().map(c => {
     const p = S.prices[c], b = shbcBook(c), pu = p?.usd;
     const fmtP = x => x == null ? '—' : `${Number(x.toPrecision(5)).toLocaleString('en-US', { maximumFractionDigits: 10 })} ${SYMBOL[c]}` + (pu ? ` (${usd(x * pu)})` : '');
     return h('tr', { class: S.pair === c ? 'on' : '' },
-      h('td', {}, h('b', {}, SYMBOL[c])),
+      h('td', {}, h('b', {}, PAIR_LABEL(c))),
       h('td', {}, pu ? usd(pu) : '—', p?.change != null ? h('span', { class: p.change >= 0 ? 'up' : 'down' }, ` ${p.change >= 0 ? '+' : ''}${p.change.toFixed(1)}%`) : null),
       h('td', {}, fmtP(b.ask)), h('td', {}, fmtP(b.bid)));
   });
   const s = shbcUsd();
   return card(h('div', { class: 'head' }, h('h3', {}, 'Market prices'),
       h('span', { class: 'muted small' }, s ? `SHBC ≈ ${usd(s.usd)} (${s.why})` : 'SHBC price loads with the BTC price')),
+    s ? priceDetails(s) : null,
     h('table', { class: 'book' }, h('tr', {}, h('th', {}, 'Coin'), h('th', {}, 'Price (USD, 24 h)'), h('th', {}, 'Cheapest SHBC for sale'), h('th', {}, 'Best bid for SHBC')), rows),
-    h('p', { class: 'muted small' }, S.pricesAt ? `USD prices from CoinGecko, updated ${new Date(S.pricesAt).toLocaleTimeString()}. SHBC prices come only from offers in this exchange.`
+    h('p', { class: 'muted small' }, S.pricesAt ? `USD prices from CoinGecko, updated ${new Date(S.pricesAt).toLocaleTimeString()}. `
       : S.pricesError ? 'Could not load USD prices right now.' : 'Loading prices…'));
+}
+
+// ------------------------------------------------------------------ all offers
+/** What the maker's own listed address/account holds of the coin it must lock, in base units, or null if unknown.
+ *  A node-imported wallet may keep coins on other addresses too, so "not seen" is a caution, not proof. */
+async function makerFunds(o) {
+  const r = roles(o), coin = r.makerPays;
+  if (coin === 'shbc' || coin === 'btc' || coin === 'ltc') {
+    const w = S.wallets[coin], pub = hex.decode(coin === 'shbc' ? o.maker_pub : o.maker_other);
+    if (pub.length !== 33) return null;
+    const list = await w.backend.utxos(p2wpkhAddress(pub, w.net));
+    return list.reduce((a, u) => a + BigInt(u.amount), 0n);
+  }
+  const addr = '0x' + o.maker_other;
+  if (['eth', 'bnb', 'pol'].includes(coin)) return BigInt(await S.wallets[coin].provider.getBalance(addr)) / 1_000_000_000n;   // gwei
+  if (coin === 'usdc' || coin === 'usdcpol') return BigInt(await S.wallets[coin].token.balanceOf(addr));
+  return null;
+}
+async function refreshFunding() {
+  const now = Date.now();
+  S.funded = S.funded || {};
+  await Promise.allSettled((S.offers || []).filter(o => !(S.funded[o.txid]?.at > now - 60_000)).map(async o => {
+    const have = await makerFunds(o);
+    const r = roles(o), need = BigInt(r.makerPays === 'shbc' ? o.shbc : o.other);
+    S.funded[o.txid] = { at: now, ok: have == null ? null : have >= need };
+  }));
+  if (S.view === 'offers') softRender();
+}
+
+function offersView() {
+  const f = S.offerFilter || (S.offerFilter = { coin: 'all', type: 'all', sort: 'price' });
+  const open = openPairs(), now = Date.now() / 1000, mine = hex.encode(S.wallets.shbc.account.pub);
+  const perShbc = o => Number(o.other) / UNITS[o.chain] / (Number(o.shbc) / 1e8);
+  const usdPer = o => S.prices[o.chain]?.usd ? perShbc(o) * S.prices[o.chain].usd : null;
+  let list = (S.offers || []).filter(o => o.expires > now && PAIRS.includes(o.chain))
+    .filter(o => f.coin === 'all' || o.chain === f.coin)
+    .filter(o => f.type === 'all' || (f.type === 'buy' ? o.side === 0 : o.side === 1));
+  // best price: cheapest SHBC first among sellers (you buy), highest bid first among buyers (you sell); sellers first
+  // (offers whose coin has no USD price go last on either side)
+  const key = o => { const u = usdPer(o); return u == null ? Infinity : o.side === 0 ? u : -u; };
+  const best = (a, b) => a.side - b.side || key(a) - key(b) || 0;
+  const by = { price: best, size: (a, b) => Number(b.shbc) - Number(a.shbc),
+    expires: (a, b) => a.expires - b.expires }[f.sort];
+  list = list.sort(by);
+  const set = patch => { Object.assign(f, patch); render(); };
+  const seg = (key, opts) => h('div', { class: 'tabs small-tabs', role: 'group' }, opts.map(([v, label]) =>
+    h('button', { class: 'tab' + (f[key] === v ? ' on' : ''), 'aria-pressed': f[key] === v ? 'true' : 'false', onclick: () => set({ [key]: v }) }, label)));
+  const coinOpts = [['all', 'All coins'], ...[...new Set([...open, ...(S.offers || []).map(o => o.chain).filter(c => PAIRS.includes(c))])].map(c => [c, PAIR_LABEL(c)])];
+  const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Offers'),
+    h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshOffers(); await refreshFunding(); }) }, 'Refresh')));
+  wrap.append(h('p', { class: 'muted' }, 'Every open offer on the exchange. Pick a coin and whether you want to buy or sell SHBC.'));
+  if (S.panel) wrap.append(S.panel);
+  const sortSel = h('select', { class: 'inp', 'aria-label': 'Sort by', onchange: e => set({ sort: e.target.value }) },
+    [['price', 'Best price first'], ['size', 'Largest first'], ['expires', 'Expiring soonest']].map(([v, l]) => h('option', { value: v, selected: f.sort === v || null }, l)));
+  wrap.append(card(
+    h('div', { class: 'filters' }, h('span', { class: 'muted small' }, 'Coin'), seg('coin', coinOpts)),
+    h('div', { class: 'filters' }, h('span', { class: 'muted small' }, 'I want to'),
+      seg('type', [['all', 'Buy or sell'], ['buy', 'Buy SHBC'], ['sell', 'Sell SHBC']]), sortSel),
+    !list.length ? h('p', { class: 'muted' }, S.offersError ? 'Could not load offers: ' + S.offersError : 'No offers match. Try another coin, or make one on the Exchange tab.')
+      : h('div', { class: 'table-wrap' }, h('table', { class: 'book offers' },
+        h('tr', {}, h('th', {}, 'Offer'), h('th', {}, 'SHBC'), h('th', {}, 'Price per SHBC'), h('th', {}, 'Total'), h('th', {}, 'Expires'), h('th', {}, 'Funds'), h('th', {})),
+        list.map(o => {
+          const sell = o.side === 0, c = o.chain, u = usdPer(o), fund = S.funded?.[o.txid];
+          const own = o.maker_pub === mine, can = tradable(c);
+          const btn = own ? h('span', { class: 'pill' }, 'yours') : o.pending_takes ? h('span', { class: 'pill' }, 'being taken')
+            : !can ? h('span', { class: 'pill' }, 'not open here') :
+            h('button', { class: 'btn small ' + (sell ? 'buy' : 'sell'), onclick: () => confirmTake(o) }, sell ? 'Buy' : 'Sell');
+          return h('tr', {},
+            h('td', {}, h('b', {}, sell ? 'Selling SHBC' : 'Buying SHBC'), h('div', { class: 'muted small' }, `for ${PAIR_LABEL(c)}`)),
+            h('td', {}, fmtUnits('shbc', o.shbc)),
+            h('td', {}, `${Number(perShbc(o).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 })} ${SYMBOL[c]}`,
+              u != null ? h('div', { class: 'muted small' }, `≈ ${usd(u)}`) : null),
+            h('td', {}, `${fmtUnits(c, o.other)} ${SYMBOL[c]}`, S.prices[c]?.usd ? h('div', { class: 'muted small' }, `≈ ${usd(Number(o.other) / UNITS[c] * S.prices[c].usd)}`) : null),
+            h('td', {}, timeLeft(o.expires)),
+            h('td', {}, fund?.ok === true ? h('span', { class: 'pill ok', title: 'The maker’s listed address holds enough to lock its side' }, 'seen')
+              : fund?.ok === false ? h('span', { class: 'pill warn', title: 'The maker’s listed address does not hold enough right now. It may keep coins elsewhere; if it never locks, your coins come back after 24 hours.' }, 'not seen')
+              : h('span', { class: 'muted small' }, '…')),
+            h('td', {}, btn));
+        }))),
+    h('p', { class: 'muted small' }, `${list.length} offer${list.length === 1 ? '' : 's'}. “Funds” checks whether the maker’s listed address holds what it must lock. `,
+      'Either way you can’t lose your coins: you lock first under a secret only your wallet knows, and if the maker never locks its side, yours come back after 24 hours.')));
+  wrap.append(mySwapsCard());
+  return wrap;
+}
+
+// ------------------------------------------------------------------ SHBC price chart
+const RANGES = [['1m', '1 min'], ['5m', '5 min'], ['30m', '30 min'], ['1h', '1 hour'], ['12h', '12 hours'], ['24h', '24 hours'],
+  ['7d', '7 days'], ['30d', '30 days'], ['1y', '1 year'], ['10y', '10 years'], ['all', 'All time']];
+const SVGNS = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, v);
+  for (const c of kids.flat(Infinity)) if (c != null) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+async function refreshHistory() {
+  const r = S.histRange || '24h';
+  try {
+    const d = await S.wallets.shbc.backend.priceHistory(r);
+    if ((S.histRange || '24h') === r) { S.hist = d; S.histError = null; }
+  } catch (e) { S.histError = e.message; }
+  if (S.view === 'exchange') softRender();
+}
+const tickLabel = (t, step) => {
+  const d = new Date(t * 1000);
+  if (step < 60) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  if (step < 86400 / 2) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (step < 30 * 86400) return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString([], { month: 'short', year: 'numeric' });
+};
+/** Bar chart of SHBC's estimated price: one bar per time slot (average of the samples), hover for the details. */
+function priceChart() {
+  const cur = S.histRange || '24h';
+  const ranges = h('div', { class: 'tabs small-tabs', role: 'group', 'aria-label': 'Time range' }, RANGES.map(([k, label]) =>
+    h('button', { class: 'tab' + (cur === k ? ' on' : ''), 'aria-pressed': cur === k ? 'true' : 'false',
+      onclick: () => { S.histRange = k; S.hist = null; render(); refreshHistory(); } }, label)));
+  const d = S.hist && S.hist.range === cur ? S.hist : null;
+  const head = h('div', { class: 'head' }, h('h3', {}, 'SHBC price (USD)'),
+    h('label', { class: 'muted small toggle' }, h('input', { type: 'checkbox', checked: S.histTable || null,
+      onchange: e => { S.histTable = e.target.checked; render(); } }), ' Show as table'));
+  if (!d) return card(head, ranges, h('p', { class: 'muted' }, S.histError ? `Could not load the price history: ${S.histError}` : 'Loading…'));
+  const bars = d.bars.map((b, i) => ({ ...b, i })).filter(b => b.usd != null);
+  const since = d.since ? new Date(d.since * 1000).toLocaleString() : null;
+  const note = h('p', { class: 'muted small' }, 'Each bar is the average of the estimate over its time slot',
+    d.step >= 60 ? ` (${d.step >= 86400 ? `${Math.round(d.step / 86400)} day` : d.step >= 3600 ? `${Math.round(d.step / 3600)} hour` : `${Math.round(d.step / 60)} min`} per bar)` : ` (${d.step} s per bar)`,
+    '. ', since ? `Recording started ${since}; earlier slots are empty.` : 'Recording has just started.');
+  if (!bars.length) return card(head, ranges, h('p', { class: 'muted' }, 'No price recorded in this range yet.'), note);
+  if (S.histTable) {
+    return card(head, ranges, h('table', { class: 'book' }, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'SHBC (USD)'), h('th', {}, 'Likely range')),
+      [...bars].reverse().map(b => h('tr', {}, h('td', {}, new Date(b.t * 1000).toLocaleString()), h('td', {}, usd(b.usd)), h('td', { class: 'muted' }, `${usd(b.low)}–${usd(b.high)}`)))), note);
+  }
+  const W = 720, H = 220, L = 64, R = 8, T = 10, B = 26, n = d.bars.length;
+  const max = Math.max(...bars.map(b => b.usd)) * 1.15;
+  const nice = (() => { const p = 10 ** Math.floor(Math.log10(max)); const f = max / p; return (f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; })();
+  const y = v => T + (H - T - B) * (1 - v / nice), slot = (W - L - R) / n, bw = Math.max(1, Math.min(28, slot - 2));
+  const grid = [0, 0.25, 0.5, 0.75, 1].map(f => f * nice);
+  const tip = h('div', { class: 'chart-tip', hidden: true });
+  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': `SHBC price bar chart, ${RANGES.find(r => r[0] === cur)[1]}` },
+    grid.map(v => [svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: v ? 'grid' : 'axis' }),
+      svg('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'tick' }, v ? usd(v) : '$0')]),
+    [0, Math.floor((n - 1) / 2), n - 1].map(i => svg('text', { x: L + slot * (i + 0.5), y: H - 8, 'text-anchor': i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle', class: 'tick' },
+      tickLabel(d.from + i * d.step, d.step))),
+    bars.map(b => {
+      const x = L + slot * b.i + (slot - bw) / 2, top = y(b.usd), h0 = y(0) - top, r = Math.min(4, bw / 2, h0);
+      // rounded top, square at the baseline
+      const path = `M${x},${y(0)} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${y(0)} Z`;
+      const hit = svg('rect', { x: L + slot * b.i, y: T, width: slot, height: H - T - B, class: 'hit' });
+      const show = () => {
+        tip.hidden = false;
+        tip.replaceChildren(h('b', {}, usd(b.usd)), h('div', {}, new Date(b.t * 1000).toLocaleString()),
+          h('div', { class: 'muted' }, `likely ${usd(b.low)}–${usd(b.high)}`));
+        const px = (L + slot * (b.i + 0.5)) / W * 100;
+        tip.style.left = `${Math.min(80, Math.max(2, px - 10))}%`;
+      };
+      hit.addEventListener('mouseenter', show); hit.addEventListener('mouseleave', () => { tip.hidden = true; });
+      return svg('g', { class: 'bar' }, svg('path', { d: path }), hit);
+    }));
+  return card(head, ranges, h('div', { class: 'chart-wrap' }, plot, tip), note);
+}
+
+/** How the SHBC estimate was worked out: each kind of evidence, its weight, and the book's bounds. */
+function priceDetails(e) {
+  const pct = x => `${Math.round(x * 100)}%`;
+  return h('details', { class: 'price-why', open: !!S.priceOpen, ontoggle: ev => { S.priceOpen = ev.target.open; } },
+    h('summary', {}, `How SHBC’s price is estimated · ${e.confidence} confidence`),
+    h('table', { class: 'book' },
+      h('tr', {}, h('th', {}, 'Evidence'), h('th', {}, 'Says'), h('th', {}, 'Weight'), h('th', {}, 'From')),
+      e.parts.map(p => h('tr', {}, h('td', {}, h('b', {}, p.name)), h('td', {}, usd(p.usd)), h('td', {}, pct(p.share)), h('td', { class: 'muted' }, p.detail)))),
+    h('p', { class: 'muted small' },
+      'Each kind of evidence counts by how sure it is: recent, larger trades count most (a trade’s weight halves every 3 days), ',
+      'a book with both buyers and sellers adds the size-weighted price between them, and the cost of mining a coin is a loose anchor. ',
+      e.bounds.ceiling || e.bounds.floor ? `The book bounds it${e.bounds.floor ? `: someone buys at ${usd(e.bounds.floor)}` : ''}${e.bounds.ceiling ? `${e.bounds.floor ? ' and' : ':'} SHBC sells for ${usd(e.bounds.ceiling)}` : ''}${e.bounds.clamped ? ', so the estimate was moved inside that range' : ''}. ` : '',
+      'Offers under $5 are ignored. This is an estimate, not a quote: the range is where the price likely is (80%).'));
 }
 
 function timeLeft(t) {
@@ -647,6 +833,7 @@ function settingsView() {
     field('solRpc', 'Solana RPC'),
     field('contracts.eth', 'ShbeebSwap contract on Ethereum'), field('contracts.bnb', 'ShbeebSwap contract on BNB Smart Chain'),
     field('contracts.pol', 'ShbeebSwap contract on Polygon'),
+    field('contracts.usdcpol', 'ShbeebTokenSwap contract on Polygon (USDC swaps)'), field('contracts.usdc', 'ShbeebTokenSwap contract on Ethereum (USDC swaps)'),
     field('priceApi', 'Price server', 'CoinGecko API, used only to show USD values.'),
   ];
   const save = h('button', { class: 'btn primary', onclick: () => {

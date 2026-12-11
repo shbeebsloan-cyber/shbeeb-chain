@@ -32,7 +32,7 @@ test('SHBC <-> BTC atomic swaps, refunds and cancels', { timeout: 600_000 }, asy
     }
     await A.mine(); await B.mine();
     const bal = async () => ({ mS: await maker.shbc.balance(), mB: await maker.btc.balance(), tS: await taker.shbc.balance(), tB: await taker.btc.balance() });
-    const both = async () => { await A.mine(); await B.mine(); await sleep(5200); };   // the API re-reads blocks every 5 s
+    const both = async () => { await A.mine(3); await B.mine(); await sleep(5200); };   // the API re-reads blocks every 5 s
 
     // ---- 1. maker sells 10 SHBC for 0.5 BTC (taker pays BTC first)
     let b0 = await bal();
@@ -100,6 +100,17 @@ test('SHBC <-> BTC atomic swaps, refunds and cancels', { timeout: 600_000 }, asy
     await both();
     assert.ok(!(await A.backend.offers()).some(o => o.txid === o4.id), 'a cancelled offer leaves the book');
     console.log('offer 4: cancelled');
+
+    // the trade list: the two finished swaps, not the refunded one or the cancelled offer
+    await A.mine(); await sleep(5500);
+    const trades = await A.backend.trades();
+    const ids = trades.map(t => t.offer);
+    assert.ok(ids.includes(o1.id) && ids.includes(o2.id), 'finished swaps are trades');
+    assert.ok(!ids.includes(o3.id) && !ids.includes(o4.id), 'refunded and cancelled swaps are not');
+    assert.ok(trades.every(t => t.chain === 'btc' && t.shbc > 0 && t.other > 0 && t.time > 0));
+    const net = await A.backend.network();
+    assert.ok(net.hashps > 0 && net.subsidy > 0 && net.spacing === 120);
+    console.log('trades:', trades.length, 'network:', JSON.stringify(net));
   } finally {
     await A.stop(); await B.stop();
   }

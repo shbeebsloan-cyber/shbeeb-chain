@@ -2,7 +2,7 @@
 import { hex } from '@scure/base';
 
 const MAGIC = [0x53, 0x48, 0x42, 0x58];   // "SHBX"
-export const CHAIN_IDS = { btc: 1, eth: 2, bnb: 3, tron: 4, sol: 5, ltc: 6, pol: 7 };
+export const CHAIN_IDS = { btc: 1, eth: 2, bnb: 3, tron: 4, sol: 5, ltc: 6, pol: 7, usdcpol: 8, usdc: 9 };
 export const CHAIN_NAMES = Object.fromEntries(Object.entries(CHAIN_IDS).map(([k, v]) => [v, k]));
 export const OFFER_TICKET = 1000n;
 
@@ -32,7 +32,7 @@ export const roles = offer => offer.side === 0
   ? { makerPays: 'shbc', takerPays: offer.chain, makerGets: offer.chain, takerGets: 'shbc' }
   : { makerPays: offer.chain, takerPays: 'shbc', makerGets: 'shbc', takerGets: offer.chain };
 
-// Units: SHBC/BTC/LTC sats, ETH/BNB/POL gwei, TRX sun, SOL lamports, USDC micro-dollars (wallet only, not swappable).
+// Units: SHBC/BTC/LTC sats, ETH/BNB/POL gwei, TRX sun, SOL lamports, USDC micro-dollars (swaps via ShbeebTokenSwap).
 export const UNITS = { shbc: 1e8, btc: 1e8, ltc: 1e8, eth: 1e9, bnb: 1e9, pol: 1e9, tron: 1e6, sol: 1e9, usdc: 1e6, usdcpol: 1e6 };
 export const SYMBOL = { shbc: 'SHBC', btc: 'BTC', ltc: 'LTC', eth: 'ETH', bnb: 'BNB', pol: 'POL', tron: 'TRX', sol: 'SOL', usdc: 'USDC', usdcpol: 'USDC' };
 export const toUnits = (coin, amount) => BigInt(Math.round(Number(amount) * UNITS[coin]));

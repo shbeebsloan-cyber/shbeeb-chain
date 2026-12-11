@@ -3,6 +3,7 @@
 import { JsonRpcProvider, Wallet, Contract, getAddress, hexlify, parseEther, formatEther } from 'ethers';
 import { hex } from '@scure/base';
 import { ABI } from './swapContract.js';
+import { ABI as TOKEN_SWAP_ABI } from './tokenSwapContract.js';
 
 const GWEI = 1_000_000_000n;
 
@@ -69,18 +70,70 @@ export function evmAdapter(w, { confirmations = 1 } = {}) {
 }
 
 /** An ERC-20 token (USDC) on an EVM chain: balance and sends. Gas is paid in the chain's own coin (ETH, POL). */
-const ERC20 = ['function balanceOf(address) view returns (uint256)', 'function transfer(address to, uint256 amount) returns (bool)'];
+const ERC20 = ['function balanceOf(address) view returns (uint256)', 'function transfer(address to, uint256 amount) returns (bool)',
+  'function approve(address spender, uint256 amount) returns (bool)', 'function allowance(address owner, address spender) view returns (uint256)'];
 export class TokenWallet {
-  constructor(name, provider, account, tokenAddress) {
+  constructor(name, provider, account, tokenAddress, swapAddress = null) {
     this.name = name;
+    this.tokenAddress = getAddress(tokenAddress);
+    this.swapAddress = swapAddress || null;
     this.provider = typeof provider === 'string' ? new JsonRpcProvider(provider) : provider;
     this.signer = new Wallet(hexlify(account.priv), this.provider);
     this.address = this.signer.address;
     this.token = new Contract(tokenAddress, ERC20, this.signer);
+    this.swap = swapAddress ? new Contract(swapAddress, TOKEN_SWAP_ABI, this.signer) : null;
   }
   async balance() { return BigInt(await this.token.balanceOf(this.address)); }     // token base units
   async send(to, amount) {
     const tx = await this.token.transfer(getAddress(to), BigInt(amount));
     return tx.hash;
   }
+}
+
+/** Swap adapter for a TokenWallet through ShbeebTokenSwap. Amounts are token base units (USDC: 6 decimals). */
+export function tokenAdapter(w, { confirmations = 1 } = {}) {
+  const need = () => { if (!w.swap) throw new Error(`Swaps of ${w.name.toUpperCase()} need the token swap contract address in Settings`); return w.swap; };
+  const addr = b => getAddress('0x' + hex.encode(b));
+  const h = hash => '0x' + hex.encode(hash);
+  return {
+    name: w.name,
+    id: () => hex.decode(w.address.slice(2).toLowerCase()),
+    async lock({ hash, claimer, locktime, amount }) {
+      const c = need(), value = BigInt(amount);
+      // approve, then lock, with explicit nonces: right after the approve confirms, a node can still report the old
+      // transaction count, and the lock would be rejected as a duplicate nonce
+      let nonce = await w.provider.getTransactionCount(w.address, 'pending');
+      if (BigInt(await w.token.allowance(w.address, w.swapAddress)) < value)
+        await (await w.token.approve(w.swapAddress, value, { nonce: nonce++ })).wait(confirmations);
+      const tx = await c.lock(w.tokenAddress, h(hash), addr(claimer), value, locktime, { nonce });
+      await tx.wait(confirmations);
+      const id = await c.lockId(w.tokenAddress, h(hash), w.address, addr(claimer), value, locktime);
+      return { ref: hex.decode(id.slice(2)), txid: tx.hash };
+    },
+    async find({ hash, claimer, refunder, locktime, ref, amount }) {
+      const c = need();
+      let id;
+      if (ref && ref.length === 32) id = '0x' + hex.encode(ref);
+      else if (amount != null) id = await c.lockId(w.tokenAddress, h(hash), addr(refunder), addr(claimer), BigInt(amount), locktime);
+      else return null;
+      const l = await c.locks(id);
+      if (Number(l.state) === 0) return null;
+      if (l.token.toLowerCase() !== w.tokenAddress.toLowerCase() || l.hash.toLowerCase() !== h(hash)
+          || l.recipient.toLowerCase() !== addr(claimer).toLowerCase() || l.sender.toLowerCase() !== addr(refunder).toLowerCase()
+          || Number(l.timelock) !== Number(locktime)) return null;
+      let secret = null;
+      if (Number(l.state) === 2) secret = hex.decode((await c.secrets(id)).slice(2));
+      return { id, amount: BigInt(l.amount), confirmed: true, spent: Number(l.state) !== 1, secret, locktime };
+    },
+    async claim(lock, secret) {
+      const tx = await need().claim(lock.id, h(secret));
+      await tx.wait(confirmations);
+      return tx.hash;
+    },
+    async refund(lock) {
+      const tx = await need().refund(lock.id);
+      await tx.wait(confirmations);
+      return tx.hash;
+    },
+  };
 }

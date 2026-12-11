@@ -4,23 +4,30 @@
 //   DEPLOY_KEY=0x… node scripts_deploy.mjs eth            # Ethereum mainnet  (~0.0001–0.002 ETH of gas)
 //   DEPLOY_KEY=0x… node scripts_deploy.mjs bnb            # BNB Smart Chain   (~0.0001 BNB)
 //   DEPLOY_KEY=0x… node scripts_deploy.mjs pol            # Polygon PoS       (~0.05–0.5 POL)
+//   DEPLOY_KEY=0x… node scripts_deploy.mjs usdcpol        # ShbeebTokenSwap (USDC swaps) on Polygon
+//   DEPLOY_KEY=0x… node scripts_deploy.mjs usdc           # ShbeebTokenSwap (USDC swaps) on Ethereum
 //   DEPLOY_KEY=0x… node scripts_deploy.mjs tron           # TRON              (burns roughly 70–150 TRX of energy)
 //   … add --dry-run to only print the plan, or RPC=https://… to use another node.
 //
 // The contract has no owner and no admin functions: whoever deploys it gets no control over anyone's swaps.
 // Put the printed address in the wallet's Settings (or in DEFAULTS.contracts in src/app.js for everyone).
-import { JsonRpcProvider, Wallet, ContractFactory, formatEther } from 'ethers';
+import { JsonRpcProvider, Wallet, HDNodeWallet, ContractFactory, formatEther } from 'ethers';
 import { hex } from '@scure/base';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { ABI, BYTECODE } from './src/swapContract.js';
+import { ABI as NATIVE_ABI, BYTECODE as NATIVE_BYTECODE } from './src/swapContract.js';
+import { ABI as TOKEN_ABI, BYTECODE as TOKEN_BYTECODE } from './src/tokenSwapContract.js';
 import { TronApi, TronWallet } from './src/tron.js';
 import { tronAddress, tronFromHex20 } from './src/keys.js';
 
 const RPC = { eth: 'https://ethereum-rpc.publicnode.com', bnb: 'https://bsc-rpc.publicnode.com', pol: 'https://polygon-bor-rpc.publicnode.com', tron: 'https://api.trongrid.io' };
-const [chain] = process.argv.slice(2).filter(a => !a.startsWith('--'));
+const [target] = process.argv.slice(2).filter(a => !a.startsWith('--'));
+// usdc / usdcpol deploy the token swap contract on Ethereum / Polygon; everything else the native one
+const token = target === 'usdc' || target === 'usdcpol';
+const chain = { usdc: 'eth', usdcpol: 'pol' }[target] || target;
+const ABI = token ? TOKEN_ABI : NATIVE_ABI, BYTECODE = token ? TOKEN_BYTECODE : NATIVE_BYTECODE;
 const dry = process.argv.includes('--dry-run');
 const key = process.env.DEPLOY_KEY;
-if (!RPC[chain] || !key) { console.error('usage: DEPLOY_KEY=0x… node scripts_deploy.mjs eth|bnb|pol|tron [--dry-run]'); process.exit(1); }
+if (!RPC[chain] || !key) { console.error('usage: DEPLOY_KEY=0x… node scripts_deploy.mjs eth|bnb|pol|tron|usdc|usdcpol [--dry-run]'); process.exit(1); }
 const url = process.env.RPC || RPC[chain];
 
 if (chain === 'eth' || chain === 'bnb' || chain === 'pol') {
@@ -28,7 +35,20 @@ if (chain === 'eth' || chain === 'bnb' || chain === 'pol') {
   const net = await provider.getNetwork();
   const want = { eth: 1n, bnb: 56n, pol: 137n }[chain];
   if (!process.env.RPC && net.chainId !== want) { console.error(`RPC is on chain ${net.chainId}, expected ${want}.`); process.exit(1); }
-  const w = new Wallet(key, provider);
+  // accept the key with or without 0x, surrounding spaces/quotes, or a 12/24-word recovery phrase (first account,
+  // m/44'/60'/0'/0/0, the same one MetaMask and the Shbeeb wallet use). The key itself is never printed.
+  const raw = key.trim().replace(/^['"]|['"]$/g, '').trim();
+  let w;
+  if (/^(0x)?[0-9a-fA-F]{64}$/.test(raw)) w = new Wallet(raw.startsWith('0x') ? raw : '0x' + raw, provider);
+  else if (raw.split(/\s+/).length >= 12) {
+    try { w = HDNodeWallet.fromPhrase(raw.split(/\s+/).join(' ').toLowerCase()).connect(provider); }
+    catch { console.error('That looks like a recovery phrase, but it is not a valid one (check the words and their order).'); process.exit(1); }
+  } else {
+    const hexChars = (raw.replace(/^0x/, '').match(/[0-9a-fA-F]/g) || []).length;
+    console.error(`That is not a private key: expected 64 hex characters (optionally starting with 0x), got ${raw.replace(/^0x/, '').length} characters (${hexChars} of them hex). ` +
+      'In MetaMask: account menu > Account details > Show private key. Or paste the 12/24-word recovery phrase instead.');
+    process.exit(1);
+  }
   const factory = new ContractFactory(ABI, BYTECODE, w);
   const tx = await factory.getDeployTransaction();
   const [gas, fee, bal] = await Promise.all([provider.estimateGas({ ...tx, from: w.address }), provider.getFeeData(), provider.getBalance(w.address)]);
@@ -36,10 +56,16 @@ if (chain === 'eth' || chain === 'bnb' || chain === 'pol') {
   console.log(`${chain}: deployer ${w.address}, balance ${formatEther(bal)}, gas ${gas}, at most ${formatEther(cost)} ${chain.toUpperCase()}`);
   if (dry) process.exit(0);
   if (bal < cost) { console.error('Not enough balance for gas.'); process.exit(1); }
+  if (process.stdin.isTTY && !process.argv.includes('--yes')) {
+    const rl = (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout });
+    const ans = (await rl.question(`Deploy from ${w.address}, paying at most ${formatEther(cost)} ${chain.toUpperCase()} in gas? (y/n) `)).trim().toLowerCase();
+    rl.close();
+    if (ans !== 'y' && ans !== 'yes') { console.log('Cancelled, nothing sent.'); process.exit(0); }
+  }
   const c = await factory.deploy();
   console.log('sent', c.deploymentTransaction().hash, '— waiting for it to confirm…');
   await c.waitForDeployment();
-  console.log(`ShbeebSwap on ${chain}: ${await c.getAddress()}`);
+  console.log(`${token ? 'ShbeebTokenSwap' : 'ShbeebSwap'} on ${chain}: ${await c.getAddress()}`);
 } else {
   const priv = hex.decode(key.replace(/^0x/, ''));
   const owner = tronAddress(secp256k1.getPublicKey(priv, false));

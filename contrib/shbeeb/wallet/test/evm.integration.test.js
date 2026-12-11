@@ -36,7 +36,7 @@ test('SHBC <-> ETH swaps through the ShbeebSwap contract', { timeout: 600_000 },
     for (const p of [maker, taker]) await A.rpc('sendtoaddress', p.shbc.account.address, 50);
     await A.mine();
     await sleep(5200);
-    const step = async () => { await A.mine(); await sleep(5200); };
+    const step = async () => { await A.mine(3); await sleep(5200); };
     const bal = async () => ({ mS: await maker.shbc.balance(), mE: await maker.eth.balance(), tS: await taker.shbc.balance(), tE: await taker.eth.balance() });
     const near = (x, y, tol, what) => assert.ok(x - y <= tol && y - x <= tol, `${what}: ${x} vs ${y}`);
     const GAS = parseEther('0.01');
