@@ -45,7 +45,8 @@ def rpc(net, method, *params):
 
 
 MAIN = next(n for n in NETWORKS.values() if n[0] == "main")
-HISTORY = 720                 # recent blocks kept for the charts (one day at two minutes a block)
+HISTORY = 720                 # recent blocks shown in the charts (one day at two minutes a block)
+SPEED_WIN = 60                # blocks per network-speed average, everywhere (the pool uses the same)
 chain = {}                    # height -> {hash, time, diff, ntx, size, work, miner}; replaced whole, never mutated
 rounds = {}                   # training round -> {commits, accepted, complete}
 
@@ -63,7 +64,7 @@ def block_summary(h):
 def refresh_chain(tip):
     global chain
     new = {}
-    for h in range(tip, max(-1, tip - HISTORY - 1), -1):    # one extra block so every chart point has a previous one
+    for h in range(tip, max(-1, tip - HISTORY - SPEED_WIN - 1), -1):   # extra blocks so every chart point has its history
         old = chain.get(h)
         if old and tip - h >= 6:
             new[h] = old
@@ -100,7 +101,7 @@ def refresh():
         s = {
             "height": info["blocks"], "tip": info["bestblockhash"], "tip_time": tip["time"],
             "difficulty": info["difficulty"], "peers": rpc(net, "getconnectioncount"),
-            "guesses_per_s": rpc(net, "getnetworkhashps", 120), "updated": int(time.time()),
+            "guesses_per_s": rpc(net, "getnetworkhashps", SPEED_WIN), "updated": int(time.time()),
             "size_on_disk": info.get("size_on_disk"), "chainwork": info.get("chainwork"),
         }
         try:
@@ -204,8 +205,7 @@ a{color:var(--accent)}
 @media (max-width:760px){.hero,.cols,.nets{grid-template-columns:1fr} .hero .mark{max-width:160px;justify-self:start;order:-1}
   .figs{grid-template-columns:1fr 1fr} .figs div:nth-child(3){border-left:0;padding-left:0}
   ol.steps,.dls{grid-template-columns:1fr} a.dl{border-left:0;border-top:1px solid var(--ink)} a.dl:first-child{border-top:0}
-  header{flex-wrap:wrap;gap:12px} header nav{width:100%;overflow-x:auto;white-space:nowrap;padding-bottom:4px}
-  header nav a{margin:0 18px 0 0} .cards{grid-template-columns:1fr} .fcols{grid-template-columns:1fr}}
+  .cards{grid-template-columns:1fr} .fcols{grid-template-columns:1fr}}
 .crumbs{margin:34px 0 6px;font:13px ui-sans-serif,system-ui,sans-serif;color:var(--soft)}
 .crumbs a{color:var(--soft)}
 h1.page{font-size:clamp(30px,4.5vw,46px);line-height:1.1;margin:0 0 24px;word-break:break-all}
@@ -268,8 +268,18 @@ details{font:13px ui-sans-serif,system-ui,sans-serif;margin-top:6px} details sum
 .share i{display:block;height:100%;background:var(--accent)} td.sharecell{white-space:nowrap}
 .fcols{display:grid;grid-template-columns:1fr 1.4fr 1.4fr;gap:28px} footer b{color:var(--ink)}
 footer a{color:var(--soft)}
-.pager{display:flex;justify-content:space-between;font:14px ui-sans-serif,system-ui,sans-serif;margin:0 0 20px}@media (max-width:1040px){header{flex-wrap:wrap;gap:12px} header nav{width:100%;overflow-x:auto;white-space:nowrap}
-  header nav a{margin:0 18px 0 0}}
+.pager{display:flex;justify-content:space-between;font:14px ui-sans-serif,system-ui,sans-serif;margin:0 0 20px}
+#menu{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.burger{display:none;cursor:pointer;padding:8px;margin:-8px -8px -8px 0;line-height:0}
+.burger svg{width:24px;height:24px;stroke:var(--ink);stroke-width:2;stroke-linecap:round}
+.burger .x{display:none} #menu:checked~.burger .bars{display:none} #menu:checked~.burger .x{display:inline}
+#menu:focus-visible~.burger{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:1040px){header{flex-wrap:wrap} .burger{display:block}
+  header nav{display:none;width:100%;flex-direction:column;margin-top:14px;border-top:1px solid var(--rule)}
+  #menu:checked~nav{display:flex}
+  header nav a{margin:0;padding:15px 2px;border-bottom:1px solid var(--rule);font-size:14px}
+  header nav a:last-child{border-bottom:0}
+  header nav a.on{box-shadow:inset 3px 0 0 var(--accent);padding:15px 2px 15px 12px}}
 @media (max-width:760px){.cards,.fcols{grid-template-columns:1fr}}
 @media (min-width:761px) and (max-width:980px){.cards{grid-template-columns:1fr 1fr}}
 div.cmd{background:var(--ink);color:var(--paper);margin:8px 0 18px}
@@ -415,16 +425,18 @@ def layout(title, body, active="", refresh=False, wide_title=None, script=False)
 <meta name=description content="Shbeeb Coin (SHBC): a GPU-mined, Bitcoin-style currency whose miners also train an open AI model together. Wallets, explorer, mining guide.">{meta}
 <link rel=canonical href="{COIN_SITE}{PAGE_PATH.get()}"><meta property=og:type content=website><meta property=og:site_name content="Shbeeb Coin">
 <meta property=og:title content="{html.escape(wide_title or title + " · Shbeeb Coin")}"><meta property=og:url content="{COIN_SITE}{PAGE_PATH.get()}">
-<meta property=og:description content="A GPU-mined currency whose miners train an open AI model together."><meta name=twitter:card content=summary>
+<meta property=og:description content="A GPU-mined currency whose miners train an open AI model together."><meta name=twitter:card content=summary_large_image>
+<meta property=og:image content="{COIN_SITE}/og.png"><meta property=og:image:width content=1200><meta property=og:image:height content=630>
+<meta property=og:image:alt content="Shbeeb Coin: GPU mining that trains an open AI model"><link rel=icon type=image/png href="/favicon.png"><link rel=apple-touch-icon href="/apple-touch-icon.png">{JSONLD if PAGE_PATH.get() == "/" else ""}
 <style>{CSS}</style></head><body><div class=wrap>
-<header><a class=brand href="/">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a><nav>{nav}</nav></header>
+<header><a class=brand href="/">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a><input type=checkbox id=menu aria-label="Open menu"><label for=menu class=burger aria-hidden=true><svg class=bars viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg><svg class=x viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></label><nav>{nav}</nav></header>
 {body}
 <footer><div class=fcols><div><b>Shbeeb Coin</b><br>Experimental software without a security review. SHBC has no
 promised value; mine it because it's interesting.</div><div><b>Site</b><br>{" &middot; ".join(f'<a href="{u}">{n}</a>' for u, n in NAV)}</div>
 <div><b>This server</b><br>A seed node: an ordinary Shbeeb node that new nodes contact first. Main network only.
 Numbers update every 20 seconds. <a href="/api/status">JSON</a></div>
 <div><b>Also from Shbeeb</b><br><a href="https://sloanshbeeb.com/ai.html">Shbeeb AI</a> (spend SHBC on AI credits) &middot;
-<a href="https://shbeebpool.com/">Shbeeb Pool</a> (Bitcoin mining) &middot; <a href="https://github.com/shbeebsloan-cyber/shbeeb-chain">Source code</a></div></div></footer>
+<a href="https://shbeebpool.com/">Shbeeb Pool</a> (Bitcoin mining) &middot; <a href="https://github.com/shbeebsloan-cyber/shbeeb-chain">Source code</a><br><br><b>Community</b><br><a href="https://discord.gg/hmAFEsrgeq">Join the Shbeeb Coin Discord</a>: mining and training help, live blocks, an AI helper &middot; <a href="https://x.com/shbeeb_coin">Follow @shbeeb_coin on X</a> &middot; <a href="https://bitcointalk.org/index.php?topic=5602609.0">Bitcointalk [ANN] thread</a></div></div></footer>
 </div>{'<script src="/copy.js?v=2" defer></script>' if script else ""}</body></html>"""
 
 
@@ -448,10 +460,10 @@ def intervals(n):
     return [(h, c[h]["time"] - c[h - 1]["time"]) for h in hs]
 
 
-def rolling_speed(win=30):
+def rolling_speed(win=SPEED_WIN):
     c = chain
     out = []
-    for h in sorted(c):
+    for h in sorted(c)[-HISTORY:]:
         if h - win in c:
             dt = max(1, c[h]["time"] - c[h - win]["time"])
             out.append((h, (c[h]["work"] - c[h - win]["work"]) / dt))
@@ -467,9 +479,41 @@ def avg_interval(n):
     return (c[hs[-1]]["time"] - c[hs[0] - 1]["time"]) / len(iv)
 
 
+_since = {"key": None, "v": None}
+
+
 def blocks_since(seconds):
+    """Blocks mined in the last `seconds`. The cached chain only reaches back HISTORY blocks, so when blocks come
+    faster than two minutes the answer is found on the node: the first height whose time is inside the window."""
     now = time.time()
-    return sum(1 for v in list(chain.values()) if now - v["time"] <= seconds)
+    c = dict(chain)
+    if not c:
+        return 0
+    tip = max(c)
+    if c[min(c)]["time"] < now - seconds:
+        return sum(1 for v in c.values() if now - v["time"] <= seconds)
+    key = (tip, int(now // 60))
+    if _since["key"] == key:
+        return _since["v"]
+    t = lambda h: c[h]["time"] if h in c else rpc(MAIN, "getblockheader", rpc(MAIN, "getblockhash", h))["time"]
+    lo, hi = 0, min(c)
+    try:
+        return _since_search(t, lo, hi, now, seconds, tip, key)
+    except Exception:
+        return None
+
+
+def _since_search(t, lo, hi, now, seconds, tip, key):
+    """Binary search for the first block inside the window. Block times aren't strictly ordered, so this finds a
+    boundary good to a block or two."""
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if now - t(mid) <= seconds:
+            hi = mid
+        else:
+            lo = mid + 1
+    _since.update(key=key, v=tip - lo + 1)
+    return tip - lo + 1
 
 
 def issued_sats(height):
@@ -489,6 +533,65 @@ def cap_sats():
 
 def subsidy(height):
     return (REWARD * COIN) >> (height // HALVING)
+
+
+# ---------------------------------------------------------------- supply (plain numbers for CoinGecko / CoinMarketCap)
+SUPPLY_TTL = 300                      # seconds an answer is cached
+_supply = {"t": 0, "v": None}
+_supply_lock = threading.Lock()
+
+
+def sats_str(sats):
+    """Whole coins as a bare decimal number, no trailing zeros: 32990, 20999989.8635."""
+    whole, frac = divmod(int(sats), COIN)
+    return f"{whole}.{frac:08d}".rstrip("0").rstrip(".")
+
+
+def supply_info():
+    """Circulating = value of every unspent coin per the node (unclaimed trainer pay and the unspendable genesis
+    output aren't in the UTXO set). Falls back to the issuance schedule if the node can't answer."""
+    with _supply_lock:
+        if _supply["v"] and time.time() - _supply["t"] < SUPPLY_TTL:
+            return _supply["v"]
+        try:
+            u = rpc(MAIN, "gettxoutsetinfo", "none")
+            sats, height, how = round(u["total_amount"] * COIN), u["height"], "utxo set (gettxoutsetinfo)"
+        except Exception:
+            height = stats.get("main", {}).get("height") or max(chain, default=0)
+            sats, how = issued_sats(height), "issuance schedule (node unavailable)"
+        v = {"height": height, "circulating": sats_str(sats), "total": sats_str(sats), "max": sats_str(cap_sats()),
+             "unit": "SHBC", "method": how, "updated": int(time.time())}
+        _supply.update(t=time.time(), v=v)
+        return v
+
+
+def circ_sats(height):
+    """Coins that exist right now, per the node's UTXO set (cached; refreshed in the background so pages never wait).
+    Differs from the schedule: training deposits leave circulation until refunded, and unclaimed trainer pay is never
+    created. Falls back to the schedule until the first answer arrives."""
+    v = _supply["v"]
+    if not v or time.time() - _supply["t"] >= SUPPLY_TTL:
+        if not _supply_lock.locked():
+            threading.Thread(target=supply_info, daemon=True).start()
+    if v and v["method"].startswith("utxo"):
+        return int(round(float(v["circulating"]) * COIN))
+    return issued_sats(height)
+
+
+GENESIS_TIME = 1796603400            # mainnet genesis block time; ASERT keeps block N near GENESIS_TIME + N * TARGET
+
+
+def sched_note(h, tip_time):
+    """How far the chain is from its two-minute schedule, in words."""
+    if not tip_time:
+        return ''
+    ahead = GENESIS_TIME + h * TARGET - tip_time
+    if abs(ahead) < 3600:
+        return 'Right now it is on schedule.'
+    if ahead > 0:
+        return (f'Right now the chain is {dur(ahead)} ahead of schedule because hash power grew fast; '
+                'difficulty keeps rising until blocks slow down and it is back on schedule.')
+    return f'Right now the chain is {dur(-ahead)} behind schedule; difficulty keeps falling until it catches up.'
 
 
 def dur(s):
@@ -583,7 +686,9 @@ def svg_line(vals, tips, fmt, xlabels, mark=None, floor0=True):
                    f'width="{step:.1f}" height="{ph}"/><circle class=dot cx="{x:.1f}" cy="{y:.1f}" r="4"/></g>')
     if mark is not None:
         x, y = pts[mark]
-        out.append(f'<circle class=now cx="{x:.1f}" cy="{y:.1f}" r="5"/><text class="ax refl" x="{x + 8:.1f}" '
+        out.append(f'<circle class=now cx="{x:.1f}" cy="{y:.1f}" r="5"/><text class="ax refl" x="{x + 10:.1f}" '
+                   f'y="{y + 4:.1f}">now</text>' if mark == 0 else
+                   f'<circle class=now cx="{x:.1f}" cy="{y:.1f}" r="5"/><text class="ax refl" x="{x + 8:.1f}" '
                    f'y="{y - 8:.1f}">now</text>')
     return f'<svg class=chart viewBox="0 0 {W} {H}" role=img>{"".join(out)}</svg>'
 
@@ -628,20 +733,20 @@ def chart_intervals(n=120):
 
 
 def chart_speed():
-    rs = downsample(rolling_speed(30))
+    rs = downsample(rolling_speed())
     if len(rs) < 2:
         return figure("Network speed", "waiting for blocks", "", [], [])
     c = chain
     vals = [v for _, v in rs]
     tips = [f"Up to block {h:,}: {fmt_speed(v)} guesses/s" for h, v in rs]
     xl = [(0, ago_label(c[rs[0][0]]["time"])), (1, "now")]
-    return figure("Network speed", "guesses per second, averaged over 30 blocks", svg_line(vals, tips, fmt_speed, xl),
+    return figure("Network speed", f"guesses per second, averaged over {SPEED_WIN} blocks", svg_line(vals, tips, fmt_speed, xl),
                   ["Up to block", "Guesses/s"], [(f"{h:,}", fmt_speed(v)) for h, v in reversed(rs)])
 
 
 def chart_difficulty():
     c = chain
-    rows = downsample([(h, c[h]["diff"]) for h in sorted(c)])
+    rows = downsample([(h, c[h]["diff"]) for h in sorted(c)[-HISTORY:]])
     if len(rows) < 2:
         return figure("Difficulty", "waiting for blocks", "", [], [])
     vals = [v for _, v in rows]
@@ -740,13 +845,13 @@ STARTING = "<p class=note>The node is starting up; live numbers appear in a mome
 def page_home():
     m = stats.get("main")
     if m:
-        hero = figs([(f"{m['height']:,}", "blocks"), (f"{issued_sats(m['height']) // COIN:,}", "SHBC issued"),
-                     (fmt_speed(m["guesses_per_s"]), "guesses / sec"), (ago(m["tip_time"]), "since last block")])
+        hero = figs([(f"{m['height']:,}", "blocks"), (f"{circ_sats(m['height']) // COIN:,}", "SHBC in circulation"),
+                     (fmt_speed(m["guesses_per_s"]), f"guesses / sec, last {SPEED_WIN} blocks"), (ago(m["tip_time"]), "since last block")])
         t = m.get("training")
         tr = (f"Round {t['round']:,}: {t['commits']} trainer{'s' if t['commits'] != 1 else ''} so far" if t else "Every 60 blocks")
         avg = avg_interval(60)
         cards = [("/about", "The coin", "Rules, supply and the halving schedule.",
-                  f"{issued_sats(m['height']) / cap_sats() * 100:.3f}% of all SHBC issued"),
+                  f"{circ_sats(m['height']) / cap_sats() * 100:.3f}% of all SHBC in circulation"),
                  ("/training", "Proof of training", "How miners pay for an open AI model.", tr),
                  ("/mine", "Start mining", "One download for Mac, Windows or Linux.", f"difficulty {m['difficulty']:.4g}"),
                  ("/network", "Network", "Charts of speed, difficulty and block times.",
@@ -781,13 +886,16 @@ def page_about():
     h = m.get("height", 0)
     nxt = (h // HALVING + 1) * HALVING
     left = nxt - h
-    issued = issued_sats(h)
-    supply = (figs([(f"{issued // COIN:,}", "SHBC issued"), (f"{issued / cap_sats() * 100:.3f}%", "of the 21M cap"),
+    issued = circ_sats(h)
+    supply = (figs([(f"{issued // COIN:,}", "SHBC in circulation"), (f"{issued / cap_sats() * 100:.3f}%", "of the 21M cap"),
                     (f"{subsidy(h) / COIN:g}", "SHBC a block now"), (f"{left:,}", "blocks to next halving")])
               + f'<div class=progress title="{issued / cap_sats() * 100:.3f}% issued"><i style="width:{max(.4, issued / cap_sats() * 100):.2f}%"></i></div>'
-              + f'<p class=note>The next halving, at block {nxt:,}, is about {dur(left * TARGET)} away '
-                f'(around {time.strftime("%B %Y", time.gmtime(time.time() + left * TARGET))}); the reward then drops to '
-                f'{subsidy(nxt) / COIN:g} SHBC.</p>')
+              + f'<p class=note>The next halving, at block {nxt:,}, is due around '
+                f'{time.strftime("%B %Y", time.gmtime(GENESIS_TIME + nxt * TARGET))}; the reward then drops to {subsidy(nxt) / COIN:g} SHBC. '
+                f'Difficulty adjusts every block (ASERT) to keep blocks on a two-minute schedule counted from launch, '
+                f'so the halving lands near that date however fast hash power grows. {sched_note(h, m.get("tip_time"))} '
+                f'“In circulation” is the node’s count of every unspent coin: training deposits are out of circulation until '
+                f'refunded, and trainer pay nobody earned is never created, so it trails the schedule slightly.</p>')
     eras = "".join(f'<tr><td>{e + 1}</td><td>{e * HALVING:,}–{(e + 1) * HALVING - 1:,}</td><td class=num>{(REWARD * COIN >> e) / COIN:g}</td>'
                    f'<td class=num>{issued_sats((e + 1) * HALVING - 1) / COIN:,.0f}</td><td>{2026 + 4 * e}–{2030 + 4 * e}</td></tr>'
                    for e in range(6))
@@ -872,7 +980,7 @@ three checkers, and checkers who fake or grief go unpaid.</p></div></div></secti
     return layout("Proof of training", body, "/training")
 
 
-PUBLIC_URL = "http://16.58.177.144"     # this seed, reachable from anywhere (until sloanshbeeb.com points here)
+PUBLIC_URL = "https://shbeebcoin.com"   # the coin site (the seed's own domain; the bare IP still works)
 WIN_PY = "& $env:USERPROFILE\\shbeeb-node\\venv\\Scripts\\python.exe"
 WIN_HOME = "$env:USERPROFILE\\shbeeb-node"
 
@@ -1002,8 +1110,10 @@ def guide_check():
 def guide_trainer():
     return section("train", "Earn by training (optional)", "Get paid from the 25% trainer share.",
         '<p>The trainer trains the network&rsquo;s shared AI model each round (60 blocks) and earns SHBC when other '
-        'trainers check its work and agree. It needs a little SHBC in your node wallet for a 0.001 SHBC ticket per '
-        'round, so mine first. It runs alongside the miner. More on <a href="/training">proof of training</a>.</p>',
+        'trainers check its work and agree. It needs about 11 spendable SHBC in your node wallet: a 10 SHBC deposit '
+        'you get back after good rounds, a 0.001 SHBC ticket and fees. Mined coins become spendable after 100 '
+        'blocks and each deposit is tied up about four rounds, so mine first and keep a little more than 11. '
+        'It runs alongside the miner. More on <a href="/training">proof of training</a>.</p>',
         "<h4><span>Mac</span>uses the Mac&rsquo;s GPU</h4>",
         cmd("~/shbeeb-node/venv/bin/pip install torch\n~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py"),
         "<h4><span>Linux</span></h4>",
@@ -1037,7 +1147,10 @@ def guide_trouble():
         f'<table class="list trouble"><tr><th>You see</th><th>Do this</th></tr>{body}</table>'
         '<p class=note>Back up your wallet folder: <code>~/Library/Application Support/Shbeeb/wallets</code> (Mac), '
         '<code>%LOCALAPPDATA%\\Shbeeb\\wallets</code> (Windows) or <code>~/.shbeeb/wallets</code> (Linux). '
-        'Anyone with a copy can spend your coins, so keep it private.</p>')
+        'Anyone with a copy can spend your coins, so keep it private.</p>'
+        '<p>Still stuck? Ask in the <a href="https://discord.gg/hmAFEsrgeq">Shbeeb Coin Discord</a> '
+        '(<code>#mining-help</code>, <code>#training-help</code> or <code>#wallet-help</code>). Nobody there will ever ask '
+        'for your wallet files or recovery phrase.</p>')
 
 
 @page_route("/mine")
@@ -1103,13 +1216,13 @@ def page_network():
         return layout("Network", f"<h1 class=page>Network</h1>{STARTING}", "/network", True)
     a1, a24 = avg_interval(30), avg_interval(HISTORY)
     mp = m.get("mempool") or {}
-    top = figs([(f"{m['height']:,}", "height"), (fmt_speed(m["guesses_per_s"]), "guesses / sec"),
+    top = figs([(f"{m['height']:,}", "height"), (fmt_speed(m["guesses_per_s"]), f"guesses / sec, last {SPEED_WIN} blocks"),
                 (f"{m['difficulty']:.4g}", "difficulty"), (ago(m["tip_time"]), "since last block")])
     more = figs([(fmt_secs(a1) if a1 else "–", "avg block, last 30"), (fmt_secs(a24) if a24 else "–", f"avg block, last {min(len(chain), HISTORY)}"),
-                 (f"{blocks_since(86400):,}", "blocks in 24 h"), (f"{mp.get('txs', 0):,}", "waiting txs (mempool)")])
+                 (f"{n24:,}" if (n24 := blocks_since(86400)) is not None else "–", "blocks in 24 h"), (f"{mp.get('txs', 0):,}", "waiting txs (mempool)")])
     more2 = figs([(f"{m['txcount']:,}" if m.get("txcount") else "–", "transactions ever"),
                   (f"{m['size_on_disk'] / 1e6:,.1f} MB" if m.get("size_on_disk") else "–", "chain size"),
-                  (f"{m['peers']}", "seed peers"), (f"{issued_sats(m['height']) // COIN:,}", "SHBC issued")])
+                  (f"{m['peers']}", "seed peers"), (f"{circ_sats(m['height']) // COIN:,}", "SHBC in circulation")])
     body = (f'<h1 class=page>Network</h1><section class=first>{top}{more}{more2}</section>'
             f'<section><h2>Blocks</h2><div class=cols>{chart_intervals(120)}{chart_txs(120)}</div></section>'
             f'<section><h2>Mining</h2><div class=cols>{chart_speed()}{chart_difficulty()}</div></section>'
@@ -1154,6 +1267,10 @@ refundable after 8.</li>
 @page_route("/api")
 def page_api():
     eps = [("GET", "/api/status", "Network numbers: height, tip, difficulty, guesses/s, peers, mempool, training round."),
+           ("GET", "/api/supply/circulating", "Circulating supply in SHBC as a bare number (unspent coins, per the node)."),
+           ("GET", "/api/supply/total", "Total supply as a bare number (same as circulating; no coins are locked)."),
+           ("GET", "/api/supply/max", "Maximum supply as a bare number."),
+           ("GET", "/api/supply", "All three as JSON, with the block height and how they were counted."),
            ("GET", "/api/chain", f"The last {HISTORY} blocks: height, time, difficulty, transactions, size, paid-to address."),
            ("GET", "/api/address/&lt;address&gt;", "Balance and up to 100 newest unspent outputs of one address."),
            ("GET", "/api/w/tip", "Height, median time and a suggested fee rate (sat/vB)."),
@@ -1179,7 +1296,7 @@ def api_chain():
     c = chain
     return {"height": stats.get("main", {}).get("height"),
             "blocks": [{"height": h, "hash": c[h]["hash"], "time": c[h]["time"], "difficulty": c[h]["diff"],
-                        "txs": c[h]["ntx"], "size": c[h]["size"], "paid_to": c[h]["miner"]} for h in sorted(c, reverse=True)]}
+                        "txs": c[h]["ntx"], "size": c[h]["size"], "paid_to": c[h]["miner"]} for h in sorted(c, reverse=True)[:HISTORY]]}
 
 
 # ---------------------------------------------------------------- block explorer (main network)
@@ -1510,6 +1627,30 @@ def address_history_json(a):
 HIST_PAGE = 100
 
 
+_net = {}          # address -> (index height, txcount, net in, net out) in sats
+NET_MAX_TXS = 20000
+
+
+def net_totals(a, hist):
+    """Per-transaction net totals: a transaction that spends from the address and pays change back to it counts only
+    the difference, so a wallet moving its own coins doesn't inflate both "received" and "sent". None if too busy."""
+    key = (hist["height"], hist["txcount"])
+    got = _net.get(a)
+    if got and got[0] == key:
+        return got[1], got[2]
+    if hist["txcount"] > NET_MAX_TXS:
+        return None
+    inn = out = 0
+    for skip in range(0, hist["txcount"], 1000):
+        for x in main_rpc("getaddresshistory", a, 1000, skip)["history"]:
+            d = sats(x["received"]) - sats(x["sent"])
+            inn, out = (inn + d, out) if d > 0 else (inn, out - d)
+    if len(_net) > 2000:
+        _net.clear()
+    _net[a] = (key, inn, out)
+    return inn, out
+
+
 def page_address(a, page=1):
     res = address_scan(a)
     utxos = sorted(res["unspents"], key=lambda u: -u["height"])
@@ -1549,10 +1690,18 @@ def page_address(a, page=1):
                     f'<td><a href="/block/{u["height"]}">{u["height"]:,}</a></td><td class=num>{amt(sats(u["amount"]))}</td></tr>'
                     for u in utxos[:200])
     more = f'<p class=note>Showing the newest 200 of {len(utxos):,}.</p>' if len(utxos) > 200 else ""
+    try:
+        net = net_totals(a, hist) if hist else None
+    except Exception:
+        net = None
+    got, gone = net if net else ((sats(hist["received"]), sats(hist["sent"])) if hist else (None, None))
     body = (f'<h1 class=page>{html.escape(a)}</h1>'
             + figs([(amt(sats(res["total_amount"])), "balance"),
-                    (amt(sats(hist["received"])) if hist else "–", "received in total"),
-                    (amt(sats(hist["sent"])) if hist else "–", "sent in total"), (f"{total:,}" if hist else "–", "transactions")])
+                    (amt(got) if hist else "–", "received in total"),
+                    (amt(gone) if hist else "–", "sent in total"), (f"{total:,}" if hist else "–", "transactions")])
+            + ('<p class=note>Totals count each transaction once, by what it changed here: change a wallet pays back to '
+               'this address isn\'t counted as both sent and received. Coins sent elsewhere can still belong to the same '
+               'wallet, because wallets move change and gather coins between their own addresses.</p>' if hist else "")
             + f'<section><h2>History</h2>{building}{hist_html}</section>'
             f'<section><h2>Unspent outputs ({len(utxos):,})</h2><table class=list><tr><th>Output</th><th>Block</th>'
             f'<th class=num>Amount</th></tr>{urows}</table>{more}'
@@ -1719,6 +1868,19 @@ async def proxy_to(target, data, reader, writer):
 BASE = contextvars.ContextVar("BASE", default="")
 PAGE_PATH = contextvars.ContextVar("PAGE_PATH", default="/")
 COIN_SITE = "https://shbeebcoin.com"
+BRAND_FILES = {"/og.png": "og.png", "/favicon.png": "favicon.png", "/favicon.ico": "favicon.png",
+               "/apple-touch-icon.png": "apple-touch-icon.png"}
+INDEXNOW_KEY = "1389f5978f911cf4136d1183a5351a5e"
+# Search-engine description of the site and the software (home page only).
+JSONLD = ('<script type="application/ld+json">' + json.dumps({"@context": "https://schema.org", "@graph": [
+    {"@type": "WebSite", "name": "Shbeeb Coin", "url": "https://shbeebcoin.com/"},
+    {"@type": "SoftwareApplication", "name": "Shbeeb Coin node and GPU miner", "applicationCategory": "FinanceApplication",
+     "operatingSystem": "Windows, macOS, Linux", "url": "https://shbeebcoin.com/mine",
+     "downloadUrl": "https://github.com/shbeebsloan-cyber/shbeeb-chain/releases",
+     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+     "description": "A Bitcoin Core fork where GPU mining (ShbeebHash, matrix multiplication) also trains an open AI model.",
+     "sameAs": ["https://github.com/shbeebsloan-cyber/shbeeb-chain", "https://discord.gg/hmAFEsrgeq", "https://x.com/shbeeb_coin",
+                "https://shbeebpool.com/coin/", "https://bitcointalk.org/index.php?topic=5602609.0"]}]}) + '</script>')
 LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 
 
@@ -1857,14 +2019,27 @@ async def serve_http(first, reader, writer):
         out = respond("200 OK", (await asyncio.to_thread(PAGES[key][0])).encode(),
                       csp=SCRIPT_CSP if key in SCRIPT_PAGES else None)
     elif path == "/robots.txt":
-        out = respond("200 OK", f"User-agent: *\nDisallow: /api/\nDisallow: /search\nAllow: /\n\nSitemap: {COIN_SITE}/sitemap.xml\n".encode(),
+        out = respond("200 OK", f"User-agent: *\nAllow: /api/supply\nDisallow: /api/\nDisallow: /search\nAllow: /\n\nSitemap: {COIN_SITE}/sitemap.xml\n".encode(),
                       "text/plain; charset=utf-8")
     elif path == "/sitemap.xml":
         locs = "".join(f"<url><loc>{COIN_SITE}{p}</loc></url>" for p in sorted(PAGES) + ["/explorer", "/wallet/"])
         out = respond("200 OK", ('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                                  + locs + "</urlset>").encode(), "application/xml")
+    elif path in BRAND_FILES:                 # link-preview image and icons (files beside this script, in brand/)
+        f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brand", BRAND_FILES[path])
+        out = (respond("200 OK", open(f, "rb").read(), "image/png", "Cache-Control: public, max-age=86400\r\n")
+               if os.path.exists(f) else respond("404 Not Found", b"not found\n", "text/plain"))
+    elif path == f"/{INDEXNOW_KEY}.txt":     # proves to Bing/IndexNow that this site may submit its own pages
+        out = respond("200 OK", INDEXNOW_KEY.encode(), "text/plain; charset=utf-8")
     elif path == "/copy.js":
         out = respond("200 OK", COPY_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
+    elif path in ("/api/supply", "/api/supply/circulating", "/api/supply/total", "/api/supply/max"):
+        sup = await asyncio.to_thread(supply_info)
+        hdr = "Access-Control-Allow-Origin: *\r\nCache-Control: public, max-age=300\r\n"
+        if path == "/api/supply":
+            out = respond("200 OK", json.dumps(sup).encode(), "application/json", hdr)
+        else:
+            out = respond("200 OK", sup[path.rsplit("/", 1)[1]].encode(), "text/plain; charset=utf-8", hdr)
     elif path == "/api/chain":
         out = respond("200 OK", json.dumps(api_chain()).encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
     elif path == "/api/status":

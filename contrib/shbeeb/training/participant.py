@@ -45,22 +45,22 @@ class Store:
         assert got == fp, (got, fp)
         return fp
 
-    def file(self, sha, what="file"):
-        """Local path of a shared file, waiting for the node to fetch it from peers."""
-        t0 = time.time()
+    def file(self, sha, what="file", wait=None):
+        """Local path of a shared file, waiting (up to `wait` s, default self.wait) for the node to fetch it from peers."""
+        t0, wait = time.time(), self.wait if wait is None else wait
         while True:
             info = self.rpc("gettrainingfile", sha)
             if info["have"]:
                 return info["path"]
-            if time.time() - t0 > self.wait:
+            if time.time() - t0 > wait:
                 raise LookupError(f"{what} {sha[:12]} not available from any peer yet")
             time.sleep(3)
 
-    def get(self, fp, urls=()):
+    def get(self, fp, urls=(), wait=None):
         """Model with fingerprint fp (the node fetches it from peers if the chain points to it); verified."""
-        data = open(self.file(fp, "checkpoint"), "rb").read()
+        data = open(self.file(fp, "checkpoint", wait), "rb").read()
         if len(data) < 64 * 36 and len(data) % 36 == 0:  # a piece index: the node fetches the pieces it lists
-            data = b"".join(open(self.file(h, "checkpoint piece"), "rb").read() for h, _ in ptrain.parse_index(data))
+            data = b"".join(open(self.file(h, "checkpoint piece", wait), "rb").read() for h, _ in ptrain.parse_index(data))
         m = ptrain.from_bytes(data)
         assert m.fingerprint() == fp
         return m
@@ -87,6 +87,14 @@ def unfunded_tx(outputs):
     return (struct.pack("<i", 2) + _varint(0) + _varint(len(outputs)) + outs + struct.pack("<I", 0)).hex()
 
 
+class Pending(Exception):
+    """A checkpoint a check needs hasn't arrived from peers yet (retry later in the check window)."""
+
+    def __init__(self, fp):
+        super().__init__(f"checkpoint {fp[:12]} not here yet")
+        self.fp = fp
+
+
 class Participant:
     """cheat=True skips half of every slice. check_mode (tests only): "honest", "fail_all" (griefs without
     replaying) or "forge_pass" (passes everything without replaying, with made-up reveals). Tests can also set
@@ -103,6 +111,10 @@ class Participant:
         self.override = {}
         self.audit, self.appeal = audit, appeal
         self.disputes = {}           # target txid -> our dispute txid
+        self.why = {}                # (target, slice) -> why our check of it failed
+        self._checked = {}           # epoch -> {(kind, target, slice): (ok, score, reveal)} done so far
+        self.missing = []            # checkpoints the last non-final check() was still waiting for
+        self.pending_wait = 20       # seconds a non-final check waits for a missing checkpoint before retrying later
 
     def data(self, phase):
         """(train, held-out, extra lr shift) for a schedule phase; loaded once."""
@@ -115,16 +127,16 @@ class Participant:
                                                  tok_path)[:2]
         return (*self._data[name], lr_extra)
 
-    def model(self, fp):
+    def model(self, fp, wait=None):
         """The model named fp: a model's fresh weights, the exact average a merge id names (each part fetched from
-        peers and checked), or a shared checkpoint."""
+        peers and checked), or a shared checkpoint. wait: seconds to wait for files from peers (None: the store's)."""
         m = P.init_model(fp)
         if m is not None:
             return m
         parts = self.ledger.merged.get(fp)
         if parts:
-            return ptrain.merge((self.store.get(x) for x in parts), len(parts))
-        return self.store.get(fp)
+            return ptrain.merge((self.store.get(x, wait=wait) for x in parts), len(parts))
+        return self.store.get(fp, wait=wait)
 
     def _send(self, inputs, outputs, change_pos, raw=None):
         raw = raw or self.rpc("createrawtransaction", inputs, outputs)
@@ -194,8 +206,10 @@ class Participant:
         self.commits[e] = txid
         return txid
 
-    def _check_one(self, e, info, target, s, v2, score_it=True):
-        """(ok, score, reveal) for one job. info is the target's round (e = its epoch)."""
+    def _check_one(self, e, info, target, s, v2, score_it=True, final=True):
+        """(ok, score, reveal) for one job. info is the target's round (e = its epoch).
+        final=False: if the starting checkpoint can't be fetched yet, raise Pending instead of failing the job, so the
+        caller can retry later in the check window (a slow peer must not make an honest checker vote FAIL)."""
         c = info["commits"][target]
         mode = self.override.get(target, self.check_mode)
         if mode in ("fail_all", "fail"):
@@ -204,12 +218,21 @@ class Participant:
             return True, 1, os.urandom(32).hex()
         start_fp = info["base"] if s == 0 else c["fps"][s - 1]
         try:
-            model = self.model(start_fp)
-        except (LookupError, AssertionError):
-            return False, 0, None                           # checkpoints withheld: fail
+            model = self.model(start_fp, wait=None if final else self.pending_wait)
+        except AssertionError:
+            self.why[(target, s)] = f"checkpoint {start_fp[:12]} did not match its fingerprint"
+            return False, 0, None
+        except LookupError:
+            if not final:
+                raise Pending(start_fp)
+            self.why[(target, s)] = f"checkpoint {start_fp[:12]} was never available from any peer"
+            return False, 0, None                           # checkpoints withheld to the end: fail
         reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],
                                    cheat=mode == "collude")
         ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
+        if not ok:
+            self.why[(target, s)] = "replay did not match the committed result"
+
         score = 0
         if ok and score_it:
             final = self.store.get(c["fps"][-1])
@@ -217,9 +240,12 @@ class Participant:
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 
-    def check(self, e):
+    def check(self, e, final=True):
         """Do our assigned checks for round e (call during its check window), and v3 jury duty on disputed commits
-        of round e-1. Returns [(target, slice, ok, score)]."""
+        of round e-1. Returns [(target, slice, ok, score)]; self.why[(target, slice)] says why a job failed.
+        final=False: returns None (and sends nothing) while any starting checkpoint is still missing; jobs already
+        replayed are kept, so calling again later only fetches and replays what is left. Call with final=True near
+        the end of the check window: a checkpoint still missing then counts as withheld (FAIL)."""
         mine = self.commits.get(e)
         info = self.ledger.round(e)
         jobs = [(t, s) for t, js in info["assign"].items() for c, s in js if c == mine]
@@ -227,10 +253,21 @@ class Participant:
         if not jobs and not jury:
             return []
         v2 = info["version"] >= 2
-        done = [(t, s) + self._check_one(e, info, t, s, v2) for t, s in jobs]
-        if jury:
-            prev = self.ledger.round(e - 1)
-            done += [(t, s) + self._check_one(e - 1, prev, t, s, True, score_it=False) for t, s in jury]
+        prev = self.ledger.round(e - 1) if jury else None
+        cache = self._checked.setdefault(e, {})
+        todo = [(e, info, t, s, v2, True, "job") for t, s in jobs] + [(e - 1, prev, t, s, True, False, "jury") for t, s in jury]
+        missing = []
+        for ee, inf, t, s, vv, score_it, kind in todo:
+            if (kind, t, s) in cache:
+                continue
+            try:
+                cache[(kind, t, s)] = self._check_one(ee, inf, t, s, vv, score_it=score_it, final=final)
+            except Pending as p:
+                missing.append(p.fp)
+        if missing:
+            self.missing = missing
+            return None
+        done = [(t, s) + cache[(kind, t, s)] for _, _, t, s, _, _, kind in todo]
         if v2:
             payload = P.encode_verdicts(e, [(t, s, ok, score, rv) for t, s, ok, score, rv in done], info["version"])
         else:

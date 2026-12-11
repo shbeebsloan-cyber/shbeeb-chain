@@ -74,6 +74,9 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+FINAL_BLOCKS = 6   # blocks before the end of the check window when a still-missing checkpoint counts as withheld
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     net = ap.add_mutually_exclusive_group()
@@ -199,15 +202,25 @@ def main():
                 watched.append(e - 1)
                 save()
             # our check (and v3 jury duty), once the assignment exists
+            # A checkpoint we need may still be on its way from a slow peer: keep retrying through the window and only
+            # count it as withheld (FAIL) in the last FINAL_BLOCKS blocks, or an honest checker loses its deposit.
             if off >= half and e in me.commits and e not in state["checked"] and off <= L - 2:
-                jobs = me.check(e)
-                for target, sl, ok, score in jobs:
-                    log(f"round {e}: checked {target[:16]} slice {sl} - {'PASS' if ok else 'FAIL'}"
-                        + (f", held-out score {score:,}" if ok else ""))
-                if not jobs:
-                    log(f"round {e}: no check assigned (fewer than 2 trainers this round)")
-                state["checked"].append(e)
-                save()
+                final = off >= L - FINAL_BLOCKS
+                jobs = me.check(e, final=final)
+                if jobs is None:
+                    if state.get("waiting") != [e, me.missing]:
+                        log(f"round {e}: waiting for checkpoint{'s' if len(me.missing) > 1 else ''} "
+                            f"{', '.join(fp[:12] for fp in me.missing)} from peers before checking "
+                            f"(will vote by block {e * L + L - FINAL_BLOCKS})")
+                        state["waiting"] = [e, me.missing]
+                else:
+                    for target, sl, ok, score in jobs:
+                        log(f"round {e}: checked {target[:16]} slice {sl} - {'PASS' if ok else 'FAIL'}"
+                            + (f", held-out score {score:,}" if ok else f" ({me.why.get((target, sl), 'no reason recorded')})"))
+                    if not jobs:
+                        log(f"round {e}: no check assigned (fewer than 2 trainers this round)")
+                    state["checked"].append(e)
+                    save()
             if a.once and any(k < e for k in state["reported"]):
                 return
         except Exception as ex:   # keep going; the next poll retries
