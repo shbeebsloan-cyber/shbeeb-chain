@@ -25,6 +25,7 @@ mined the first blocks while the network was being brought up.
 - **Explorer and status:** https://shbeebcoin.com/
 - **Pool:** https://shbeebpool.com/coin/
 - **Discord:** https://discord.gg/hmAFEsrgeq (mining, training and wallet help, live blocks)
+- **X:** https://x.com/shbeeb_coin
 
 ## Docs
 - [SHBEEB.md](SHBEEB.md): chain settings, ports, running a node, building, mining
