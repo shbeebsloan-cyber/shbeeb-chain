@@ -67,3 +67,20 @@ export function evmAdapter(w, { confirmations = 1 } = {}) {
     },
   };
 }
+
+/** An ERC-20 token (USDC) on an EVM chain: balance and sends. Gas is paid in the chain's own coin (ETH, POL). */
+const ERC20 = ['function balanceOf(address) view returns (uint256)', 'function transfer(address to, uint256 amount) returns (bool)'];
+export class TokenWallet {
+  constructor(name, provider, account, tokenAddress) {
+    this.name = name;
+    this.provider = typeof provider === 'string' ? new JsonRpcProvider(provider) : provider;
+    this.signer = new Wallet(hexlify(account.priv), this.provider);
+    this.address = this.signer.address;
+    this.token = new Contract(tokenAddress, ERC20, this.signer);
+  }
+  async balance() { return BigInt(await this.token.balanceOf(this.address)); }     // token base units
+  async send(to, amount) {
+    const tx = await this.token.transfer(getAddress(to), BigInt(amount));
+    return tx.hash;
+  }
+}

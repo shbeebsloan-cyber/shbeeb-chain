@@ -26,7 +26,7 @@ import time
 import urllib.request
 
 MAGIC = b"SHBX"
-CHAINS = {1: "btc", 2: "eth", 3: "bnb", 4: "tron", 5: "sol"}
+CHAINS = {1: "btc", 2: "eth", 3: "bnb", 4: "tron", 5: "sol", 6: "ltc", 7: "pol"}
 SCAN_BACK = 30 * 720              # blocks of history indexed (~30 days at 2-minute blocks)
 MIN_TICKET = 1000
 

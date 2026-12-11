@@ -116,7 +116,7 @@ app.whenReady().then(() => {
     { role: 'editMenu' },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
     { role: 'windowMenu' },
-    { role: 'help', submenu: [{ label: 'Shbeeb Coin website', click: () => shell.openExternal('https://sloan-shbeeb.tail4a894c.ts.net/coin/') }] },
+    { role: 'help', submenu: [{ label: 'Shbeeb Coin website', click: () => shell.openExternal('https://shbeebcoin.com/') }] },
   ]));
   open();
   app.on('activate', () => { if (!win) open(); });

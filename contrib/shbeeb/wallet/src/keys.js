@@ -28,6 +28,12 @@ export const BTC_NETS = {
 
 const hash160 = b => ripemd160(sha256(b));
 
+export const LTC_NETS = {
+  main: { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 },
+  test: { bech32: 'tltc', pubKeyHash: 111, scriptHash: 0x3a, wif: 239 },
+  regtest: { bech32: 'rltc', pubKeyHash: 111, scriptHash: 0x3a, wif: 239 },
+};
+
 export function p2wpkhAddress(pub, net) {
   return bech32.encode(net.bech32, [0, ...bech32.toWords(hash160(pub))]);
 }
@@ -78,6 +84,7 @@ export function accounts(phrase, network = 'main') {
   };
   const shbc = secp("m/84'/9733'/0'/0/0");
   const btc = secp(network === 'main' ? "m/84'/0'/0'/0/0" : "m/84'/1'/0'/0/0");
+  const ltc = secp(network === 'main' ? "m/84'/2'/0'/0/0" : "m/84'/1'/0'/0/0");
   const evm = secp("m/44'/60'/0'/0/0");
   const trx = secp("m/44'/195'/0'/0/0");
   const solPriv = slip10Ed25519(seed, [44, 501, 0, 0]);
@@ -87,6 +94,8 @@ export function accounts(phrase, network = 'main') {
     btc: { ...btc, address: p2wpkhAddress(btc.pub, BTC_NETS[network]) },
     eth: { ...evm, address: ethAddress(evm.pubU) },
     bnb: { ...evm, address: ethAddress(evm.pubU) },
+    pol: { ...evm, address: ethAddress(evm.pubU) },
+    ltc: { ...ltc, address: p2wpkhAddress(ltc.pub, LTC_NETS[network]) },
     tron: { ...trx, address: tronAddress(trx.pubU) },
     sol: { priv: solPriv, pub: solPub, address: base58.encode(solPub) },
   };

@@ -133,3 +133,11 @@ table.book { width: 100%; border-collapse: collapse; font-size: 14px; font-varia
   .swap { grid-template-columns: 1fr; gap: 6px; }
   .words { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* LTC, Polygon, USDC; USD values and market prices */
+.c-ltc { background: #345d9d; } .c-pol { background: #8247e5; }
+.c-usdc, .c-usdcpol { background: #2775ca; }
+.up { color: var(--green); } .down { color: var(--red); }
+.total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 4px 0 14px; }
+.total b { font-size: 28px; letter-spacing: -.02em; }
+table.book tr.on td { background: var(--panel2); }
