@@ -18,7 +18,11 @@ API (all JSON):
   GET  /api/miner?address=...                                        -> that address's workers, shares, blocks
   GET  /api/validate?address=...                                     -> {"isvalid": true|false} (asks the node)
 
+Stratum (--stratum HOST:PORT, optional): the same work over TCP, for GPU miners and rigs that speak stratum v1.
+Newline-delimited JSON-RPC; see STRATUM below (and contrib/shbeeb/pool/STRATUM.md).
+
   shbc_pool.py --fee-address ADDR [--rpcport 9732] [--datadir ~/.shbeeb] [--listen 127.0.0.1:8096] [--db pool.db]
+               [--stratum 0.0.0.0:3340]
 """
 import argparse
 import base64
@@ -35,6 +39,8 @@ import traceback
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
+import socketserver
 
 FEE_PCT = 2
 WINDOW = 2                     # PPLNS window = this many blocks' worth of expected guesses
@@ -428,6 +434,178 @@ def make_handler(pool):
     return H
 
 
+# ---------------------------------------------------------------- stratum
+STRATUM = """
+Shbeeb Coin stratum (stratum v1 framing; one JSON object per line). Work is a 76-byte header prefix: the miner only
+varies the 4-byte nonce, so there is no coinbase/extranonce assembly on the miner (each worker gets its own prefix).
+
+  -> {"id":1,"method":"mining.subscribe","params":["miner/1.0"]}
+  <- {"id":1,"result":[[["mining.notify","<session>"]],"",0],"error":null}
+  -> {"id":2,"method":"mining.authorize","params":["<SHBC address>.<worker>","<password>"]}
+       password "x" or anything = solo; "public" (or containing mode=public) = public/PPLNS
+  <- {"id":2,"result":true,"error":null}
+  <- {"id":null,"method":"mining.set_target","params":["<share target, 64 hex>"]}
+  <- {"id":null,"method":"mining.notify","params":["<job>","<prefix, 152 hex>","<block target, 64 hex>",<height>,<clean>]}
+  -> {"id":3,"method":"mining.submit","params":["<address.worker>","<job>","<nonce, 8 hex>"]}
+       nonce hex is the uint32 value big-endian ("0000002a" = 42); the header is prefix + nonce as 4 bytes little-endian
+  <- {"id":3,"result":true,"error":null}            or  "error":[code,"message",null]  (21 stale/unknown, 22 duplicate,
+                                                         23 low difficulty, 24 unauthorized, 20 other)
+A share is valid when ShbeebHash(prefix + nonce) <= share target; at <= block target it is also a block.
+New work is pushed on every new block (clean=true) and every 60 s (clean=false, a fresh prefix and difficulty).
+"""
+STRATUM_MAX_LINE = 4096
+STRATUM_PER_IP = 64
+STRATUM_IDLE = 600
+STRATUM_REFRESH = 60
+
+
+class StratumSession(socketserver.StreamRequestHandler):
+    timeout = STRATUM_IDLE
+
+    def setup(self):
+        super().setup()
+        srv = self.server
+        self.ip = self.client_address[0]
+        self.send_lock = threading.Lock()
+        self.auth = None                        # (address, worker, mode)
+        self.jobs = set()
+        self.sid = os.urandom(4).hex()
+        self.last_work = 0.0
+        with srv.lock:
+            srv.per_ip[self.ip] = srv.per_ip.get(self.ip, 0) + 1
+            self.allowed = srv.per_ip[self.ip] <= STRATUM_PER_IP
+            if self.allowed:
+                srv.sessions.add(self)
+
+    def finish(self):
+        srv = self.server
+        with srv.lock:
+            srv.per_ip[self.ip] -= 1
+            if not srv.per_ip[self.ip]:
+                del srv.per_ip[self.ip]
+            srv.sessions.discard(self)
+        try:
+            super().finish()
+        except OSError:
+            pass
+
+    def send(self, obj):
+        data = (json.dumps(obj) + "\n").encode()
+        with self.send_lock:
+            self.wfile.write(data)
+            self.wfile.flush()
+
+    def push_work(self, clean):
+        """Give this worker a fresh job (its own prefix and share target)."""
+        address, worker, mode = self.auth
+        w = self.server.pool.work(address, worker, mode)
+        self.jobs.add(w["job"])
+        if len(self.jobs) > 64:
+            self.jobs = set(list(self.jobs)[-32:])
+        self.last_work = time.time()
+        self.send({"id": None, "method": "mining.set_target", "params": [w["share_target"]]})
+        self.send({"id": None, "method": "mining.notify",
+                   "params": [w["job"], w["prefix"], w["block_target"], w["height"], bool(clean)]})
+
+    def handle(self):
+        if not self.allowed:
+            return
+        pool = self.server.pool
+        while True:
+            try:
+                line = self.rfile.readline(STRATUM_MAX_LINE + 1)
+            except (socket.timeout, OSError):
+                return
+            if not line or len(line) > STRATUM_MAX_LINE:
+                return
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+                rid, method, params = req.get("id"), req.get("method"), req.get("params") or []
+            except (ValueError, AttributeError):
+                return
+            try:
+                if method == "mining.subscribe":
+                    self.send({"id": rid, "result": [[["mining.notify", self.sid]], "", 0], "error": None})
+                elif method == "mining.authorize":
+                    user, password = str(params[0]), str(params[1] if len(params) > 1 else "")
+                    address, _, worker = user.partition(".")
+                    mode = "public" if "public" in password.lower() else "solo"
+                    pool.script_for(address)                       # raises ValueError if not an SHBC address
+                    self.auth = (address, worker or "default", mode)
+                    self.send({"id": rid, "result": True, "error": None})
+                    self.push_work(True)
+                elif method == "mining.submit":
+                    if not self.auth:
+                        self.send({"id": rid, "result": None, "error": [24, "unauthorized", None]})
+                        continue
+                    job, nonce_hex = str(params[1]), str(params[2])
+                    if job not in self.jobs:
+                        self.send({"id": rid, "result": None, "error": [21, "unknown or expired job", None]})
+                        continue
+                    if not re.fullmatch(r"(0x)?[0-9a-fA-F]{1,8}", nonce_hex):
+                        self.send({"id": rid, "result": None, "error": [20, "bad nonce", None]})
+                        continue
+                    res = pool.submit(job, int(nonce_hex, 16))
+                    if res.get("ok"):
+                        self.send({"id": rid, "result": True, "error": None})
+                        if res.get("block"):
+                            print(f"stratum: block {res['block']} by {self.auth[0]}.{self.auth[1]}", flush=True)
+                    else:
+                        err = res.get("error", "")
+                        code = 22 if "duplicate" in err else 23 if "target" in err else 21 if ("stale" in err or "job" in err) else 20
+                        self.send({"id": rid, "result": None, "error": [code, err, None]})
+                        if code == 21:
+                            self.push_work(True)
+                elif method in ("mining.extranonce.subscribe", "mining.configure", "mining.suggest_difficulty"):
+                    self.send({"id": rid, "result": False, "error": None})
+                else:
+                    self.send({"id": rid, "result": None, "error": [20, "unknown method", None]})
+            except ValueError as e:
+                self.send({"id": rid, "result": None, "error": [20, str(e), None]})
+            except (OSError, BrokenPipeError):
+                return
+            except Exception as e:
+                traceback.print_exc()
+                try:
+                    self.send({"id": rid, "result": None, "error": [20, f"pool not ready: {e}", None]})
+                except OSError:
+                    return
+
+
+class StratumServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 128
+
+    def __init__(self, addr, pool):
+        self.pool, self.lock, self.sessions, self.per_ip = pool, threading.Lock(), set(), {}
+        super().__init__(addr, StratumSession)
+        threading.Thread(target=self.pusher, daemon=True).start()
+
+    def pusher(self):
+        """New block -> clean work to everyone; otherwise refresh each worker's job every STRATUM_REFRESH s."""
+        last_prev = None
+        while True:
+            time.sleep(1)
+            try:
+                prev = self.pool.template()["previousblockhash"]
+            except Exception:
+                continue
+            new_block = last_prev is not None and prev != last_prev
+            last_prev = prev
+            with self.lock:
+                sessions = [s for s in self.sessions if s.auth]
+            for s in sessions:
+                if new_block or time.time() - s.last_work > STRATUM_REFRESH:
+                    try:
+                        s.push_work(new_block)
+                    except Exception:
+                        pass
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fee-address", required=True, help="SHBC address that receives the pool fee")
@@ -439,12 +617,18 @@ def main():
     ap.add_argument("--rpcpassword")
     ap.add_argument("--listen", default="127.0.0.1:8096")
     ap.add_argument("--db", default=os.path.expanduser("~/shbc-pool.db"))
+    ap.add_argument("--stratum", help="also serve stratum on HOST:PORT (e.g. 0.0.0.0:3340)")
     a = ap.parse_args()
     node = Node(a.rpcport, a.datadir, a.chain, a.rpcuser, a.rpcpassword, a.rpchost)
     fee = bytes.fromhex(node.call("validateaddress", a.fee_address)["scriptPubKey"])
     pool = Pool(node, fee, a.db)
     host, port = a.listen.rsplit(":", 1)
     srv = ThreadingHTTPServer((host, int(port)), make_handler(pool))
+    if a.stratum:
+        shost, sport = a.stratum.rsplit(":", 1)
+        st = StratumServer((shost, int(sport)), pool)
+        threading.Thread(target=st.serve_forever, daemon=True).start()
+        print(f"stratum on {a.stratum}", flush=True)
     print(f"Shbeeb Coin pool on {a.listen} (fee {FEE_PCT}% to {a.fee_address})", flush=True)
     srv.serve_forever()
 

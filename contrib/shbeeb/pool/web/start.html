@@ -6,14 +6,14 @@
 <body data-page="start">
 <header class="bar"><div class="bar-in">
 <a class="logo" href="/coin/"><img src="/favicon-192.png" alt="" width=34 height=34><b>Shbeeb Pool</b><span>Shbeeb Coin</span></a>
-<nav><a href="/coin/">Pool</a><a href="/coin/start" class=on>Start mining</a><a href="/coin/miner">My miner</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">About the coin</a><a class="btc" href="/">&larr; Bitcoin pool</a></nav>
+<nav><a href="/coin/">Pool</a><a href="/coin/start" class=on>Start mining</a><a href="/coin/miner">My miner</a><a href="https://shbeebcoin.com/">About the coin</a><a class="btc" href="/">&larr; Bitcoin pool</a></nav>
 </div></header>
 <main>
 <h1>Start mining Shbeeb Coin</h1>
 <p class=lede>You need a Shbeeb Coin address and the miner. Any graphics card works (NVIDIA, AMD, Apple, Intel), and
 CPUs work too, slowly.</p>
 <ol class=steps>
-<li><b>Get the Shbeeb Coin download</b> for your computer from the <a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/#mine">Shbeeb Coin website</a>.
+<li><b>Get the Shbeeb Coin download</b> for your computer from the <a href="https://shbeebcoin.com/#mine">Shbeeb Coin website</a>.
 It includes the node, the wallet and the miner.</li>
 <li><b>Get an address.</b> After installing, run <code>shbeeb-cli getnewaddress</code>. It starts with <code>shb1</code>.
 Save it on <a href="/coin/miner">My miner</a> while signed in and the command below fills it in for you.</li>
@@ -28,11 +28,18 @@ Save it on <a href="/coin/miner">My miner</a> while signed in and the command be
 <p>If you get <code>No module named numpy</code>, install the miner&rsquo;s libraries first:
 <code>python3 -m pip install numpy pyopencl</code> (Windows: <code>python -m pip install numpy pyopencl</code>; NVIDIA cards:
 <code>cupy-cuda12x</code> instead of <code>pyopencl</code>). The
-<a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/mine">step-by-step guide</a> has every command.</p>
+<a href="https://shbeebcoin.com/mine">step-by-step guide</a> has every command.</p>
 <p>Use <code>--mode solo</code> for solo. Add <code>--worker rig1</code> to name each machine. The miner picks your
 graphics card; <code>--device opencl</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code> chooses one.</p></li>
 <li><b>Check it</b> on <a href="/coin/miner">My miner</a> with your address. Shares show up within a minute.</li>
 </ol>
+<h2>Other mining software (stratum)</h2>
+<p>Rigs and mining programs that speak stratum can connect directly:</p>
+<div class=cmdbox><div class=cmd>stratum+tcp://pool.shbeebpool.com:3340</div></div>
+<p>User: <code>YOUR_SHB1_ADDRESS.rig1</code> (your address, a dot, any worker name). Password: <code>x</code> for solo,
+or <code>public</code> for the shared public mode. The algorithm is ShbeebHash; popular GPU miners don&rsquo;t support it yet, so
+for now this is for developers adding it to their own software. The protocol is described in
+<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/blob/main/contrib/shbeeb/pool/STRATUM.md">STRATUM.md</a>.</p>
 <h2>Pool vs. your own node</h2>
 <p>The same miner can also mine on your own node with no pool and no fee (leave out <code>--pool</code>). That&rsquo;s
 solo mining with full control. The pool&rsquo;s solo mode is the same idea without running a node.</p>
@@ -43,5 +50,5 @@ solo mining with full control. The pool&rsquo;s solo mode is the same idea witho
 <li>The pool is new. Shbeeb Coin is an experimental coin with no market price.</li></ul>
 </main>
 <footer><div><span>Shbeeb Coin Pool &middot; a pool for Shbeeb Coin (SHBC), mined on graphics cards</span>
-<a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/">Shbeeb Coin website</a><a href="https://sloan-shbeeb.tail4a894c.ts.net/coin/explorer">Block explorer</a><a href="/">Shbeeb Pool (Bitcoin)</a><a href="/terms">Terms</a></div></footer>
+<a href="https://shbeebcoin.com/">Shbeeb Coin website</a><a href="https://shbeebcoin.com/explorer">Block explorer</a><a href="https://discord.gg/hmAFEsrgeq" target="_blank" rel="noopener">Shbeeb Coin Discord</a><a href="/">Shbeeb Pool (Bitcoin)</a><a href="/terms">Terms</a></div></footer>
 <script src="/coin/coin.js?v=4"></script></body></html>
