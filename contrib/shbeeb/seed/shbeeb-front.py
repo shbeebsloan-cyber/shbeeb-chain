@@ -1196,6 +1196,7 @@ and run the installer inside the zip:</p>
 <section><h2>Hardware</h2><div class=cols><div>
 <p><b>Any modern graphics card.</b> ShbeebHash is integer matrix math, so NVIDIA, AMD, Intel and Apple GPUs all work.
 The CPU path works too, just slower.</p>
+<p><b>How fast is my card?</b> See the <a href="/benchmarks">GPU benchmarks</a>: speed, SHBC a day and electricity per coin for common cards.</p>
 <p><b>No special hardware wins.</b> The work changes with every header, so there&rsquo;s nothing to bake into a chip.</p></div><div>
 <p><b>Mined coins wait 100 blocks</b> (about three hours) before they can be spent.</p>
 <p><b>Training is separate.</b> The trainer earns from the 25% trainer share and runs alongside mining or on its own.
@@ -1207,6 +1208,63 @@ See <a href="/training">proof of training</a>.</p></div></div></section>
 <p class=note>More projects, including the Shbeeb AI desktop app and web chat, are at
 <a href="https://sloanshbeeb.com/ai.html">sloanshbeeb.com</a>.</p></section>"""
     return layout("Start mining", body, "/mine", script=True)
+
+
+# ---- GPU benchmarks: three cards measured, the rest scaled from them by FP32 throughput (same miner, same math)
+_NV, _AMD, _APL = 263_000 / 30.3, 65_000 / 6.17, 70_000 / 4.26      # guesses/s per FP32 TFLOP, from the measured cards
+BENCH = [  # (card, maker, guesses/s, board watts, measured)
+    ("RTX 5090", "NVIDIA", 104.8 * _NV, 575, False), ("RTX 5080", "NVIDIA", 56.3 * _NV, 360, False),
+    ("RTX 4090", "NVIDIA", 82.6 * _NV, 450, False), ("RTX 4080", "NVIDIA", 48.7 * _NV, 320, False),
+    ("RTX 4070 Ti", "NVIDIA", 40.1 * _NV, 285, False), ("RTX 4070", "NVIDIA", 29.1 * _NV, 200, False),
+    ("RTX 4060 Ti", "NVIDIA", 22.1 * _NV, 160, False), ("RTX 4060", "NVIDIA", 15.1 * _NV, 115, False),
+    ("RTX 3090", "NVIDIA", 35.6 * _NV, 350, False), ("RTX 3080", "NVIDIA", 29.8 * _NV, 320, False),
+    ("RTX 3070", "NVIDIA", 20.3 * _NV, 220, False), ("RTX 3060 Ti", "NVIDIA", 16.2 * _NV, 200, False),
+    ("RTX 3060", "NVIDIA", 12.7 * _NV, 170, False), ("RTX 3050", "NVIDIA", 9.1 * _NV, 130, False),
+    ("GTX 1080 Ti", "NVIDIA", 11.3 * _NV, 250, False), ("GTX 1660 Super", "NVIDIA", 5.0 * _NV, 125, False),
+    ("L4 (Google Cloud)", "NVIDIA", 263_000, 72, True),
+    ("RX 7900 XTX", "AMD", 30.7 * _AMD, 355, False), ("RX 7800 XT", "AMD", 18.7 * _AMD, 263, False),
+    ("RX 7600", "AMD", 10.9 * _AMD, 165, False), ("RX 6800 XT", "AMD", 20.7 * _AMD, 300, False),
+    ("RX 6700 XT", "AMD", 13.2 * _AMD, 230, False), ("RX 6600", "AMD", 8.9 * _AMD, 132, False),
+    ("RX 580", "AMD", 65_000, 185, True),
+    ("M2 Ultra (76-core GPU)", "Apple", 27.2 * _APL, 120, False), ("M4 Max (40-core)", "Apple", 17.0 * _APL, 70, False),
+    ("M4 Pro (20-core)", "Apple", 8.5 * _APL, 40, False), ("M4 (10-core)", "Apple", 70_000, 20, True),
+    ("M2 (10-core)", "Apple", 3.6 * _APL, 20, False), ("M1 (8-core)", "Apple", 2.6 * _APL, 15, False),
+]
+KWH = (0.10, 0.20)          # electricity prices shown, USD per kWh
+
+
+@page_route("/benchmarks", refresh=True)
+def page_benchmarks():
+    m = stats.get("main") or {}
+    net = m.get("guesses_per_s") or 0
+    if not net:
+        return layout("GPU benchmarks", "<h1 class=page>GPU benchmarks</h1><p>Network numbers are loading; try again in a minute.</p>", "/mine")
+    miner_day = 86400 / TARGET * subsidy(m["height"]) * .75 / COIN      # SHBC paid to all miners a day
+    rows = []
+    for name, maker, g, w, measured in sorted(BENCH, key=lambda b: -b[2]):
+        per_day = g / (net + g) * miner_day
+        kwh_day = w * 24 / 1000
+        cost = "".join(f'<td class=num>${kwh_day * p / per_day:,.3f}</td>' for p in KWH) if per_day > 0 else "<td>–</td>" * len(KWH)
+        rows.append(f'<tr><td><b>{html.escape(name)}</b> <span class=note>{maker}</span></td>'
+                    f'<td>{"measured" if measured else "estimate"}</td><td class=num>{fmt_speed(g)}</td>'
+                    f'<td class=num>{w} W</td><td class=num>{per_day:,.2f}</td>{cost}</tr>')
+    body = f"""<h1 class=page>GPU benchmarks</h1>
+<section class=first><p>How fast common graphics cards mine ShbeebHash with the standard miner, how many SHBC each
+would earn a day at today&rsquo;s network speed, and what the electricity for one SHBC costs. The network makes
+<b>{fmt_speed(net)} guesses a second</b> right now (last {SPEED_WIN} blocks); miners share about
+<b>{miner_day:,.0f} SHBC a day</b> (75% of each block).</p>
+<div style="overflow-x:auto"><table class=list><tr><th>Card</th><th>Source</th><th class=num>Guesses/s</th><th class=num>Power</th>
+<th class=num>SHBC a day</th>{"".join(f'<th class=num>Power per SHBC at ${p:.2f}/kWh</th>' for p in KWH)}</tr>{"".join(rows)}</table></div>
+<p class=note><b>Measured</b>: run on that card with the standard miner (OpenCL; CUDA on the L4). <b>Estimate</b>: scaled
+from the measured card of the same maker by its 32-bit math throughput (TFLOPS), so expect &plusmn;30&ndash;50%. Power is
+the card&rsquo;s rated board power (Apple: GPU only, approximate); real draw while mining is often lower.
+&ldquo;SHBC a day&rdquo; is an average: luck swings a lot, and the number changes with the network&rsquo;s speed.</p></section>
+<section><h2>Measure your own card</h2><p>The miner prints its speed every few seconds
+(&ldquo;guesses/s&rdquo;). Post your card, its speed and its power draw in the
+<a href="https://discord.gg/hmAFEsrgeq">Discord</a> and it can replace an estimate here.</p>
+<p class=note>Electricity per SHBC is a cost floor for that card, not a price: it leaves out the hardware itself, and
+it is not a prediction of what SHBC trades for.</p></section>"""
+    return layout("GPU benchmarks", body, "/mine")
 
 
 @page_route("/network", refresh=True)
