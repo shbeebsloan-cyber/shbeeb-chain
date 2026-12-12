@@ -107,6 +107,19 @@ export class SwapEngine {
     return lock.confs != null ? lock.confs >= need : !!lock.confirmed;
   }
 
+  _once(key, msg) {
+    this._said ||= new Set();
+    if (!this._said.has(key)) { this._said.add(key); this.log(msg); }
+  }
+
+  /** An offer this wallet marked expired (e.g. its clock was fast) that someone took in time on chain: answer it. */
+  async _revive(s) {
+    const st = await this.api.swap(s.id);
+    if (!st.takes?.length || st.fill) return s;
+    this.log(`Offer ${s.id.slice(0, 12)}… was marked expired here, but someone took it in time: answering it`);
+    return this._makerTick(this._update(s.id, { status: 'open' }));
+  }
+
   /** Swap lock times come from this computer's clock: refuse to act when it disagrees with the chain. A clock that is
    *  hours slow makes locks that expire too soon (the other side could refund before we claim). */
   async _checkClock() {
@@ -116,6 +129,8 @@ export class SwapEngine {
     if (!mt) return;
     const now = this.now();
     // Only a slow clock is dangerous; a fast one (or a stalled chain) just makes locks longer and claims more cautious.
+    if (now > mt + 3 * HOUR) this._once('fastclock', `This computer's clock looks ${Math.round((now - mt) / 360) / 10} hours ahead of the network. ` +
+      'Set the date and time to automatic: a fast clock makes the wallet skip trades it should answer.');
     if (now < mt - 30 * 60) {
       const off = Math.round((mt - now) / 360) / 10;
       throw new Error(`This computer's clock is ${off} hours behind the network. ` +
@@ -131,7 +146,11 @@ export class SwapEngine {
     const o = s.offer, r = roles(o);
     if (s.status === 'open') {
       for (const take of st.takes) {
-        if (take.locktime < now + this.timing.minTakerLeft) continue;
+        if (take.locktime < now + this.timing.minTakerLeft) {
+          this._once(`short:${take.txid}`, `Offer ${o.txid.slice(0, 12)}…: not answering a take whose coins unlock for the taker in ` +
+            `${Math.round((take.locktime - now) / 360) / 10} h (needs ${this.timing.minTakerLeft / HOUR} h). If that looks wrong, check this computer's clock.`);
+          continue;
+        }
         const hash = hex.decode(take.hash);
         const lock = r.takerPays === 'shbc'
           ? await this.shbcAdapter.find({ hash, claimer: this.shbc.account.pub, refunder: hex.decode(take.taker_pub), locktime: take.locktime, ref: hex.decode(take.txid) })
@@ -336,7 +355,12 @@ export class SwapEngine {
     if (this.swaps().some(s => ['open', 'filling', 'filled', 'taken'].includes(s.status))) {
       try { await this._checkClock(); } catch (e) { this.log(e.message); return this.swaps(); }
     }
+    const now = this.now();
     for (const s of this.swaps()) {
+      if (s.role === 'maker' && s.status === 'expired' && now - (s.updated || s.created || 0) < 3 * 86400) {
+        try { await this._revive(s); } catch (e) { this.log(`Swap ${s.id.slice(0, 12)}…: ${e.message}`); }
+        continue;
+      }
       if (!['open', 'filling', 'filled', 'taken'].includes(s.status)) continue;
       try {
         if (s.role === 'maker') await this._makerTick(s); else await this._takerTick(s);

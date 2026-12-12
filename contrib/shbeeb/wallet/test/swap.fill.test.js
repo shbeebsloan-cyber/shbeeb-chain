@@ -108,3 +108,20 @@ test('a clock 12 hours slow: no offer, no take, no swap steps', async () => {
   await assert.rejects(engine.take({ ...OFFER, maker_pub: '02' + '77'.repeat(32) }), /clock is 12 hours behind/);
   await assert.rejects(engine.makeOffer({ side: 0, chain: 'ltc', shbc: 1n, other: 1n }), /clock/);
 });
+
+test('an offer marked expired by a fast clock but taken in time is answered', async () => {
+  const { engine, calls } = setup();
+  engine.store.set('swaps', [{ id: OID, role: 'maker', status: 'expired', offer: OFFER, created: NOW - H, updated: NOW - 60 }]);
+  await engine.tick(); await engine.tick();
+  assert.equal(calls.ltcLocks.length, 1);
+  assert.equal(engine.swaps()[0].status, 'filled');
+});
+
+test('a take skipped for lack of time is explained once in the activity log', async () => {
+  const { engine, calls, setNow } = setup();
+  const logs = []; engine.log = m => logs.push(m);
+  setNow(NOW + 12 * H);                 // a clock 12 hours fast
+  await engine.tick(); await engine.tick();
+  assert.equal(calls.ltcLocks.length, 0);
+  assert.equal(logs.filter(m => /not answering a take/.test(m)).length, 1);
+});
