@@ -23,7 +23,9 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -470,6 +472,69 @@ def default_device():
 
 
 
+def gpu_watts(a, hasher):
+    """Board power right now (watts) from nvidia-smi, for NVIDIA cards; None elsewhere."""
+    if a.device != "cuda" and "NVIDIA" not in getattr(hasher, "name", "").upper():
+        return None
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits", "-i", str(a.gpu)],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        return float(out.splitlines()[0])
+    except Exception:
+        return None
+
+
+def card_name(a, hasher, label):
+    name = getattr(hasher, "name", None)
+    if name:
+        return name.strip()
+    if a.device == "mps":
+        try:
+            chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+            return f"{chip} GPU" if chip else "Apple GPU"
+        except Exception:
+            return "Apple GPU"
+    if a.device == "cuda" and torch is not None:
+        return torch.cuda.get_device_name(a.gpu)
+    return label
+
+
+def bench(a, hasher, label):
+    """--bench: hash a random header for a.bench seconds and print one shareable line (benchmarks page format)."""
+    name, secs = card_name(a, hasher, label), max(10.0, a.bench)
+    print(f"benchmarking {name} for {secs:.0f} s (batch {a.batch}); keep other GPU work closed...", flush=True)
+    prefix = os.urandom(76)
+    hasher.set_template(prefix)
+    for s in range(0, a.batch * 2, a.batch):                  # warm-up: compile, caches, clocks
+        hasher.search(prefix, s, a.batch, 0)
+    watts, stop = [], threading.Event()
+
+    def sample():
+        while not stop.wait(1):
+            w = gpu_watts(a, hasher)
+            if w is not None:
+                watts.append(w)
+    threading.Thread(target=sample, daemon=True).start()
+    n, start, t0 = 0, a.batch * 2, time.time()
+    last = t0
+    while time.time() - t0 < secs:
+        hasher.search(prefix, start, a.batch, 0)
+        n += a.batch
+        start += a.batch
+        if time.time() - last >= 10:
+            last = time.time()
+            print(f"  {n / (last - t0):,.0f} guesses/s so far", flush=True)
+    dt = time.time() - t0
+    stop.set()
+    rate = n / dt
+    w = watts[len(watts) // 4:] or watts                     # skip the ramp-up
+    power = f"{sum(w) / len(w):.0f} W measured" if w else "power: add your card's draw (W)"
+    engine = "CUDA" if label.startswith("CUDA") else "OpenCL" if label.startswith("OpenCL") else a.device
+    print(f"\nShbeeb benchmark: {name} | {rate:,.0f} guesses/s | {power} | {engine}, batch {a.batch}, {dt:.0f} s", flush=True)
+    print("Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks", flush=True)
+
+
 def pool_post(url, obj):
     """POST JSON to the pool, retrying while it's unreachable."""
     delay = 2
@@ -563,7 +628,7 @@ def pool_loop(a, hasher, label):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--address", required=True)
+    ap.add_argument("--address", help="your Shbeeb address (rewards go here); not needed with --bench")
     net = ap.add_mutually_exclusive_group()
     net.add_argument("--testnet4", action="store_true")
     net.add_argument("--regtest", action="store_true")
@@ -585,7 +650,11 @@ def main():
     ap.add_argument("--gpu", type=int, default=0, help="which graphics card to use with opencl/cuda (0 = first)")
     ap.add_argument("--stats-file", help="write speed and share counts here as JSON (for HiveOS and other monitors)")
     ap.add_argument("--report-every", type=int, default=60, help="seconds between speed reports (default 60)")
+    ap.add_argument("--bench", type=float, nargs="?", const=60, metavar="SECONDS",
+                    help="measure this card's speed (default 60 s) and print one line to share; no node or pool needed")
     a = ap.parse_args()
+    if not a.bench and not a.address:
+        ap.error("--address is required (or use --bench to only measure speed)")
 
     port = a.rpcport or (19743 if a.regtest else 19732 if a.testnet4 else 9732)
     if a.rpcuser:
@@ -599,7 +668,7 @@ def main():
                 return "Basic " + base64.b64encode(open(cookie).read().strip().encode()).decode()
             except OSError:
                 return ""
-    if not a.pool:
+    if not a.pool and not a.bench:
         node = Node(f"http://{a.rpchost}:{port}/", auth)
         payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
@@ -622,6 +691,8 @@ def main():
         print(f"device {a.device}: self-test passed (matches the ShbeebHash reference; tables made {where})", flush=True)
         label = a.device
 
+    if a.bench:
+        return bench(a, hasher, label)
     if a.pool:
         return pool_loop(a, hasher, label)
     found, extranonce, hashes, t0 = 0, 0, 0, time.time()

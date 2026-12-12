@@ -1219,7 +1219,8 @@ BENCH = [  # (card, maker, guesses/s, watts, power measured while mining?)
     ("M4 (10-core GPU)", "Apple", 70_000, 20, False),
     ("RX 580", "AMD", 65_000, 185, False),
 ]
-KWH = (0.10, 0.20)          # electricity prices shown, USD per kWh
+KWH = (0.10, 0.20)
+MINER_RAW = "https://raw.githubusercontent.com/shbeebsloan-cyber/shbeeb-chain/main/contrib/shbeeb/gpu_miner.py"          # electricity prices shown, USD per kWh
 
 
 @page_route("/benchmarks", refresh=True)
@@ -1237,6 +1238,13 @@ def page_benchmarks():
         rows.append(f'<tr><td><b>{html.escape(name)}</b> <span class=note>{maker}</span></td>'
                     f'<td class=num>{fmt_speed(g)}</td>'
                     f'<td class=num>{w} W{"" if drawn else "*"}</td><td class=num>{per_day:,.2f}</td>{cost}</tr>')
+    measure = ("<p><b>Mac or Linux</b></p>" + cmd(f"curl -fsSL {MINER_RAW} -o ~/shbeeb-node/miner/gpu_miner.py")
+               + cmd("~/shbeeb-node/venv/bin/python ~/shbeeb-node/miner/gpu_miner.py --bench")
+               + "<p><b>Windows</b> (PowerShell)</p>"
+               + cmd(f'Invoke-WebRequest {MINER_RAW} -OutFile "{WIN_HOME}\\miner\\gpu_miner.py"')
+               + cmd(f"{WIN_PY} {WIN_HOME}\\miner\\gpu_miner.py --bench")
+               + "<p class=note>NVIDIA cards report their own power draw. On AMD, Intel and Apple, add the card&rsquo;s "
+                 "power yourself (from your monitoring tool, or its rated power).</p>")
     body = f"""<h1 class=page>GPU benchmarks</h1>
 <section class=first><p>How fast graphics cards mine ShbeebHash with the standard miner, how many SHBC each
 would earn a day at today&rsquo;s network speed, and what the electricity for one SHBC costs. The network makes
@@ -1249,12 +1257,13 @@ settings; AMD and Apple: OpenCL), 60 seconds of hashing after its self-test. Pow
 mining; * marks rated power where no reading was taken (Apple: GPU only, approximate). Cards not listed haven&rsquo;t been
 measured yet.
 &ldquo;SHBC a day&rdquo; is an average: luck swings a lot, and the number changes with the network&rsquo;s speed.</p></section>
-<section><h2>Measure your own card</h2><p>The miner prints its speed every few seconds
-(&ldquo;guesses/s&rdquo;). Post your card, its speed and its power draw in the
-<a href="https://discord.gg/hmAFEsrgeq">Discord</a> and it can be added here.</p>
+<section><h2>Measure your own card</h2><p>Stop the miner first. Then get the newest miner and run its 60-second
+speed test: it needs no node and no pool, and prints one line at the end. Post that line in the
+<a href="https://discord.gg/hmAFEsrgeq">Discord</a> and your card goes on this page.</p>
+{measure}
 <p class=note>Electricity per SHBC is a cost floor for that card, not a price: it leaves out the hardware itself, and
 it is not a prediction of what SHBC trades for.</p></section>"""
-    return layout("GPU benchmarks", body, "/mine")
+    return layout("GPU benchmarks", body, "/mine", script=True)
 
 
 @page_route("/network", refresh=True)
@@ -1936,7 +1945,7 @@ LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
 # Pages with copy buttons may run this site's own /copy.js and nothing else.
 SCRIPT_CSP = DEFAULT_CSP + "; script-src 'self'"
-SCRIPT_PAGES = {"/mine"}
+SCRIPT_PAGES = {"/mine", "/benchmarks"}
 COPY_JS = b"""document.querySelectorAll("div.cmd").forEach(function (box) {
   var code = box.querySelector("code"), bar = document.createElement("div"), b = document.createElement("button");
   bar.className = "bar"; bar.appendChild(b);
