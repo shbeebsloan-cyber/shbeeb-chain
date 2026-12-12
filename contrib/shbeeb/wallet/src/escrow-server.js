@@ -34,7 +34,9 @@ const escrow = new Escrow({ seed: fs.readFileSync(SEED, 'utf8'), backends, nets,
   log: m => console.log(new Date().toISOString(), m) });
 
 const json = (res, code, body) => {
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+  // Connection: close — the coin site splices this connection through to us; kept alive, the next request on it
+  // (Cloudflare reuses origin connections) would reach the escrow instead of the wallet API.
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', Connection: 'close' });
   res.end(JSON.stringify(body, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
 };
 const hits = new Map();          // ip -> recent POST times
@@ -49,7 +51,7 @@ http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname.replace(/^.*?\/api\/e(?=\/)/, '');    // also under a site prefix (/coin/api/e/...)
-    if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type' }); return res.end(); }
+    if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', Connection: 'close' }); return res.end(); }
     let body = {};
     if (req.method === 'POST') {
       const ip = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
