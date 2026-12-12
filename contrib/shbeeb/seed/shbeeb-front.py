@@ -1215,6 +1215,7 @@ BENCH = [  # (card, maker, guesses/s, watts, power measured while mining?)
     ("RTX 5090", "NVIDIA", 2_383_920, 557, True),
     ("RTX 4090", "NVIDIA", 1_534_314, 351, True),
     ("RTX A4000", "NVIDIA", 433_337, 138, True),
+    ("RTX 3060", "NVIDIA", 300_000, 170, False),
     ("L4", "NVIDIA", 263_000, 72, False),
     ("M4 (10-core GPU)", "Apple", 70_000, 20, False),
     ("RX 580", "AMD", 65_000, 185, False),
