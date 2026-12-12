@@ -1,0 +1,3 @@
+GSPC Exchange listing verification for Shbeeb Coin (SHBC)
+Application code: #list_mxkykkmhiyhc
+Contact: listings@shbeebcoin.com
