@@ -1868,6 +1868,7 @@ async def proxy_to(target, data, reader, writer):
 BASE = contextvars.ContextVar("BASE", default="")
 PAGE_PATH = contextvars.ContextVar("PAGE_PATH", default="/")
 COIN_SITE = "https://shbeebcoin.com"
+ESCROW_UPSTREAM = os.environ.get("SHBEEB_ESCROW", "127.0.0.1:8098")
 BRAND_FILES = {"/og.png": "og.png", "/favicon.png": "favicon.png", "/favicon.ico": "favicon.png",
                "/apple-touch-icon.png": "apple-touch-icon.png"}
 INDEXNOW_KEY = "1389f5978f911cf4136d1183a5351a5e"
@@ -1964,6 +1965,9 @@ async def serve_http(first, reader, writer):
             path = path[len(base):] or "/"
     if path.startswith("/api/w/"):
         await serve_wallet_api(method, path, data, reader, writer)
+        return
+    if path.startswith("/api/e/"):      # escrow trades (wallet/ESCROW.md), a separate service
+        await proxy_to(ESCROW_UPSTREAM, data, reader, writer)
         return
     if path in ("/wallet", "/wallet/") or path[8:] in WALLET_FILES and path.startswith("/wallet/"):
         if path == "/wallet":

@@ -1,0 +1,18 @@
+[Unit]
+Description=Shbeeb escrow trades (wallet/ESCROW.md): holds deposits and pays both sides; API on 127.0.0.1:8098
+After=network.target shbeeb-front.service
+
+[Service]
+User=shbeeb-escrow
+Environment=ESCROW_DIR=/var/lib/shbeeb-escrow ESCROW_PORT=8098 ESCROW_NET=main SHBC_API=https://shbeebcoin.com
+ExecStart=/usr/bin/node /opt/shbeeb-escrow/escrow.mjs
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/shbeeb-escrow
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

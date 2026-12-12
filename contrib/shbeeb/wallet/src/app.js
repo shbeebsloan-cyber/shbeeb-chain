@@ -225,8 +225,8 @@ async function tickSwaps() {
   if (S.view === 'exchange') softRender();
 }
 function startTimers() {
-  refreshBalances(); refreshOffers(); tickSwaps(); refreshPrices(); refreshHistory();
-  S.timers.push(setInterval(refreshHistory, 15_000), setInterval(refreshBalances, 60_000), setInterval(refreshOffers, 30_000), setInterval(tickSwaps, 30_000),
+  refreshBalances(); refreshOffers(); tickSwaps(); refreshPrices(); refreshHistory(); refreshEscrow();
+  S.timers.push(setInterval(refreshHistory, 15_000), setInterval(refreshBalances, 60_000), setInterval(refreshOffers, 30_000), setInterval(tickSwaps, 30_000), setInterval(refreshEscrow, 30_000),
     setInterval(refreshPrices, 120_000));
 }
 
@@ -493,7 +493,7 @@ function exchangeView() {
   const open = openPairs(cfg);
   if (!open.includes(S.pair)) S.pair = open[0];
   const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Exchange'),
-    h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshOffers(); await tickSwaps(); }) }, 'Refresh')));
+    h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshOffers(); await tickSwaps(); await refreshEscrow(); }) }, 'Refresh')));
   wrap.append(h('p', { class: 'muted' }, 'Trade SHBC directly with other people using atomic swaps. Both sides lock their coins with the same secret: either both payments happen, or everyone gets their coins back. No company holds your coins, and there are no fees beyond normal network fees.'));
   if (S.panel) wrap.append(S.panel);
   wrap.append(priceChart());
@@ -533,6 +533,7 @@ function exchangeView() {
       card(h('h3', {}, 'People selling SHBC'), h('p', { class: 'muted small' }, `You pay ${SYMBOL[c]}, you get SHBC.`), table(asks, 0)),
       card(h('h3', {}, 'People buying SHBC'), h('p', { class: 'muted small' }, `You pay SHBC, you get ${SYMBOL[c]}.`), table(bids, 1))));
     if (S.offersError) wrap.append(h('div', { class: 'err' }, 'Could not load offers: ' + S.offersError));
+    if (ESCROW_COINS.includes(c) && S.escrowOrders) wrap.append(escrowCard(c));
     wrap.append(makeOfferCard(c));
   }
   wrap.append(mySwapsCard());
@@ -954,3 +955,138 @@ function pasteNodeKey() {
 }
 
 render();
+
+// ------------------------------------------------------------------ escrow trades (ESCROW.md)
+// The coin site holds both deposits and pays both sides, so nobody has to keep the wallet open. Tokens that cancel
+// an order are kept here, per wallet, like swap secrets.
+const ESCROW_COINS = ['btc', 'ltc'];
+const ESCROW_STATUS = {
+  funding: ['Waiting for the deposit', 'Your wallet sent the coins; the order is listed once they have enough confirmations.'],
+  open: ['Listed', 'Your coins are held by the escrow. You can close the wallet: the trade completes without you.'],
+  reserved: ['Someone is paying', 'A buyer has 60 minutes to pay. If they don’t, the order is listed again.'],
+  paying: ['Paying out', 'Both sides are in; the escrow is sending the coins.'],
+  done: ['Done', 'Both sides were paid.'],
+  cancelling: ['Refunding', 'Your coins are on their way back.'],
+  refunded: ['Refunded', 'The order closed and your coins were sent back.'],
+  paid: ['Done', 'You were paid.'],
+  expired: ['Timed out', 'Your payment didn’t arrive in time; anything you sent is returned.'],
+};
+const escrowApi = () => settings().shbcApi.replace(/\/+$/, '') + '/api/e';
+async function ej(path, body) {
+  const r = await fetch(escrowApi() + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const t = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(t.error || `HTTP ${r.status}`);
+  return t;
+}
+const escKey = () => `${S.wallets.shbc.account.address}.escrow`;
+const myEscrow = () => store.get(escKey()) || [];
+const saveEscrow = list => store.set(escKey(), list);
+const updEscrow = (id, patch) => saveEscrow(myEscrow().map(x => (x.id === id ? { ...x, ...patch } : x)));
+const ESCROW_FINAL = ['done', 'refunded', 'paid', 'expired'];
+
+async function refreshEscrow() {
+  if (!S.wallets) return;
+  try { S.escrowOrders = (await ej('/orders')).orders; S.escrowError = null; }
+  catch (e) { S.escrowError = e.message; }
+  for (const x of myEscrow().filter(x => !ESCROW_FINAL.includes(x.status))) {
+    try {
+      const r = await ej(x.kind === 'order' ? `/orders/${x.id}` : `/takes/${x.id}`);
+      updEscrow(x.id, { status: r.status, payouts: r.payouts || x.payouts });
+    } catch { /* try again next time */ }
+  }
+  if (S.view === 'exchange') softRender();
+}
+
+/** Send this trade's deposit from the wallet (exact amount; the network fee is on top). */
+async function payEscrow(x) {
+  const t = await S.wallets[x.deposit.coin].send(x.deposit.address, BigInt(x.deposit.amount));
+  updEscrow(x.id, { paid: t.txid });
+  return t;
+}
+
+function escrowCard(c) {
+  const mine = new Set(myEscrow().map(x => (x.kind === 'order' ? x.id : x.order)));
+  const list = (S.escrowOrders || []).filter(o => o.coin === c);
+  const price = o => Number(o.other) / UNITS[c] / (Number(o.shbc) / 1e8);
+  const rows = list.sort((a, b) => price(a) - price(b)).map(o => {
+    const gives = o.side === 0 ? c : 'shbc', gets = o.side === 0 ? 'shbc' : c;
+    const btn = mine.has(o.id) ? h('span', { class: 'pill' }, 'yours')
+      : h('button', { class: 'btn small ' + (o.side === 0 ? 'buy' : 'sell'), onclick: () => confirmEscrowTake(o) }, o.side === 0 ? 'Buy' : 'Sell');
+    return h('tr', {}, h('td', {}, o.side === 0 ? 'Selling' : 'Buying'), h('td', {}, `${fmtUnits('shbc', o.shbc)} SHBC`),
+      h('td', {}, `${fmtUnits(c, o.other)} ${SYMBOL[c]}`), h('td', {}, Number(price(o).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 })),
+      h('td', {}, timeLeft(o.expires)), h('td', {}, btn), h('td', { class: 'muted small' }, `you pay ${SYMBOL[gives]}, get ${SYMBOL[gets]}`));
+  });
+  const side = h('select', { class: 'inp' }, h('option', { value: '0' }, 'Sell SHBC'), h('option', { value: '1' }, 'Buy SHBC'));
+  const shbc = h('input', { class: 'inp', placeholder: 'SHBC amount', inputmode: 'decimal' });
+  const other = h('input', { class: 'inp', placeholder: `${SYMBOL[c]} amount`, inputmode: 'decimal' });
+  const hours = h('select', { class: 'inp' }, [6, 24, 72, 168].map(n => h('option', { value: n, selected: n === 24 }, n < 48 ? `${n} hours` : `${n / 24} days`)));
+  const err = h('div', { class: 'err' });
+  const go = h('button', { class: 'btn primary' }, 'Review escrow offer');
+  go.onclick = () => {
+    err.textContent = '';
+    try {
+      const s = Number(side.value), a = toUnits('shbc', shbc.value), b = toUnits(c, other.value);
+      if (!(a > 0n) || !(b > 0n)) throw new Error('Enter both amounts');
+      const gives = s === 0 ? 'shbc' : c, gets = s === 0 ? c : 'shbc', amt = s === 0 ? a : b;
+      if (S.balances[gives] != null && amt > S.balances[gives]) throw new Error(`You need ${fmtUnits(gives, amt)} ${SYMBOL[gives]} available`);
+      const post = h('button', { class: 'btn primary' }, `Send ${fmtUnits(gives, amt)} ${SYMBOL[gives]} to escrow`);
+      post.onclick = () => busy(post, async () => {
+        const r = await ej('/orders', { side: s, coin: c, shbc: String(a), other: String(b), hours: Number(hours.value),
+          payout: S.wallets[gets].account.address, refund: S.wallets[gives].account.address });
+        const x = { kind: 'order', id: r.id, token: r.token, side: s, coin: c, shbc: String(a), other: String(b), deposit: r.deposit, status: r.status, created: Date.now() };
+        saveEscrow([x, ...myEscrow()]);
+        await payEscrow(x);
+        toast('Sent to escrow. The order is listed once the deposit confirms; you can close the wallet.');
+        S.panel = null; render(); refreshEscrow();
+      });
+      setPanel(card(h('h2', {}, 'Confirm escrow offer'),
+        h('div', { class: 'big-amt' }, `${s === 0 ? 'Sell' : 'Buy'} ${fmtUnits('shbc', a)} SHBC for ${fmtUnits(c, b)} ${SYMBOL[c]}`),
+        h('ul', { class: 'explain' },
+          h('li', {}, `Your wallet sends ${fmtUnits(gives, amt)} ${SYMBOL[gives]} to the escrow now (plus the normal network fee).`),
+          h('li', {}, `When someone pays, the escrow sends you the ${SYMBOL[gets]} (minus its network fee). You don’t need to keep the wallet open.`),
+          h('li', {}, 'You can cancel while nobody is paying; your coins come back. Unsold orders are refunded when they expire.'),
+          h('li', {}, 'The coin site holds your coins while the order is open: only use escrow for amounts you are comfortable with.')),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), post)));
+    } catch (e) { err.textContent = e.message; }
+  };
+  const my = myEscrow().filter(x => x.coin === c).slice(0, 10).map(x => {
+    const [label, help] = ESCROW_STATUS[x.status] || [x.status, ''];
+    const acts = [];
+    if (!x.paid && ['funding'].includes(x.status)) acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await payEscrow(x); render(); }) }, 'Send deposit'));
+    if (x.kind === 'order' && ['funding', 'open'].includes(x.status))
+      acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await ej(`/orders/${x.id}/cancel`, { token: x.token }); toast('Cancelled: your coins are on their way back.'); refreshEscrow(); }) }, 'Cancel'));
+    return h('div', { class: 'swap' },
+      h('div', {}, h('b', {}, `${x.kind === 'order' ? (x.side === 0 ? 'Sell' : 'Buy') : (x.side === 0 ? 'Buy' : 'Sell')} ${fmtUnits('shbc', x.shbc)} SHBC for ${fmtUnits(c, x.other)} ${SYMBOL[c]}`),
+        h('div', { class: 'muted small' }, `${x.kind === 'order' ? 'Your escrow offer' : 'You took an escrow offer'} · ${new Date(x.created).toLocaleString()}`)),
+      h('div', {}, h('span', { class: `status st-${x.status}`, title: help }, label), h('div', { class: 'muted small' }, help)), ...acts);
+  });
+  return card(h('h3', {}, `Escrow: SHBC / ${SYMBOL[c]}, no need to stay online`),
+    h('p', { class: 'muted small' }, 'The coin site holds both deposits and pays both sides as soon as they are in. Simpler than a swap, but you trust the site with your coins while the order is open.'),
+    rows.length ? h('table', { class: 'book' }, h('tr', {}, h('th', {}), h('th', {}, 'SHBC'), h('th', {}, SYMBOL[c]), h('th', {}, `Price (${SYMBOL[c]} per SHBC)`), h('th', {}, 'Expires'), h('th', {}), h('th', {})), rows)
+      : h('p', { class: 'muted small' }, `No escrow offers for ${SYMBOL[c]} right now.`),
+    h('div', { class: 'form4' }, side, shbc, h('span', { class: 'for' }, 'for'), other),
+    h('div', { class: 'row' }, h('label', {}, 'Valid for'), hours), err, go,
+    my.length ? h('div', {}, h('h4', {}, 'My escrow trades'), ...my) : null);
+}
+
+function confirmEscrowTake(o) {
+  const c = o.coin, gives = o.side === 0 ? c : 'shbc', gets = o.side === 0 ? 'shbc' : c;
+  const payAmt = gives === 'shbc' ? o.shbc : o.other, getAmt = gets === 'shbc' ? o.shbc : o.other;
+  const go = h('button', { class: 'btn primary' }, `Pay ${fmtUnits(gives, payAmt)} ${SYMBOL[gives]}`);
+  go.onclick = () => busy(go, async () => {
+    if (S.balances[gives] != null && BigInt(payAmt) > S.balances[gives]) throw new Error(`You need ${fmtUnits(gives, payAmt)} ${SYMBOL[gives]} available`);
+    const r = await ej(`/orders/${o.id}/take`, { payout: S.wallets[gets].account.address, refund: S.wallets[gives].account.address });
+    const x = { kind: 'take', id: r.id, order: o.id, token: r.token, side: o.side, coin: c, shbc: o.shbc, other: o.other, deposit: r.deposit, expires: r.expires, status: r.status, created: Date.now() };
+    saveEscrow([x, ...myEscrow()]);
+    await payEscrow(x);
+    toast(`Paid. You get ${fmtUnits(gets, getAmt)} ${SYMBOL[gets]} once your payment confirms; you can close the wallet.`);
+    S.panel = null; render(); refreshEscrow();
+  });
+  setPanel(card(h('h2', {}, 'Confirm escrow trade'),
+    h('div', { class: 'big-amt' }, `Pay ${fmtUnits(gives, payAmt)} ${SYMBOL[gives]} → get ${fmtUnits(gets, getAmt)} ${SYMBOL[gets]}`),
+    h('ul', { class: 'explain' },
+      h('li', {}, 'The seller’s coins are already held by the escrow.'),
+      h('li', {}, `Your wallet pays the escrow now; you have 60 minutes. Once your payment confirms, the escrow sends you the ${SYMBOL[gets]} (minus its network fee).`),
+      h('li', {}, 'If your payment arrives late or is short, it is sent back to you.')),
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), go)));
+}
