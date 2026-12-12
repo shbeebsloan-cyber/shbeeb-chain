@@ -79,6 +79,7 @@ export class SwapEngine {
   /** side 0: sell `shbc` sats for `other` units of `chain`; side 1: buy. */
   async makeOffer({ side, chain, shbc, other, hours = 24 }) {
     this.adapter(chain);
+    await this._checkClock();
     const expires = this.now() + hours * HOUR;
     const msg = encodeOffer({ side, chain, shbc, other, expires, makerPub: this.shbc.account.pub, makerOther: this.adapter(chain).id() });
     const t = await this.shbc.build([{ script: opReturn(msg), amount: 0n }, { script: this.shbc.script, amount: OFFER_TICKET }]);
@@ -106,6 +107,22 @@ export class SwapEngine {
     return lock.confs != null ? lock.confs >= need : !!lock.confirmed;
   }
 
+  /** Swap lock times come from this computer's clock: refuse to act when it disagrees with the chain. A clock that is
+   *  hours slow makes locks that expire too soon (the other side could refund before we claim). */
+  async _checkClock() {
+    if (typeof this.api.tip !== 'function') return;   // test doubles without a chain clock
+    const tip = await this.api.tip();
+    const mt = Number(tip?.mediantime);
+    if (!mt) return;
+    const now = this.now();
+    // Only a slow clock is dangerous; a fast one (or a stalled chain) just makes locks longer and claims more cautious.
+    if (now < mt - 30 * 60) {
+      const off = Math.round((mt - now) / 360) / 10;
+      throw new Error(`This computer's clock is ${off} hours behind the network. ` +
+        'Set the date and time to automatic, then reopen the wallet. No swap steps were taken.');
+    }
+  }
+
   _ticket(s) { return { txid: s.offer.txid, vout: 1, amount: OFFER_TICKET, script: this.shbc.script }; }
 
   async _makerTick(s) {
@@ -124,18 +141,43 @@ export class SwapEngine {
         // the taker's coins are locked for us: lock ours, shorter
         const T2 = Math.min(now + this.timing.makerLock, take.locktime - (this.timing.minTakerLeft - this.timing.makerLock));
         const fill = encodeFill({ offer: o.txid, take: take.txid, locktime: T2 });
-        let mine;
-        if (r.makerPays === 'shbc') {
-          mine = await this.shbcAdapter.lock({ hash, claimer: hex.decode(take.taker_pub), locktime: T2, amount: BigInt(o.shbc), message: fill, include: [this._ticket(s)] });
-        } else {
-          mine = await this.adapter(o.chain).lock({ hash, claimer: hex.decode(take.taker_other), locktime: T2, amount: BigInt(o.other) });
-          const t = await this.shbc.build([{ script: opReturn(fill), amount: 0n }], { include: [this._ticket(s)] });
-          await this.api.broadcast(t.hex);
-        }
+        // Paying SHBC, lock and fill message are one transaction: build it first, so an empty wallet locks nothing.
+        // Paying another coin, the fill message is a separate SHBC transaction: make sure it can be paid for first.
+        const built = r.makerPays === 'shbc'
+          ? await this.shbc.lock({ hash, claimPub: hex.decode(take.taker_pub), locktime: T2, amount: BigInt(o.shbc), message: fill, include: [this._ticket(s)] })
+          : await this.shbc.build([{ script: opReturn(fill), amount: 0n }], { include: [this._ticket(s)] });
+        // Saved before our coins move: T2 is part of our lock's script, so without it a lock whose confirmation got lost
+        // could be neither found nor refunded, and the next tick would lock a second time.
+        this._update(s.id, { status: 'filling', take, T2, fillStarted: now });
+        const mine = r.makerPays === 'shbc'
+          ? { txid: await this._broadcastOrReopen(s.id, built), ref: hex.decode(built.txid) }
+          : await this.adapter(o.chain).lock({ hash, claimer: hex.decode(take.taker_other), locktime: T2, amount: BigInt(o.other) })
+            .catch(e => {   // a wallet that can't pay is refused before anything is sent: nothing locked, back to 'open'
+              if (/^Not enough |insufficient funds/i.test(e.message)) this._update(s.id, { status: 'open', take: null, T2: null, fillStarted: null });
+              throw e;
+            });
         this.log(`Offer ${o.txid.slice(0, 12)}… taken: locked our side (${mine.txid?.slice(0, 12) ?? 'ok'}…)`);
-        return this._update(s.id, { status: 'filled', take, T2, lockRef: hex.encode(mine.ref) });
+        const rec = this._update(s.id, { lockRef: hex.encode(mine.ref), fillPosted: r.makerPays === 'shbc' });
+        return r.makerPays === 'shbc' ? this._update(s.id, { status: 'filled' }) : this._postFill(rec);
       }
       if (o.expires < now && !st.takes.length) return this._update(s.id, { status: 'expired' });
+      return s;
+    }
+    if (s.status === 'filling') {
+      // Our lock went out (or may have) but wasn't fully recorded. Never lock again: find it, finish, or give up.
+      const take = s.take, hash = hex.decode(take.hash), mineAd = this.adapter(r.makerPays);
+      const myLock = r.makerPays === 'shbc'
+        ? await mineAd.find({ hash, claimer: hex.decode(take.taker_pub), refunder: this.shbc.account.pub, locktime: s.T2 })
+        : await mineAd.find({ hash, claimer: hex.decode(take.taker_other), refunder: mineAd.id(), locktime: s.T2, amount: o.other, ref: s.lockRef ? hex.decode(s.lockRef) : undefined });
+      if (myLock) {
+        if (r.makerPays === 'shbc' || s.fillPosted) return this._update(s.id, { status: 'filled' });
+        if (now < s.T2 - this.timing.claimMargin) return this._postFill(s);
+        return this._update(s.id, { status: 'filled' });   // too late for the taker to act: just refund ours after T2
+      }
+      if (now > s.fillStarted + HOUR && !s.lockRef) {
+        this.log(`Swap ${o.txid.slice(0, 12)}…: our lock never showed up, so nothing was locked; the taker gets a refund`);
+        return this._update(s.id, { status: 'cancelled' });
+      }
       return s;
     }
     if (s.status === 'filled') {
@@ -167,40 +209,92 @@ export class SwapEngine {
     return s;
   }
 
+  /** Broadcast our SHBC lock; if the node rejected it and doesn't have it, nothing was locked: back to 'open'. */
+  async _broadcastOrReopen(id, built) {
+    try {
+      return await this.api.broadcast(built.hex);
+    } catch (e) {
+      let known = true;
+      try { known = !!(await this.api.tx(built.txid)); } catch { known = false; }
+      if (!known) this._update(id, { status: 'open', take: null, T2: null, fillStarted: null });
+      throw e;
+    }
+  }
+
+  /** Post the fill message for a maker whose other-coin lock is out; retried from 'filling' if it fails. */
+  async _postFill(s) {
+    const o = s.offer;
+    try {
+      const t = await this.shbc.build([{ script: opReturn(encodeFill({ offer: o.txid, take: s.take.txid, locktime: s.T2 })), amount: 0n }],
+        { include: [this._ticket(s)] });
+      await this.api.broadcast(t.hex);
+      return this._update(s.id, { status: 'filled', fillPosted: true, postError: null });
+    } catch (e) {
+      this.log(`Swap ${o.txid.slice(0, 12)}…: couldn't post the fill message yet (${e.message}); will retry`);
+      return this._update(s.id, { status: 'filling', postError: e.message });
+    }
+  }
+
   // ------------------------------------------------------------------ taker
   async take(offer) {
     const now = this.now();
     if (offer.pending_takes) throw new Error('Someone is already taking this offer');
     if (offer.expires < now + HOUR) throw new Error('This offer is about to expire');
     if (offer.maker_pub === hex.encode(this.shbc.account.pub)) throw new Error('That is your own offer');
+    await this._checkClock();
     const r = roles(offer);
     const secret = globalThis.crypto.getRandomValues(new Uint8Array(32));
     const hash = sha256(secret);
     const T1 = now + this.timing.takerLock;
     const other = this.adapter(offer.chain);
     const base = { offer: offer.txid, hash, locktime: T1, takerPub: this.shbc.account.pub, takerOther: other.id() };
-    let takeTxid, lockRef = null;
-    if (r.takerPays === 'shbc') {
-      const lk = await this.shbcAdapter.lock({ hash, claimer: hex.decode(offer.maker_pub), locktime: T1, amount: BigInt(offer.shbc), message: encodeTake(base) });
-      takeTxid = lk.txid;
-    } else {
-      const lk = await other.lock({ hash, claimer: hex.decode(offer.maker_other), locktime: T1, amount: BigInt(offer.other) });
-      lockRef = hex.encode(lk.ref);
-      const t = await this.shbc.build([{ script: opReturn(encodeTake({ ...base, lockRef: lk.ref })), amount: 0n }]);
-      takeTxid = await this.api.broadcast(t.hex);
-    }
-    const rec = { id: offer.txid, role: 'taker', status: 'taken', offer, take: takeTxid, lockRef, secret: hex.encode(secret),
+    // The secret is the only way to rebuild our lock's script, so it is saved before any coins move: a take that dies
+    // halfway (no SHBC for the trade message, a network error, a closed tab) can still be refunded after T1.
+    const rec = { id: offer.txid, role: 'taker', status: 'taken', offer, take: null, lockRef: null, secret: hex.encode(secret),
       hash: hex.encode(hash), T1, created: now };
+    if (r.takerPays === 'shbc') {   // lock and trade message are one transaction: build it, save, then broadcast
+      const t = await this.shbc.lock({ hash, claimPub: hex.decode(offer.maker_pub), locktime: T1, amount: BigInt(offer.shbc), message: encodeTake(base) });
+      this._save([...this.swaps().filter(x => x.id !== offer.txid), { ...rec, lockTxid: t.txid }]);
+      const take = await this.api.broadcast(t.hex);
+      return this._update(offer.txid, { take });
+    }
+    // Paying another coin: the trade message is a separate SHBC transaction, so check it can be paid for before locking.
+    try {
+      await this.shbc.build([{ script: opReturn(encodeTake({ ...base, lockRef: new Uint8Array(32) })), amount: 0n }]);
+    } catch (e) {
+      throw new Error(`You need a little SHBC (about 0.0001) to post the trade message before locking your ${r.takerPays.toUpperCase()}. ` +
+        `Nothing was locked. (${e.message})`);
+    }
     this._save([...this.swaps().filter(x => x.id !== offer.txid), rec]);
+    const lk = await other.lock({ hash, claimer: hex.decode(offer.maker_other), locktime: T1, amount: BigInt(offer.other) });
+    this._update(offer.txid, { lockRef: hex.encode(lk.ref) });
     this.log(`Took offer ${offer.txid.slice(0, 12)}…: our ${r.takerPays.toUpperCase()} is locked until the maker answers`);
-    return rec;
+    return this._postTake(this.swaps().find(x => x.id === offer.txid));
+  }
+
+  /** Post the trade message for a taker whose coins are locked; kept for retry (and refund after T1) if it fails. */
+  async _postTake(s) {
+    const o = s.offer;
+    const base = { offer: o.txid, hash: hex.decode(s.hash), locktime: s.T1, takerPub: this.shbc.account.pub,
+      takerOther: this.adapter(roles(o).takerPays).id(), lockRef: hex.decode(s.lockRef) };
+    try {
+      const t = await this.shbc.build([{ script: opReturn(encodeTake(base)), amount: 0n }]);
+      const take = await this.api.broadcast(t.hex);
+      return this._update(s.id, { take, postError: null });
+    } catch (e) {
+      this.log(`Swap ${o.txid.slice(0, 12)}…: couldn't post the trade message yet (${e.message}); will retry, or refund after ` +
+        `${new Date(s.T1 * 1000).toLocaleString()}`);
+      return this._update(s.id, { postError: e.message });
+    }
   }
 
   async _takerTick(s) {
     const now = this.now();
     const o = s.offer, r = roles(o), hash = hex.decode(s.hash);
+    if (!s.take && s.lockRef && now < s.T1 - this.timing.minTakerLeft) s = await this._postTake(s);
     const st = await this.api.swap(s.id);
-    const fill = st.fill && st.fill.take === s.take ? st.fill : null;
+    const myTake = s.take || s.lockTxid;   // paying SHBC, the lock transaction is the trade message
+    const fill = myTake && st.fill && st.fill.take === myTake ? st.fill : null;
     if (fill) {
       const ad = this.adapter(r.makerPays);
       const lock = r.makerPays === 'shbc'
@@ -223,7 +317,7 @@ export class SwapEngine {
     if (now > s.T1) {
       const ad = this.adapter(r.takerPays);
       const mine = r.takerPays === 'shbc'
-        ? await ad.find({ hash, claimer: hex.decode(o.maker_pub), refunder: this.shbc.account.pub, locktime: s.T1, ref: hex.decode(s.take) })
+        ? await ad.find({ hash, claimer: hex.decode(o.maker_pub), refunder: this.shbc.account.pub, locktime: s.T1, ref: (s.take || s.lockTxid) ? hex.decode(s.take || s.lockTxid) : undefined })
         : await ad.find({ hash, claimer: hex.decode(o.maker_other), refunder: ad.id(), locktime: s.T1, amount: o.other, ref: s.lockRef ? hex.decode(s.lockRef) : undefined });
       if (mine && !mine.spent) {
         try {
@@ -232,14 +326,18 @@ export class SwapEngine {
           return this._update(s.id, { status: 'refunded' });
         } catch (e) { this.log(`Refund not possible yet: ${e.message}`); }
       }
+      if (!mine && !s.take && !s.lockRef) return this._update(s.id, { status: 'cancelled' });   // nothing was ever locked
     }
     return s;
   }
 
   /** Move every unfinished swap forward. Call every ~20 s while the wallet is open. */
   async tick() {
+    if (this.swaps().some(s => ['open', 'filling', 'filled', 'taken'].includes(s.status))) {
+      try { await this._checkClock(); } catch (e) { this.log(e.message); return this.swaps(); }
+    }
     for (const s of this.swaps()) {
-      if (!['open', 'filled', 'taken'].includes(s.status)) continue;
+      if (!['open', 'filling', 'filled', 'taken'].includes(s.status)) continue;
       try {
         if (s.role === 'maker') await this._makerTick(s); else await this._takerTick(s);
       } catch (e) { this.log(`Swap ${s.id.slice(0, 12)}…: ${e.message}`); }

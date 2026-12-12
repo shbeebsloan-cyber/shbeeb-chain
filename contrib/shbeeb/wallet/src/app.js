@@ -219,7 +219,7 @@ async function refreshOffers() {
 }
 async function tickSwaps() {
   if (!S.engine) return;
-  const active = S.engine.swaps().some(s => ['open', 'filled', 'taken'].includes(s.status));
+  const active = S.engine.swaps().some(s => ['open', 'filling', 'filled', 'taken'].includes(s.status));
   if (!active) return;
   try { await S.engine.tick(); } catch (e) { S.logs.unshift({ t: Date.now(), m: e.message }); }
   if (S.view === 'exchange') softRender();
@@ -478,12 +478,13 @@ const tradable = (c, cfg = settings()) => c === 'btc' || c === 'ltc' || (['eth',
 const openPairs = (cfg = settings()) => PAIRS.filter(c => tradable(c, cfg));
 const STATUS = {
   open: ['Waiting for a taker', 'Your offer is in the book. Keep the wallet open so it can answer when someone takes it.'],
+  filling: ['Locking your side', 'A taker locked their coins and your wallet is locking yours. Keep the wallet open.'],
   filled: ['Locked both sides', 'You answered a taker and locked your side. Waiting for them to claim, which lets you claim theirs.'],
   taken: ['Waiting for the maker', 'Your coins are locked. The maker locks theirs next; then your wallet claims automatically.'],
   complete: ['Complete', 'Both sides were paid.'],
   refunded: ['Refunded', 'The other side never finished, so your locked coins came back to you.'],
   expired: ['Expired', 'Nobody took the offer before it expired.'],
-  cancelled: ['Cancelled', 'You withdrew the offer.'],
+  cancelled: ['Cancelled', 'The offer was withdrawn, or the trade stopped before any coins were locked.'],
 };
 
 function exchangeView() {
