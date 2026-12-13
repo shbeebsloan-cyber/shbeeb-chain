@@ -4,12 +4,16 @@
 
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
+> **Node upgrade [v0.2.0](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.0):** if you run your own
+> node (solo mining, training or a node wallet), install it before the network finishes tok-t2 (around block 15,000 at
+> the earliest). Older nodes split off from the network at that point. Pool miners don't need to do anything.
+
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).
 - **Proof of training.** Every 60 blocks, trainers train a shared small language model on a fixed text. Randomly
   chosen checkers replay slices of the work, and accepted trainers earn 25% of the next round's block rewards.
   From block 3,600, every accepted trainer's work is averaged into the next model; from block 4,800 the network
-  trains transformers (tok-t1, ~17M weights, then tok-t2, ~126M, from block 6,000).
+  trains transformers (tok-t1, ~17M weights, then tok-t2, ~126M, from block 6,000, then tok-t3, ~319M, from block 7,200).
 - **Bitcoin's rules otherwise:** 21,000,000 max supply, 10 SHBC block reward halving every 1,050,000 blocks,
   2-minute blocks with ASERT difficulty, and SegWit and Taproot from block 1.
 
