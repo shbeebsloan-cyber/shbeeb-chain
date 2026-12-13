@@ -46,6 +46,8 @@ FEE_PCT = 2
 WINDOW = 2                     # PPLNS window = this many blocks' worth of expected guesses
 SHARE_SECONDS = 10             # vardiff aims for one share per worker this often
 MIN_GUESSES, START_GUESSES = 256, 16384
+RETARGET_SECONDS = 30           # vardiff changes a worker's share size at most this often
+VARDIFF_STEP = 16               # ... and by at most this factor each time
 MAX_OUTPUTS = 100              # miners paid per public block
 DUST = 10_000                  # sats; smaller PPLNS shares are dropped (their weight goes to the others)
 JOB_TTL = 600
@@ -158,7 +160,7 @@ class Pool:
         """)
         self.tpl, self.tpl_time, self.extranonce = None, 0, int(time.time()) << 20
         self.jobs, self.seen = {}, set()
-        self.vardiff = {}                 # (address, worker) -> [guesses, [share times]]
+        self.vardiff = {}                 # (address, worker) -> {"g": guesses/share, "times": [share times], "at": last retarget}
         self.scripts = {}                 # address -> script bytes
         self.window_cache = (0, None)
 
@@ -222,18 +224,27 @@ class Pool:
         return outs
 
     # work
-    def guesses_for(self, key):
-        g, times = self.vardiff.setdefault(key, [START_GUESSES, []])
+    def guesses_for(self, key, cap):
+        """Share size for a worker. Retargets at most once per RETARGET_SECONDS, by at most VARDIFF_STEP either way,
+        and never above one block's worth: retargeting on every work request compounded and pushed fast miners to
+        block difficulty, so they only sent a share when they found a block and showed ~0 speed in between."""
         now = time.time()
-        recent = [t for t in times if now - t < 120]
-        if len(recent) >= 4:
-            rate = len(recent) / max(now - recent[0], 1)               # shares per second
-            g = g * (rate * SHARE_SECONDS) if rate * SHARE_SECONDS > 2 or rate * SHARE_SECONDS < 0.5 else g
-        elif times and now - times[-1] > 6 * SHARE_SECONDS:
-            g = g / 4                                                  # too hard: no share for a while
-        g = max(MIN_GUESSES, g)
-        self.vardiff[key] = [g, recent]
-        return g
+        st = self.vardiff.get(key)
+        if st is None:                      # new worker name: start from the address's latest size, not from scratch
+            known = [v["g"] for (a, _), v in self.vardiff.items() if a == key[0]]
+            st = self.vardiff[key] = {"g": max(known) if known else START_GUESSES, "times": [], "at": now}
+        st["times"] = [t for t in st["times"] if now - t < 120]
+        if now - st["at"] >= RETARGET_SECONDS:
+            recent = [t for t in st["times"] if t > st["at"]]
+            if len(recent) >= 4:
+                per_target = len(recent) / max(now - st["at"], 1) * SHARE_SECONDS     # shares per SHARE_SECONDS
+                if per_target > 2 or per_target < 0.5:
+                    st["g"] *= min(max(per_target, 1 / VARDIFF_STEP), VARDIFF_STEP)
+            elif now - max(st["times"][-1] if st["times"] else 0, st["at"]) > 6 * SHARE_SECONDS:
+                st["g"] /= 4                                                      # too hard: no share for a while
+            st["at"] = now
+        st["g"] = min(max(MIN_GUESSES, st["g"]), cap)
+        return st["g"]
 
     def work(self, address, worker, mode):
         if mode not in ("solo", "public"):
@@ -250,7 +261,7 @@ class Pool:
         with self.lock:
             self.extranonce += 1
             en = self.extranonce
-            g = min(self.guesses_for((address, worker)), block_guesses)
+            g = self.guesses_for((address, worker), block_guesses)
             outs = [(self.fee_script, fee)] + training + self.miner_outputs(mode, reward - fee, address, block_guesses)
         cb_txid, cb_full = coinbase(tpl, outs, en)
         txids = [cb_txid] + [bytes.fromhex(t["txid"])[::-1] for t in tpl["transactions"]]
@@ -295,7 +306,7 @@ class Pool:
             self.db.execute("INSERT INTO shares (t, address, worker, mode, guesses) VALUES (?,?,?,?,?)",
                             (now, job["address"], job["worker"], job["mode"], job["guesses"]))
             self.db.commit()
-            self.vardiff.setdefault((job["address"], job["worker"]), [job["guesses"], []])[1].append(now)
+            self.vardiff.setdefault((job["address"], job["worker"]), {"g": job["guesses"], "times": [], "at": now})["times"].append(now)
         if h > job["target"]:
             return {"ok": True}
         tpl = job["tpl"]
@@ -361,6 +372,21 @@ class Pool:
             "blocks": blocks, "time": time.time(),
         }
 
+    def worker_work(self, address, prefix, since, until):
+        """Share work credited to `address` by workers whose name starts with `prefix`, between two times: what GPU
+        rentals bill on (wallet/RENTALS.md). guesses = hashes the work stands for; minutes = minutes with a share."""
+        if len(address) > 100 or not re.fullmatch(r"[A-Za-z0-9]+", address):
+            raise ValueError("bad address")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", prefix):
+            raise ValueError("bad worker prefix")
+        since, until = float(since), float(until)
+        g, n, first, last, minutes = self.db.execute(
+            "SELECT SUM(guesses), COUNT(*), MIN(t), MAX(t), COUNT(DISTINCT CAST(t / 60 AS INTEGER)) FROM shares "
+            "WHERE address=? AND t >= ? AND t < ? AND substr(worker, 1, ?) = ?",
+            (address, since, until, len(prefix), prefix)).fetchone()
+        return {"address": address, "prefix": prefix, "since": since, "until": until, "guesses": g or 0,
+                "shares": n, "first": first, "last": last, "minutes": minutes, "share_seconds": SHARE_SECONDS}
+
     def miner(self, address):
         if len(address) > 100 or not re.fullmatch(r"[A-Za-z0-9]+", address):
             raise ValueError("bad address")
@@ -399,6 +425,11 @@ def make_handler(pool):
                 if path == "/api/miner":
                     q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
                     return self.reply(200, pool.miner(q.get("address", "")))
+                if path == "/api/worker":             # GPU rentals: one worker group's share work over a time window
+                    q = {k: urllib.parse.unquote(v) for k, v in (p.split("=", 1) for p in query.split("&") if "=" in p)}
+                    now = time.time()
+                    return self.reply(200, pool.worker_work(q.get("address", ""), q.get("prefix", ""),
+                                                            q.get("since", now - 3600), q.get("until", now + 60)))
                 if path == "/api/validate":           # used by the website's account page (SHBC address)
                     q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
                     a = urllib.parse.unquote(q.get("address", ""))[:100]

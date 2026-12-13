@@ -1,0 +1,37 @@
+{
+  "comment": "Ordered registry of Shbeeb Coin inference models (models the network's GPUs SERVE, not train). Release/software metadata only -- NOT consensus. See DESIGN.md, section 'Inference models'. Each model takes effect after the one before; #1 takes effect after the tok-t3 / chat training stage. Serving (serve mode, checks, pay) is designed but not built and needs the user's approval.",
+  "models": [
+    {
+      "index": 1,
+      "name": "Shbeeb 600M Chat v1",
+      "takes_effect_after": "tok-t3 / chat stage",
+      "status": "published; serving not built",
+      "arch": {
+        "family": "llama",
+        "layers": 20,
+        "d_model": 1536,
+        "n_heads": 16,
+        "n_kv_heads": 8,
+        "d_ff": 4096,
+        "context": 1024,
+        "tokenizer": "gpt2-bpe",
+        "chat_tokens": [50257, 50258, 50259],
+        "vocab_size": 50260
+      },
+      "weights": {
+        "format": "gguf-q8_0",
+        "note": "q8_0 is a block-quantized float format; not bit-reproducible across GPUs. Exact-integer port for the chain's deterministic path does not exist yet.",
+        "release_tag": "shbeeb-600m-v1",
+        "repo": "shbeebsloan-cyber/shbeeb-chain",
+        "file": "shbeeb-600m-q8_0.gguf",
+        "size_bytes": 635539904,
+        "sha256": "72997c7293146196e86126c94baa65c061d515656e30d9c2dd9be8c17de1d424"
+      },
+      "source": {
+        "checkpoint": "~/llm600m-checkpoints/chat_weights/model.pt",
+        "checkpoint_step": 17173,
+        "converter": "~/shbeeb-ai-model-build/convert_to_gguf.py"
+      }
+    }
+  ]
+}

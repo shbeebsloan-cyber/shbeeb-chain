@@ -637,8 +637,9 @@ def main():
     ap.add_argument("--rpcuser")
     ap.add_argument("--rpcpassword")
     ap.add_argument("--datadir", help="read the .cookie file from here instead of --rpcuser/--rpcpassword")
-    ap.add_argument("--device", default=default_device(),
-                    help="cuda (NVIDIA, CuPy), opencl (any GPU), mps (Mac), dml (Windows DirectML), cpu")
+    ap.add_argument("--device",
+                    help="cuda (NVIDIA, CuPy), opencl (any GPU), mps (Mac), dml (Windows DirectML), cpu "
+                         "(default: the best one found; if it fails to start, the next one is tried)")
     ap.add_argument("--torch", action="store_true", help="use the PyTorch engine for cuda instead of CuPy")
     ap.add_argument("--platform", help="OpenCL platform name to use, e.g. AMD (default: first with a GPU)")
     ap.add_argument("--batch", type=int, help="nonces per GPU call (default 16384 on CUDA, 4096 otherwise)")
@@ -672,13 +673,39 @@ def main():
         node = Node(f"http://{a.rpchost}:{port}/", auth)
         payout = bytes.fromhex(node.call("validateaddress", a.address)["scriptPubKey"])
 
+    auto_device, auto_batch = a.device is None, a.batch is None
+    if auto_device:
+        a.device = default_device()
     if a.batch is None:
         a.batch = 16384 if a.device == "cuda" and not a.torch else 4096  # NVIDIA L4: 263k/s at 16384 vs 158k at 4096
+    hasher = None
     if a.device == "cuda" and not a.torch:
-        hasher = CudaHasher(a.batch, a.gpu)
-        opencl_self_test(hasher)
-        print(f"CUDA on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
-        label = f"CUDA {hasher.name}"
+        try:
+            hasher = CudaHasher(a.batch, a.gpu)
+            opencl_self_test(hasher)
+            print(f"CUDA on {hasher.name}: self-test passed (matches the ShbeebHash reference; all work on the GPU)", flush=True)
+            label = f"CUDA {hasher.name}"
+        except Exception as e:
+            if not auto_device:
+                raise
+            # e.g. a rented box whose CuPy can't find the CUDA headers: try the next engine instead of crashing
+            hasher = None
+            print(f"CUDA (CuPy) could not start: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}", flush=True)
+            a.device = "opencl"
+            try:
+                import pyopencl as cl
+                if not any(p.get_devices(device_type=cl.device_type.GPU) for p in cl.get_platforms()):
+                    raise RuntimeError("no OpenCL GPU")
+            except Exception:
+                if torch is None:
+                    raise e  # nothing else to run this card on: show the CUDA error
+                a.device = "cuda" if torch.cuda.is_available() else "cpu"
+                a.torch = a.device == "cuda"
+            print(f"trying {a.device}{' (PyTorch)' if a.torch else ''} instead", flush=True)
+            if auto_batch:
+                a.batch = 4096
+    if hasher is not None:
+        pass  # CUDA started above
     elif a.device == "opencl":
         hasher = OpenCLHasher(a.batch, a.platform, a.gpu)
         opencl_self_test(hasher)

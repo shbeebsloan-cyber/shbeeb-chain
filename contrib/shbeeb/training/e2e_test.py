@@ -16,7 +16,9 @@ and fine-tune, then a wait for the model ladder's activation (round LADDER_ROUND
 on corpus-v3 as word tokens, then a wait for tok-t2's activation (round TOKT2_ROUND), then tok-t2 (~126M weights,
 checkpoints shared as pieces, shorter slices), then a wait for tok-t3's activation (round TOKT3_ROUND), then tok-t3
 (~319M weights, the last pretrained model, 10 pieces, 1-step slices on regtest). The test stops once tok-t3 has
-levelled off: phase 10 (the chat fine-tune) isn't defined yet, so the network then waits.
+levelled off, then (from round SLM_ROUND) Shbeeb SLM (slm-1 on the conversation mix, at least FLOOR accepted
+commits), Shbeeb AI 2 and Shbeeb AI 3 (each must beat the model before), then the subject phases, a subject at a
+time; the test stops when the second subject is reached.
 Also: payouts in the next round's coinbases, the model improves, the node's ledger matches the reference in every
 round, a block that skips the trainers is rejected, and the node's own miner pays them.
 
@@ -33,6 +35,8 @@ import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -49,6 +53,9 @@ LADDER_ROUND = 26               # the model ladder (byte-v3..v5) may train from 
 TRANSFORMER_ROUND = 30          # tok-t1 may train from this round
 TOKT2_ROUND = 36                # tok-t2 may train from this round
 TOKT3_ROUND = 42                # tok-t3 may train from this round
+SLM_ROUND = 48                  # Shbeeb SLM and every phase after it may train from this round
+LAST_PHASE = 14                 # stop once the second subject phase (Shbeeb AI Crypto) is reached
+CHAT_TEXTS = os.environ.get("SHBEEB_CORPORA", os.path.expanduser("~/shbeeb-data/corpora"))   # make_corpus_v4.py output
 
 
 def rpc_for(datadir, wallet=None):
@@ -112,6 +119,7 @@ def main():
     P.PARAMS["regtest"]["TRANSFORMER"] = TRANSFORMER_ROUND * P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["TOKT2"] = TOKT2_ROUND * P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["TOKT3"] = TOKT3_ROUND * P.PARAMS["regtest"]["L"]
+    P.PARAMS["regtest"]["SLM"] = SLM_ROUND * P.PARAMS["regtest"]["L"]
     rpc = rpc_for(d)
 
     def restart():
@@ -123,7 +131,8 @@ def main():
                                  f"-testactivationheight=trainingladder@{P.PARAMS['regtest']['LADDER']}",
                                  f"-testactivationheight=trainingtransformer@{P.PARAMS['regtest']['TRANSFORMER']}",
                                  f"-testactivationheight=trainingtokt2@{P.PARAMS['regtest']['TOKT2']}",
-                                 f"-testactivationheight=trainingtokt3@{P.PARAMS['regtest']['TOKT3']}"])
+                                 f"-testactivationheight=trainingtokt3@{P.PARAMS['regtest']['TOKT3']}",
+                                 f"-testactivationheight=trainingslm@{P.PARAMS['regtest']['SLM']}"])
         for _ in range(120):
             try:
                 rpc("getblockcount")
@@ -146,11 +155,24 @@ def main():
             miner("sendtoaddress", rpc_for(d, w)("getnewaddress"), 1)
         mine(rpc, ledger, miner_script, 1, node_rules)
         people = {}
+        # SHBEEB_E2E_DEVICE=cuda (or mps) trains and checks on that GPU; default the exact CPU backend
+        dev = os.environ.get("SHBEEB_E2E_DEVICE", "cpu")
+        backend = P_TRAIN.CPU() if dev == "cpu" else P_TRAIN.Torch(dev)
+        print(f"trainers and checkers run on {backend.name if hasattr(backend, 'name') else dev}")
+        node_lock = threading.Lock()      # trainers run side by side but share this one node: one file import at a time
+
+        def store_rpc(*args):
+            with node_lock:
+                return rpc(*args)
         for i, w in enumerate(("alice", "bob", "carol", "dave")):
-            people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), rpc, wait=30))
+            people[w] = part.Participant(w, rpc_for(d, w), part.Store(os.path.join(d, "store-" + w), store_rpc, wait=30),
+                                         backend=backend)
         urls = []
         for name in ("v1", "ft-v1", "v2", "v3"):     # the first node on a network brings the training text; peers fetch it
             rpc("importtrainingfile", os.path.join(HERE, P_TRAIN.CORPORA[name][0]))
+        for name in ("shbeeb-v1", "talk-v1", "wiki-v1", "ai-v1", "crypto-v1"):   # the texts after tok-t3
+            f = P_TRAIN.CORPORA[name][0]
+            rpc("importtrainingfile", os.path.join(HERE, f) if os.path.exists(os.path.join(HERE, f)) else os.path.join(CHAT_TEXTS, f))
         first = rpc("getblockcount") // L + 1
         plan = [  # (who skips training, {who: check_mode}, expected paid); later rounds: everyone honest
             ({"carol"}, {"dave": "fail_all"}, ["alice", "bob"]),
@@ -165,14 +187,14 @@ def main():
         phase_scores, seen, waited = {}, [], set()
         e = first
         while True:
-            assert e < first + 80, f"schedule never got past tok-t3: {seen}"
+            assert e < first + 140, f"schedule never reached phase {LAST_PHASE}: {seen}"
             cheats, modes, expect = plan[e - first] if e - first < len(plan) else (set(), {}, list(people))
             assert P.version_for(e, ledger.p) == 2
             mine_to(e * L - 1)                                   # tip = last block before round e
             st = ledger.state_for(e)
             phase = st["phase"]
-            if phase >= 10:                                      # tok-t3 levelled off; Shbeeb SLM isn't activated here
-                assert phase == 10 and P.stages_for(e, ledger.p) == 10, (phase, P.stages_for(e, ledger.p))
+            if phase >= LAST_PHASE:                              # the second subject: the ladder ran to the end
+                assert phase == LAST_PHASE, phase
                 break
             seen.append(phase)
             # tok-t2/t3 rounds: two trainers (checkpoints of 252 / 639 MB; four trainers' would need far more disk)
@@ -202,7 +224,7 @@ def main():
                       f"{each / P.COIN} SHBC each")
             if phase >= P.stages_for(e, ledger.p):            # its upgrade isn't active yet: wait
                 upgrade = (MODEL2_ROUND if phase < 4 else LADDER_ROUND if phase < 7 else TRANSFORMER_ROUND if phase < 8
-                           else TOKT2_ROUND if phase < 9 else TOKT3_ROUND)
+                           else TOKT2_ROUND if phase < 9 else TOKT3_ROUND if phase < 10 else SLM_ROUND)
                 assert all(p.train_and_commit(e, urls) is None for p in people.values())
                 mine_to((e + 1) * L - 1)
                 info = ledger.round(e)
@@ -220,9 +242,11 @@ def main():
             for w, p in people.items():
                 p.cheat, p.check_mode = w in cheats, modes.get(w, "honest")
             t = time.time()
-            for p in trainers.values():
-                p.train_and_commit(e, urls)
-            if phase in (2, 4, 5, 6, 7, 8, 9) and phase not in phase_scores:   # a new model's first round: fresh weights
+            # trainers are independent (own wallet, store and model copy): train them side by side. The heavy numpy
+            # and torch calls release the GIL, so threads use more than one core; results are the same as one by one.
+            with ThreadPoolExecutor(len(trainers)) as ex:
+                list(ex.map(lambda p: p.train_and_commit(e, urls), trainers.values()))
+            if phase in (2, 4, 5, 6, 7, 8, 9, 10, 11, 12) and phase not in phase_scores:   # a new model's first round: fresh weights
                 m = P.model_of(phase)
                 assert ledger.model_for(e) == P.init_fp(m)
                 print(f"  {m} starts from fresh weights {P.init_fp(m)[:12]}; its checkpoints are "
@@ -235,8 +259,10 @@ def main():
                   + "".join(f"; {w} checks as {m}" for w, m in modes.items()))
             mine_to(e * L + half)                                # commit window done
             name = {p.commits[e]: w for w, p in trainers.items()}
+            with ThreadPoolExecutor(len(trainers)) as ex:      # checkers are independent too
+                checked = dict(zip(trainers, ex.map(lambda p: p.check(e), trainers.values())))
             for w, p in trainers.items():
-                for target, sl, ok, score in p.check(e):
+                for target, sl, ok, score in checked[w]:
                     print(f"  {w} checked {name[target]} slice {sl}: {'PASS' if ok else 'FAIL'}"
                           + (f" (held-out score {score:,})" if ok else ""))
             mine_to((e + 1) * L - 1)                             # check window done
@@ -267,19 +293,20 @@ def main():
             e += 1
         if node_rules:
             print("node's own ledger (gettraininginfo) agreed with the reference in every round, schedule included")
-        assert seen[0] == 0 and set(seen) == set(range(10)) and seen == sorted(seen), seen
+        assert seen[0] == 0 and set(seen) == set(range(LAST_PHASE)) and seen == sorted(seen), seen
         assert LADDER_ROUND in waited and TOKT2_ROUND in waited and TOKT3_ROUND in waited, waited
         mine_to(e * L)                                           # round e's first block: the round has started
         if node_rules:
             nv = rpc("gettraininginfo", e)
-            assert nv["schedule"]["name"] == P.phase_name(10) == "Shbeeb SLM", nv["schedule"]
-            assert not nv["schedule"]["active"], nv["schedule"]          # waits for Shbeeb SLM's activation
+            assert nv["schedule"]["phase"] == LAST_PHASE and nv["schedule"]["name"] == P.phase_name(LAST_PHASE), nv["schedule"]
+            assert nv["schedule"]["active"], nv["schedule"]
             assert nv["schedule_rule"]["ladder_height"] == LADDER_ROUND * L, nv
             assert nv["schedule_rule"]["transformer_height"] == TRANSFORMER_ROUND * L, nv
             assert nv["schedule_rule"]["tokt2_height"] == TOKT2_ROUND * L, nv
             assert nv["schedule_rule"]["tokt3_height"] == TOKT3_ROUND * L, nv
+            assert nv["schedule_rule"]["slm_height"] == SLM_ROUND * L, nv
         print(f"phases by round: {seen} (0-1 byte-v1, 2-3 byte-v2, 4-6 the ladder byte-v3/v4/v5, 7 tok-t1, 8 tok-t2, "
-              f"9 tok-t3; now phase 10, Shbeeb SLM, waiting for its activation) - switched automatically, waited for "
+              f"9 tok-t3, 10 Shbeeb SLM, 11 Shbeeb AI 2, 12 Shbeeb AI 3, 13 the first subject; now {P.phase_name(LAST_PHASE)}) - switched automatically, waited for "
               f"activations at rounds {sorted(waited)}")
         print(f"best held-out score per round, by phase (held-out text changes each round): {phase_scores}")
         assert phase_scores[0][-1] > phase_scores[0][0], phase_scores

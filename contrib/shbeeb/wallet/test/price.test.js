@@ -86,8 +86,8 @@ test('one odd trade can\'t move the price, however much was paid per coin', () =
 
 test('no single trade outweighs all the others together', () => {
   const t = (usd, shbc) => ({ chain: 'ltc', shbc: shbc * 1e8, other: Math.round(usd / 36 * shbc * 1e8), time: now - 600 });
-  // a 1,000,000-SHBC trade at $0.01 against two 100-SHBC trades at $0.003: the big one doesn't decide alone
-  const e = estimateShbcUsd({ prices, now: now + 30 * 86400, trades: [t(0.01, 1e6), t(0.003, 100), t(0.003, 100)].map(x => ({ ...x, time: now + 30 * 86400 - 60 })) });
+  // a 1,000,000-SHBC trade at $0.01 against two 1,000-SHBC trades at $0.003 ($3 each): the big one doesn't decide alone
+  const e = estimateShbcUsd({ prices, now: now + 30 * 86400, trades: [t(0.01, 1e6), t(0.003, 1000), t(0.003, 1000)].map(x => ({ ...x, time: now + 30 * 86400 - 60 })) });
   assert.ok(e.usd < 0.01 * 0.999, `${e.usd}`);
 });
 
@@ -113,4 +113,14 @@ test('escrow fills and orders, either way round, become trades and offers', () =
 
 test('without any data there is no estimate', () => {
   assert.equal(estimateShbcUsd({ prices: {}, now }), null);
+});
+
+test('fills under $2 do not count toward the price, however cheap', () => {
+  const t = (usd, shbc, ago) => ({ chain: 'ltc', shbc: shbc * 1e8, other: Math.round(usd / 36 * shbc * 1e8), time: now - ago });
+  const base = [t(0.01, 500, 3600), t(0.01, 400, 1800)];
+  const e0 = estimateShbcUsd({ prices, now, trades: base });
+  const dump = estimateShbcUsd({ prices, now, trades: [...base, t(0.00001, 100000, 60), t(0.00001, 1000, 30)] });
+  near(dump.usd, e0.usd, 1e-9);
+  const real = estimateShbcUsd({ prices, now, trades: [...base, t(0.005, 2000, 60), t(0.005, 1500, 30)] });
+  assert.ok(real.usd < 0.008, `${real.usd}`);
 });

@@ -6,6 +6,9 @@ import { ripemd160 } from '@noble/hashes/legacy.js';
 import { bech32, hex } from '@scure/base';
 
 export const DUST = 600n;
+// Smallest output each chain's nodes relay (P2WPKH, with margin). Litecoin's dust relay fee is 10x Bitcoin's: 2,940.
+const SEGWIT_DUST = { ltc: 3000n };
+export const dustFor = coin => SEGWIT_DUST[coin] ?? DUST;
 const OP = { IF: 0x63, ELSE: 0x67, ENDIF: 0x68, DROP: 0x75, SIZE: 0x82, EQUALVERIFY: 0x88, SHA256: 0xa8,
   CHECKSIG: 0xac, CLTV: 0xb1, RETURN: 0x6a, PUSHDATA1: 0x4c, PUSHDATA2: 0x4d };
 
@@ -120,7 +123,7 @@ export class UtxoWallet {
     }
     if (total < need + fee) throw new Error(`Not enough ${this.name.toUpperCase()}: need ${fmt(need + fee)}, have ${fmt(total)}`);
     let change = total - need - fee;
-    if (change < DUST) { change = 0n; }
+    if (change < dustFor(this.name)) { change = 0n; }
     const tx = new Transaction({ allowUnknownOutputs: true, lockTime: locktime, allowLegacyWitnessUtxo: true });
     for (const i of extraInputs) {
       tx.addInput({ txid: i.txid, index: i.vout, sequence: sequence ?? (locktime ? 0xfffffffe : 0xffffffff),

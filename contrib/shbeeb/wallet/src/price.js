@@ -20,10 +20,11 @@
 import { UNITS } from './swapmsg.js';
 
 export const MODEL = {
-  halfLifeDays: 3,          // trade weight halves every 3 days
+  halfLifeDays: 0.25,       // trade weight halves every 6 hours, so the newest real trades set the price
   hashesPerJoule: 5000,     // typical ShbeebHash GPU efficiency (a few thousand to tens of thousands H/J)
   usdPerKwh: 0.12,          // typical home electricity
   costSigma: 0.9,           // mining cost is a loose anchor (±~2.5x)
+  minTradeUsd: 2,           // smaller fills don't count toward the price (a few cents of trades can't move it)
   minOfferUsd: 25,          // smaller offers neither bound the price nor count as the book (one small order can't move it)
   band: 1.28,               // ±1.28σ = 80% range
 };
@@ -42,24 +43,35 @@ export function unitUsd(x, prices) {
 
 /** Weighted median of [{ l, w }]. */
 function wmedian(pts) {
-  const s = [...pts].sort((a, b) => a.l - b.l), half = s.reduce((a, p) => a + p.w, 0) / 2;
+  const s = [...pts].sort((a, b) => a.l - b.l), W = s.reduce((a, p) => a + p.w, 0), half = W / 2;
   let c = 0;
-  for (const p of s) { c += p.w; if (c >= half) return p.l; }
+  for (let i = 0; i < s.length; i++) {
+    c += s[i].w;
+    if (Math.abs(c - half) <= 1e-9 * W && i + 1 < s.length) return (s[i].l + s[i + 1].l) / 2;   // an exact tie: midway
+    if (c >= half) return s[i].l;
+  }
   return s[s.length - 1].l;
 }
 
 function fromTrades(trades, prices, now) {
   // Weight by coins traded, not dollars at the trade's own price: overpaying for 1 SHBC must not make a trade count more.
-  let pts = trades.map(t => {
-    const usd = unitUsd(t, prices);
-    if (!usd || !t.time) return null;
-    const age = Math.max(0, now - t.time) / DAY, decay = 0.5 ** (age / MODEL.halfLifeDays), coins = Number(t.shbc) / 1e8;
-    return { l: Math.log(usd), w: Math.sqrt(Math.max(coins, 0.01)) * decay, coins: coins * decay, age };
+  const priced = trades.map(t => ({ t, usd: unitUsd(t, prices) }))
+    .filter(x => x.usd && x.t.time && (x.t.reported || x.usd * Number(x.t.shbc) / 1e8 >= MODEL.minTradeUsd));
+  if (!priced.length) return null;
+  // weights fade with age measured from the newest trade, so a quiet spell keeps the last price instead of
+  // drifting; trades more than 14 half-lives (~3.5 days) older than the newest one drop out entirely
+  const newestT = Math.max(...priced.map(x => x.t.time));
+  let pts = priced.map(({ t, usd }) => {
+    const age = Math.max(0, now - t.time) / DAY, lag = (newestT - t.time) / DAY;
+    const decay = 0.5 ** (lag / MODEL.halfLifeDays), coins = Number(t.shbc) / 1e8;
+    if (decay < 2 ** -14) return null;
+    const size = Math.sqrt(Math.max(coins, 0.01));
+    return { l: Math.log(usd), size, decay, w: size * decay, coins: coins * decay, age };
   }).filter(Boolean);
-  const cap = list => {                                   // no single trade outweighs all the others together
-    if (list.length < 2) return list;
-    const W0 = list.reduce((a, p) => a + p.w, 0);
-    return list.map(p => ({ ...p, w: Math.min(p.w, W0 - p.w) }));
+  const cap = list => {                // by size, no single trade outweighs all the others together; recency is applied after,
+    if (list.length < 2) return list;   // so the newest real trades can still set the price
+    const S0 = list.reduce((a, p) => a + p.size, 0);
+    return list.map(p => ({ ...p, w: Math.min(p.size, S0 - p.size) * p.decay }));
   };
   pts = cap(pts);
   if (pts.length >= 3) {

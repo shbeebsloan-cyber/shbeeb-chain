@@ -30,6 +30,9 @@ async function refreshPrices() {
   const r = await j(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd`);
   prices = Object.fromEntries(Object.entries(PRICE_IDS).filter(([, id]) => r[id]?.usd).map(([c, id]) => [c, { usd: r[id].usd }]));
   pricesAt = Date.now();
+  // the other coins' USD prices too, so the site's pair headers can show SHBC's market price in any quote coin
+  fs.writeFileSync(path.join(DIR, 'prices.json.tmp'), JSON.stringify({ t: Math.floor(pricesAt / 1000), prices }));
+  fs.renameSync(path.join(DIR, 'prices.json.tmp'), path.join(DIR, 'prices.json'));
 }
 
 function trimFine(now) {

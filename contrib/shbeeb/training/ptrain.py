@@ -20,6 +20,7 @@ float32 is exact; longer sums (the ladder's wider layers) are split into 1024-lo
   ptrain.py demo                       train, show loss falling, check CPU vs GPU give the same fingerprints
 """
 import hashlib
+import os
 import struct
 import sys
 import time
@@ -252,6 +253,13 @@ def step(model, backend, data, seed, n, lr_extra=0):
 def score(model, backend, data, seed, batches):
     """Exact held-out score: sum of the model's integer probability (2^15 scale) on the right next byte."""
     if ARCHS[model.arch].get("KIND") == "tf":
+        dev = _resident(model, backend)
+        if dev is not None:
+            import ptrain_dev
+            try:
+                return ptrain_dev.score(model, dev, data, seed, batches)
+            except ptrain_dev.TooBig:
+                _TOO_BIG.add(model.arch)
         return tf_score(model, backend, data, seed, batches)
     total = 0
     for n in range(batches):
@@ -366,8 +374,33 @@ def load(path):
     return m
 
 
+_DEV = {}
+_TOO_BIG = set()                        # models this card hasn't the memory to keep resident
+
+
+def _resident(model, backend):
+    """Whole transformer steps on the GPU (ptrain_dev.py: same bits, far faster) when SHBEEB_GPU_STEPS=1 and the
+    backend is CUDA. Off by default until a full end-to-end run has used it; this file stays the reference."""
+    if (os.environ.get("SHBEEB_GPU_STEPS") != "1" or not isinstance(backend, Torch)
+            or getattr(backend.dev, "type", None) != "cuda" or ARCHS[model.arch].get("KIND") != "tf"
+            or model.arch in _TOO_BIG):
+        return None
+    import ptrain_dev
+    key = str(backend.dev)
+    if key not in _DEV:
+        _DEV[key] = ptrain_dev.Dev(key)
+    return _DEV[key]
+
+
 def train(model, backend, data, seed, start, steps, every=0, log=None, lr_extra=0):
     """Runs steps [start, start+steps). Returns fingerprints after every `every` steps (for commitments)."""
+    dev = _resident(model, backend)
+    if dev is not None:
+        import ptrain_dev
+        try:
+            return ptrain_dev.train(model, dev, data, seed, start, steps, every, log, lr_extra)
+        except ptrain_dev.TooBig:
+            _TOO_BIG.add(model.arch)          # same result the slow way (the model is back at its start)
     marks = []
     for n in range(start, start + steps):
         loss = step(model, backend, data, seed, n, lr_extra)

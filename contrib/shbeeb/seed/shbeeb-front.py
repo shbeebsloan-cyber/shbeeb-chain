@@ -10,6 +10,7 @@ the installer downloads. Standard library only.
 import argparse
 import asyncio
 import contextvars
+import decimal
 import base64
 import hashlib
 import html
@@ -171,7 +172,16 @@ stroke=currentColor stroke-width=2.5 /><circle cx=32 cy=32 r=24.5 fill=none stro
 COIN_CELLS = "".join(f'<rect x="{19 + 7 * c}" y="{19 + 7 * r}" width=5 height=5 rx=1 '
                      f'{"" if (r * 5 + c * 3) % 4 < 2 else "fill-opacity=.22"} />'
                      for r in range(4) for c in range(4))
-CSS = """:root{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}
+# Shown on every page until the upgrade is past (remove once Shbeeb SLM has started and old nodes have split off).
+UPGRADE_BANNER = ('<p class=upgrade><b>Node upgrade v0.2.1:</b> if you run your own node (solo mining, training or a node '
+                  'wallet), install it before block 15,000. Nodes older than v0.2.0 split off when tok-t2 ends (around block '
+                  '15,000 at the earliest), v0.2.0 nodes when tok-t3 ends (around 16,500), where v0.2.1 starts Shbeeb SLM. '
+                  'Pool miners: nothing to do. '
+                  '<a href="/mine">Download</a> &middot; '
+                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.1">Release notes</a></p>')
+
+CSS = """.upgrade{margin:14px 0 0;padding:10px 14px;border:1px solid #c2410c;border-radius:8px;background:#c2410c14;font-size:14px;line-height:1.45}
+:root{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
 .wrap{max-width:980px;margin:0 auto;padding:0 28px}
@@ -424,7 +434,7 @@ def schedule_text(t):
 
 # ---------------------------------------------------------------- site pages (main network only)
 NAV = [("/", "Home"), ("/about", "The coin"), ("/training", "AI"), ("/mine", "Mine"), ("/network", "Network"),
-       ("/explorer", "Explorer"), ("/trade", "Trade"), ("/get-wallet", "Wallet"), ("/api", "API")]
+       ("/explorer", "Explorer"), ("/trade", "Trade"), ("/gpu-rental", "GPU rental"), ("/get-wallet", "Wallet"), ("/api", "API")]
 PAGES = {}                    # path -> function returning the page HTML
 HALVING = 1_050_000
 REWARD = 10
@@ -444,6 +454,7 @@ def layout(title, body, active="", refresh=False, wide_title=None, script=False)
 <meta property=og:image:alt content="Shbeeb Coin: GPU mining that trains an open AI model"><link rel=icon type=image/png href="/favicon.png"><link rel=apple-touch-icon href="/apple-touch-icon.png">{JSONLD if PAGE_PATH.get() == "/" else ""}
 <style>{CSS}</style></head><body><div class=wrap>
 <header><a class=brand href="/">{COIN_SVG.format(cells=COIN_CELLS)}Shbeeb Coin</a><input type=checkbox id=menu aria-label="Open menu"><label for=menu class=burger aria-hidden=true><svg class=bars viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg><svg class=x viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></label><nav>{nav}</nav></header>
+{UPGRADE_BANNER}
 {body}
 <footer><div class=fcols><div><b>Shbeeb Coin</b><br>Experimental software without a security review. SHBC has no
 promised value; mine it because it's interesting.</div><div><b>Site</b><br>{" &middot; ".join(f'<a href="{u}">{n}</a>' for u, n in NAV)}</div>
@@ -1667,6 +1678,34 @@ def usd_now():
             f'<small>likely {usd_fmt(bars[-1]["low"])} to {usd_fmt(bars[-1]["high"])}</small></div>')
 
 
+def market_head(quote):
+    """SHBC's market price in the quote coin for the pair header (the chart's estimate, from every market's trades,
+    divided by the quote coin's USD price), with the 24-hour change, high and low of the hourly line. None if unknown."""
+    try:
+        wallet_api()
+        import wallet_api as w
+        last = [b for b in w.price_history("1h")["bars"] if b]
+        day = [b for b in w.price_history("24h")["bars"] if b]
+        with open(os.path.join(w.PRICE_DIR, "prices.json")) as f:
+            qp = json.load(f)["prices"].get(quote, {}).get("usd")
+    except Exception:
+        return None
+    if not last or not qp:
+        return None
+    now = last[-1]["usd"]
+    try:                         # the newest 10-second point, so a fill shows at once instead of after the bar averages it in
+        with open(os.path.join(w.PRICE_DIR, "fine.jsonl"), "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - 4096))
+            p = json.loads(f.read().decode().strip().splitlines()[-1])
+        if time.time() - p["t"] < 120 and p.get("usd"):
+            now = p["usd"]
+    except Exception:
+        pass
+    vals = [b["usd"] for b in day] + [now]
+    return {"usd": now, "last": now / qp, "high": max(vals) / qp, "low": min(vals) / qp,
+            "change": (now / day[0]["usd"] - 1) * 100 if day and day[0]["usd"] else None}
+
+
 def trade_chart(rng):
     """SHBC's one market price in USD over the range (the wallet's estimate from every market's trades, weighted by coins
     traded, plus the order book and mining cost; recorded every 10 s), as a line with its likely range as a band. Not any
@@ -1774,6 +1813,9 @@ def page_trade():
     book = book or {"asks": [], "bids": []}
     asks, bids, a_html, b_html = trade_book(book, base, quote)
     sym = lambda c: html.escape(TRADE_SYM.get(c, c.upper()))
+    mh = market_head(quote) if base == "shbc" else None   # SHBC pairs: the market price, not one pair's last fill
+    if mh:
+        tk = dict(tk, last=mh["last"], high=mh["high"], low=mh["low"], change=mh["change"])
     ch = tk.get("change")
     chc = "" if ch is None else "up" if ch >= 0 else "dn"
 
@@ -1795,8 +1837,27 @@ def page_trade():
     recent = "".join(f'<div class=xrow3><span class={"up" if t["side"] == "buy" else "dn"}>{trade_num(t["price"])}</span>'
                      f'<span>{trade_amt(base, t["base_amount"])}</span><span class=xmuted>{time.strftime("%H:%M:%S", time.gmtime(t["time"]))}</span></div>'
                      for t in tr_sorted[:30]) or "<p class=xn>No trades yet.</p>"
-    vol_b = trade_amt(base, tk["volume_base"]) if tk.get("volume_base") is not None else "—"
-    vol_q = trade_amt(quote, tk["volume_quote"]) if tk.get("volume_quote") is not None else "—"
+    try:                          # each coin's USD price now (SHBC: the market price), for volumes in dollars
+        wallet_api()
+        import wallet_api as w
+        with open(os.path.join(w.PRICE_DIR, "prices.json")) as f:
+            cusd = {c: v.get("usd") for c, v in json.load(f)["prices"].items()}
+    except Exception:
+        cusd = {}
+    shbc_usd = mh["usd"] if mh else (market_head("usdc") or {}).get("usd")
+    cusd["shbc"] = shbc_usd
+
+    def vol(coin, n):
+        if n is None:
+            return "—"
+        u = cusd.get(coin)
+        return trade_amt(coin, n) + (f' <span class=xvusd>&asymp; {usd_fmt(int(n) / TRADE_UNITS.get(coin, 1e8) * u)}</span>' if u else "")
+    vol_b, vol_q = vol(base, tk.get("volume_base")), vol(quote, tk.get("volume_quote"))
+    mcap = ""
+    if shbc_usd:
+        circ_sats(0)                 # refreshes the cached supply in the background; the page never waits for it
+        if _supply["v"] and _supply["v"]["method"].startswith("utxo"):
+            mcap = usd_fmt(float(_supply["v"]["circulating"]) * shbc_usd)
     stat = lambda label, val, c="": f'<div class=xstat><small>{label}</small><b class="{c}">{val}</b></div>'
 
     # atomic swaps (SHBC on chain) keep their own section under the exchange
@@ -1823,10 +1884,11 @@ def page_trade():
 <div class=xhead>
   <details class=xpair><summary><span class=xpn><b>{sym(base)}</b> / {sym(quote)}</span><small>{html.escape(TRADE_NAME.get(base, base))} / {html.escape(TRADE_NAME.get(quote, quote))}</small><span class=xbadge>ESCROW</span><span class=xcaret>▾</span></summary>
     <div class=xmenu>{mlinks}</div></details>
-  <div class=xlast><b class="{chc}">{trade_num(tk.get("last"))}<span> {sym(quote)}</span></b><small>Last trade</small></div>
+  <div class=xlast><b class="{chc}">{trade_num(tk.get("last"))}<span> {sym(quote)}</span></b><small>{f"&asymp; {usd_fmt(mh['usd'])} &middot; market price" if mh else "Last trade"}</small></div>
   {stat("24h change", "—" if ch is None else f"{'+' if ch >= 0 else ''}{ch:.2f}%", chc)}
   {stat("24h high", trade_num(tk.get("high")))}
   {stat("24h low", trade_num(tk.get("low")))}
+  {stat("Market cap", mcap) if mcap and "shbc" in (base, quote) else ""}
   {stat(f"24h volume ({sym(base)})", vol_b)}
   {stat(f"24h volume ({sym(quote)})", vol_q)}
   <a class=xtrade href="/wallet/">Trade in the wallet →</a>
@@ -1890,6 +1952,7 @@ footer{border-top-color:#262c3d!important;color:#8b93a7} footer a{color:#c8cdd9}
 .xlast b span{font-size:15px;color:#8b93a7}
 .xstat small,.xlast small{display:block;font-size:13px}
 .xstat b{font-size:17px;font-variant-numeric:tabular-nums}
+.xstat .xvusd{font-size:13px;font-weight:500;color:var(--soft)}
 .xtrade{margin-left:auto;background:linear-gradient(180deg,#ffd27a,#f2b84b);color:#1a1305!important;text-decoration:none;font-weight:700;padding:10px 16px;border-radius:10px}
 .xerr{color:#ff6b6b}
 .xgrid{display:grid;grid-template-columns:minmax(0,1fr) 330px 300px;gap:14px;align-items:start}
@@ -2696,6 +2759,251 @@ COPY_JS = b"""document.querySelectorAll("div.cmd").forEach(function (box) {
 """
 
 
+# ---------------------------------------------------------------- GPU rental (wallet/RENTALS.md)
+RENT_COINS = [("shbc", "SHBC", 10**8), ("btc", "BTC", 10**8), ("ltc", "LTC", 10**8), ("usdcpol", "USDC", 10**6)]
+RENT_UNIT = {c: u for c, _, u in RENT_COINS}
+RENT_SYM = {c: s for c, s, _ in RENT_COINS}
+RENT_CSP = DEFAULT_CSP + "; script-src 'self'; connect-src 'self'"
+RIG_FILES = {"setup.sh": "text/x-shellscript", "setup.ps1": "text/plain", "shbeeb_rig.py": "text/x-python",
+             "gpu_miner.py": "text/x-python", "shbeebhash.py": "text/x-python", "shbeebhash.cl": "text/plain"}
+RENT_CSS = """<style>
+.rigs td,.rigs th{vertical-align:top}.rigs .hw{color:var(--soft);font-size:14px}
+.pill{display:inline-block;font:600 11px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;
+  padding:4px 7px;border-radius:99px;border:1px solid var(--rule)}.pill.free{color:#15803d;border-color:#15803d}
+.pill.rented,.pill.reserved{color:var(--accent);border-color:var(--accent)}
+form.rent{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 22px;max-width:760px}
+form.rent label{display:flex;flex-direction:column;gap:6px;font:600 12px/1.2 ui-sans-serif,system-ui,sans-serif;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--soft)}
+form.rent .wide{grid-column:1/-1}form.rent [hidden],.btn[hidden]{display:none}
+form.rent input,form.rent select{font:16px ui-monospace,"SF Mono",Menlo,monospace;padding:9px 10px;border:1px solid var(--ink);
+  background:#fff;color:var(--ink);border-radius:0;width:100%}
+form.rent button,.btn{font:600 14px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.04em;padding:13px 20px;border:0;
+  background:var(--ink);color:var(--paper);cursor:pointer}
+.total{font:500 22px/1.3 ui-monospace,"SF Mono",Menlo,monospace}.err{color:#b91c1c;font-weight:600}
+.deposit{border:1px solid var(--ink);padding:16px 18px;margin:14px 0;max-width:760px}
+.deposit code,.first p code{font-size:15px;word-break:break-all}.bar2{height:10px;background:var(--rule);margin:8px 0 4px;max-width:760px}
+.bar2 i{display:block;height:100%;background:var(--accent)}
+@media(max-width:700px){form.rent{grid-template-columns:1fr}.rigs .hide-m{display:none}}
+</style>"""
+
+
+def rent_amount(units, coin):
+    d = decimal.Decimal(int(units)) / RENT_UNIT.get(coin, 10**8)
+    s = f"{d:f}"
+    return (s.rstrip("0").rstrip(".") if "." in s else s) or "0"
+
+
+def rent_shbc_per_hour(rate):
+    """SHBC a rig of `rate` guesses/s mines in an hour, on average, at today's network speed (75% miner share, 2% pool fee)."""
+    m = stats.get("main") or {}
+    net = m.get("guesses_per_s")
+    if not net or not rate:
+        return None
+    return rate / (net + rate) * 3600 / TARGET * subsidy(m["height"]) * .75 * .98 / COIN
+
+
+@page_route("/gpu-rental", refresh=False)
+def page_gpu_rental():
+    r = esc_get("/rent/rigs")
+    rigs = (r or {}).get("rigs", [])
+    coins = [c for c in (r or {}).get("coins", [c for c, _, _ in RENT_COINS]) if c in RENT_UNIT]
+    fee = (r or {}).get("fee_bps", 300) / 100
+    rows, opts = [], []
+    for g in rigs:
+        hw = " · ".join(html.escape(x) for x in (g["hardware"].get("gpu"), g["hardware"].get("cpu")) if x)
+        prices = "<br>".join(f'{rent_amount(g["prices"][c], c)} {RENT_SYM[c]}' for c in coins if c in g["coins"])
+        exp = rent_shbc_per_hour(g["hashrate"])
+        st = g["status"]
+        stl = {"free": "Available", "reserved": "Reserved", "rented": "Rented"}.get(st, st)
+        until = f'<br><span class=hw>until {time.strftime("%H:%M UTC", time.gmtime(g["rented_until"]))}</span>' if g.get("rented_until") else ""
+        rows.append(f'<tr data-rig="{html.escape(g["id"])}"><td><b>{html.escape(g["name"])}</b><br><span class=hw>{hw or "&nbsp;"}</span></td>'
+                    f'<td class=num>{fmt_speed(g["hashrate"])}/s<br><span class=hw>{f"≈ {exp:,.2f} SHBC/h" if exp else ""}</span></td>'
+                    f'<td class=num>{prices}<br><span class=hw>per hour</span></td>'
+                    f'<td><span class="pill {st}">{stl}</span>{until}</td></tr>')
+        if st == "free":
+            data = html.escape(json.dumps({c: g["prices"][c] for c in g["coins"] if c in coins}))
+            opts.append(f'<option value="{g["id"]}" data-prices="{data}">{html.escape(g["name"])} · {fmt_speed(g["hashrate"])}/s</option>')
+    if r is None:
+        table = "<p class=note>The rental service is restarting; try again in a minute.</p>"
+    elif not rows and r is not None:
+        table = "<p class=note>No rigs are online right now. Be the first: see <a href=\"#sell\">Rent out your GPU</a> below.</p>"
+    else:
+        table = (f'<div class=tscroll><table class="list rigs"><tr><th>Rig</th><th class=num>Speed (measured by the pool)</th>'
+                 f'<th class=num>Price</th><th>Status</th></tr>{"".join(rows)}</table></div>'
+                 f'<p class=note>Speed is what the <a href="https://shbeebpool.com/coin/">Shbeeb pool</a> saw each rig deliver '
+                 f'over the last hour, not what the seller typed in. SHBC/h is the average at today&rsquo;s network speed; '
+                 f'luck swings it.</p>')
+    coin_opts = "".join(f'<option value="{c}">{RENT_SYM[c]}{" (Polygon)" if c == "usdcpol" else ""}</option>' for c in coins)
+    form = (f"""<form class=rent id=rentform>
+<label class=wide>Rig<select name=rig required>{"".join(opts)}</select></label>
+<label>Pay with<select name=coin required>{coin_opts}</select></label>
+<label>Hours<input name=hours type=number min=1 max=72 value=1 required></label>
+<label class=wide>Your SHBC address (the mined coins go here)<input name=address required autocomplete=off spellcheck=false placeholder="shb1q…"></label>
+<label class="wide refund">Refund address for unused time (same coin you pay with)<input name=refund autocomplete=off spellcheck=false></label>
+<div class=wide><div class=total id=total>&nbsp;</div><p class=note id=totalnote></p></div>
+<div class=wide><button type=submit>Rent this rig</button> <span class=err id=err></span></div>
+</form>""" if opts else "<p class=note>Every rig is busy right now; check back soon.</p>")
+    body = f"""{RENT_CSS}<h1 class=page>GPU rental</h1>
+<section class=first><h3>Rent a GPU that mines Shbeeb Coin straight to your address.</h3>
+<ol class=steps>
+<li>Pick a rig, how many hours, and the coin you pay with: SHBC, BTC, LTC or USDC on Polygon.</li>
+<li>Send the price to the deposit address shown. It waits at the escrow; nobody can spend it yet.</li>
+<li>The rig mines to your SHBC address through the Shbeeb pool until the time is up. The seller is paid for the work the pool saw
+delivered; anything the rig didn&rsquo;t deliver (downtime, a slower card) goes back to you.</li>
+</ol></section>
+<section><h2>Rigs</h2>{table}</section>
+<section id=rent><h2>Rent</h2>{form}</section>
+<section><h2>How billing works</h2><div class=cols><div>
+<p><b>The pool is the meter.</b> Every share a rig sends carries your address and the rental&rsquo;s worker name, so the
+work delivered to you is counted by the pool, not reported by the seller.</p>
+<p><b>Downtime is free.</b> The seller gets the price &times; the share of the time that passed &times; how much of the
+rig&rsquo;s measured speed it delivered (90% or better counts as full). The rest is refunded when the rental ends.</p></div><div>
+<p><b>Rentals can end early.</b> If a rig sends no shares for 30 minutes, or its seller takes it back, the rental ends and
+the unused part is refunded. You can also stop a rental any time from its page.</p>
+<p><b>Mined coins come from the pool</b> in its normal PPLNS payouts (2% pool fee), after the usual 100-block wait.
+The rental fee is {fee:g}% of what the seller is paid; refunds carry none.</p></div></div></section>
+<section id=sell><h2>Rent out your GPU</h2>
+<p>Run the setup on the computer with the graphics card. It installs the Shbeeb miner and a small terminal dashboard where you
+set the rig&rsquo;s name, your payout addresses and your price per hour in each coin. You choose what the rig does while
+nobody is renting: mine Shbeeb Coin for you, or rest (rent only). You can end a rental at any time from the dashboard;
+you&rsquo;re paid for the work delivered so far and the renter gets the rest back. Renters never get access to your
+computer: the only thing the server ever tells the dashboard is which address to mine to.</p>
+<h3>macOS or Linux</h3><div class=cmd><pre class=cmd><code>curl -fsSL {COIN_SITE}/rig/setup.sh | bash</code></pre></div>
+<h3>Windows (PowerShell)</h3><div class=cmd><pre class=cmd><code>irm {COIN_SITE}/rig/setup.ps1 | iex</code></pre></div>
+<p class=note>Needs Python 3 (installed for you on Windows). NVIDIA cards use CUDA; AMD and Intel use OpenCL; Apple GPUs use
+Metal. Your rig is listed once the pool has measured its speed, a few minutes after it starts mining. Payouts arrive when each
+rental ends, minus the {fee:g}% fee. Run the same command again to update; <code>--setup</code> changes prices,
+<code>--remove</code> takes the rig off the market.</p></section>
+<script src="/copy.js"></script><script src="/gpu-rental.js"></script>"""
+    return layout("GPU rental", body, "/gpu-rental", script=True)
+
+
+@page_route("/gpu-rental/rental", "/gpu-rental", refresh=True)
+def page_gpu_rental_status():
+    q = dict(x.split("=", 1) for x in PAGE_QUERY.get().split("&") if "=" in x)
+    rid = q.get("id", "")
+    r = esc_get(f"/rent/rentals/{rid}") if re.fullmatch(r"[0-9a-f]{16}", rid) else None
+    if not r or "error" in r:
+        return layout("Rental", "<h1 class=page>Rental not found</h1><p>Check the link, or <a href=\"/gpu-rental\">pick a rig</a>.</p>",
+                      "/gpu-rental")
+    coin, sym = r["coin"], RENT_SYM.get(r["coin"], r["coin"].upper())
+    amt = rent_amount(r["amount"], coin)
+    now = time.time()
+    st = r["status"]
+    head = {"funding": "Waiting for your payment", "running": "Mining for you", "settling": "Finished: working out the bill",
+            "done": "Finished and paid out", "expired": "Not paid in time", "cancelled": "Cancelled"}.get(st, st)
+    parts = [f'<p class=lede>{html.escape(r["rig"]["name"] or "")} &middot; {r["hours"]} hour{"s" if r["hours"] != 1 else ""} '
+             f'&middot; {amt} {sym}</p>']
+    if st == "funding":
+        left = max(0, r["pay_by"] - now)
+        parts.append(f'<div class=deposit><p>Send exactly <b>{amt} {sym}</b>{" on the Polygon network" if coin == "usdcpol" else ""} to</p>'
+                     f'<div class=cmd><pre class=cmd><code>{html.escape(r["deposit"]["address"])}</code></pre></div>'
+                     f'<p class=note>The rig is held for you for {int(left // 60)} more minutes. Mining starts as soon as the '
+                     f'payment confirms ({"a few blocks" if coin != "usdcpol" else "about 2 minutes"}). Coins sent late are refunded.</p></div>')
+    if st in ("running", "settling", "done"):
+        planned = r["hours"] * 3600
+        el = min(planned, (r["ended"] or now) - r["started"])
+        exp = r["rate"] * max(el, 1) * 0.9
+        deliv = min(1, r["delivered"] / exp) if exp else 0
+        parts.append(f'<p>Time: {dur(el)} of {dur(planned)}' + (f' (ends {time.strftime("%H:%M UTC", time.gmtime(r["ends"]))})' if st == "running" else "") + '</p>'
+                     f'<div class=bar2><i style="width:{min(100, el / planned * 100):.1f}%"></i></div>'
+                     f'<p>Delivered: {fmt_speed(r["delivered"] / max(el, 1))}/s on average, {deliv * 100:.0f}% of the rig&rsquo;s measured '
+                     f'{fmt_speed(r["rate"])}/s (90% or more counts as full) &middot; {r["shares"]:,} shares</p>'
+                     f'<p>Mining to <a href="/explorer?q={html.escape(r["address"])}"><code>{html.escape(r["address"])}</code></a> '
+                     f'through the <a href="https://shbeebpool.com/coin/">Shbeeb pool</a>; mined coins arrive in its payouts.</p>')
+    if r.get("why"):
+        parts.append(f'<p><b>Ended early:</b> {html.escape(r["why"])}.</p>')
+    if r.get("billed") is not None:
+        back = int(r["amount"]) - int(r["billed"])
+        parts.append(f'<p><b>Bill:</b> {rent_amount(r["billed"], coin)} {sym} to the seller; {rent_amount(back, coin)} {sym} '
+                     f'refunded to you (minus the network fee).</p>')
+    pays = r.get("payouts") or []
+    if pays:
+        parts.append("<p>Payouts: " + ", ".join(f'{html.escape(p.get("kind", ""))} {html.escape(str(p.get("status", "")))}'
+                                                 + (f' (<code>{html.escape(p["txid"][:16])}…</code>)' if p.get("txid") else "")
+                                                 for p in pays) + "</p>")
+    if st in ("funding", "running"):
+        parts.append(f'<p><button class=btn id=stop data-id="{rid}" hidden>{"Cancel" if st == "funding" else "Stop the rental now"}</button> '
+                     f'<span class=err id=err></span></p><p class=note id=stopnote>Only the browser that started this rental can stop it. '
+                     f'Bookmark this page to come back to it.</p>')
+    body = f"""{RENT_CSS}<h1 class=page>{head}</h1><section class=first>{"".join(parts)}
+<p class=note>This page refreshes every minute. <a href="/gpu-rental">All rigs</a></p></section><script src="/gpu-rental.js"></script>"""
+    return layout("GPU rental", body, "/gpu-rental", script=True)
+
+
+RENT_JS = rb"""(function () {
+  var UNIT = { shbc: 1e8, btc: 1e8, ltc: 1e8, usdcpol: 1e6 }, SYM = { shbc: "SHBC", btc: "BTC", ltc: "LTC", usdcpol: "USDC" };
+  var base = location.pathname.replace(/\/gpu-rental.*$/, "");
+  function fmt(units, coin) { var s = (Number(units) / UNIT[coin]).toFixed(coin === "usdcpol" ? 6 : 8); return s.replace(/\.?0+$/, ""); }
+  var f = document.getElementById("rentform");
+  if (f) {
+    var total = document.getElementById("total"), note = document.getElementById("totalnote"), err = document.getElementById("err");
+    var update = function () {
+      var o = f.rig.options[f.rig.selectedIndex], prices = o ? JSON.parse(o.getAttribute("data-prices")) : {};
+      Array.prototype.forEach.call(f.coin.options, function (c) { c.disabled = !prices[c.value]; });
+      if (!prices[f.coin.value]) { for (var i = 0; i < f.coin.options.length; i++) if (prices[f.coin.options[i].value]) { f.coin.selectedIndex = i; break; } }
+      var c = f.coin.value, h = Math.max(1, Math.floor(Number(f.hours.value) || 1));
+      f.querySelector(".refund").hidden = c === "shbc";
+      if (!prices[c]) { total.textContent = "This rig takes none of these coins."; return; }
+      total.textContent = fmt(BigInt(prices[c]) * BigInt(h), c) + " " + SYM[c];
+      note.textContent = fmt(prices[c], c) + " " + SYM[c] + " an hour. That is the most you pay: downtime and slow delivery are refunded.";
+    };
+    ["change", "input"].forEach(function (e) { f.addEventListener(e, update); });
+    update();
+    f.addEventListener("submit", function (ev) {
+      ev.preventDefault(); err.textContent = "";
+      var b = f.querySelector("button"); b.disabled = true;
+      var body = { rig: f.rig.value, coin: f.coin.value, hours: Number(f.hours.value), address: f.address.value.trim(),
+                   refund: f.coin.value === "shbc" ? f.address.value.trim() : f.refund.value.trim() };
+      fetch(base + "/api/e/rent/rentals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; }); })
+        .then(function (j) {
+          try { localStorage.setItem("shbeeb-rental-" + j.id, j.token); } catch (e) {}
+          location.href = base + "/gpu-rental/rental?id=" + j.id;
+        })
+        .catch(function (e) { err.textContent = e.message; b.disabled = false; });
+    });
+  }
+  // Rigs that go offline leave the list (and the Rent menu) without a reload: re-check every 20 s.
+  var rigTable = document.querySelector("table.rigs");
+  if (rigTable) {
+    var prune = function () {
+      fetch(base + "/api/e/rent/rigs", { cache: "no-store" })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (j) {
+          var on = {};
+          (j.rigs || []).forEach(function (g) { if (g.online) on[g.id] = g; });
+          Array.prototype.forEach.call(rigTable.querySelectorAll("tr[data-rig]"), function (tr) {
+            if (!on[tr.getAttribute("data-rig")]) tr.parentNode.removeChild(tr);
+          });
+          if (f) Array.prototype.slice.call(f.rig.options).forEach(function (o) {
+            var g = on[o.value];
+            if (!g || g.status !== "free") { o.parentNode.removeChild(o); update(); }
+          });
+          if (f && !f.rig.options.length) return location.reload();
+          if (!rigTable.querySelector("tr[data-rig]")) location.reload();     // empty now: show the "no rigs" page
+        })
+        .catch(function () {});
+    };
+    setInterval(prune, 20000);
+  }
+  var stop = document.getElementById("stop");
+  if (stop) {
+    var id = stop.getAttribute("data-id"), tok = null;
+    try { tok = localStorage.getItem("shbeeb-rental-" + id); } catch (e) {}
+    if (tok) { stop.hidden = false; document.getElementById("stopnote").hidden = true; }
+    stop.addEventListener("click", function () {
+      if (!confirm("Stop this rental now? The seller is paid for the work delivered so far and the rest is refunded.")) return;
+      stop.disabled = true;
+      fetch(base + "/api/e/rent/rentals/" + id + "/stop", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                          body: JSON.stringify({ token: tok }) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); location.reload(); }); })
+        .catch(function (e) { document.getElementById("err").textContent = e.message; stop.disabled = false; });
+    });
+  }
+})();
+"""
+
 def respond(status, body, ctype="text/html; charset=utf-8", extra="", csp=None):
     base = BASE.get()
     if base:
@@ -2804,7 +3112,7 @@ async def serve_http(first, reader, writer):
         PAGE_PATH.set(key)
         PAGE_QUERY.set(query)
         out = respond("200 OK", (await asyncio.to_thread(PAGES[key][0])).encode(),
-                      csp=AI_CSP if key == "/training" else SCRIPT_CSP if key in SCRIPT_PAGES else None)
+                      csp=AI_CSP if key == "/training" else RENT_CSP if key.startswith("/gpu-rental") else SCRIPT_CSP if key in SCRIPT_PAGES else None)
     elif path == "/robots.txt":
         out = respond("200 OK", f"User-agent: *\nAllow: /api/supply\nDisallow: /api/\nDisallow: /search\nAllow: /\n\nSitemap: {COIN_SITE}/sitemap.xml\n".encode(),
                       "text/plain; charset=utf-8")
@@ -2835,6 +3143,12 @@ async def serve_http(first, reader, writer):
                     writer.write(chunk)
                     await writer.drain()
         return
+    elif path == "/gpu-rental.js":
+        out = respond("200 OK", RENT_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
+    elif path.startswith("/rig/") and path[5:] in RIG_FILES:   # the rental rig's setup scripts and miner (files in rig/ beside this script)
+        f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rig", path[5:])
+        out = (respond("200 OK", open(f, "rb").read(), RIG_FILES[path[5:]] + "; charset=utf-8", "Cache-Control: no-cache\r\n")
+               if os.path.exists(f) else respond("404 Not Found", b"not found\n", "text/plain"))
     elif path == "/copy.js":
         out = respond("200 OK", COPY_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
     elif path in ("/api/supply", "/api/supply/circulating", "/api/supply/total", "/api/supply/max"):

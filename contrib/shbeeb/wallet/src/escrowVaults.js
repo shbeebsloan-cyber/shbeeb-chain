@@ -21,7 +21,7 @@ import { hex, base58 } from '@scure/base';
 import { Transaction } from '@scure/btc-signer';
 import { COINS } from './coins.js';
 import { p2wpkhAddress, ethAddress, tronAddress, tronToHex20, slip10Ed25519 } from './keys.js';
-import { p2wpkhScript, scriptForAddress, validAddress, DUST } from './utxo.js';
+import { p2wpkhScript, scriptForAddress, validAddress, dustFor } from './utxo.js';
 import { legacyAddress, legacyScript, validLegacy, signLegacy, legacySize, p2pkhScript, LEGACY_NETS } from './legacy.js';
 import { transferMessage, validSolAddress } from './sol.js';
 
@@ -30,6 +30,20 @@ const erc20 = new Interface(['function transfer(address to, uint256 amount)', 'f
 const big = x => BigInt(x ?? 0);
 const minus = (a, b) => (a > b ? a - b : 0n);
 
+/**
+ * Fee shares as outputs worth having: a share too small for an output of its own goes to the biggest share instead of
+ * making a dust output nodes won't relay. If even all of them together are under `min`, the payee keeps the fee.
+ */
+export function foldFees(house, min) {
+  const fees = [].concat(house || []).map(x => ({ to: x.to, amount: big(x.amount) })).filter(x => x.amount > 0n);
+  if (!fees.some(x => x.amount < min)) return fees;
+  const total = fees.reduce((a, x) => a + x.amount, 0n);
+  const top = fees.reduce((a, x) => (x.amount > a.amount ? x : a));
+  const keep = fees.filter(x => x !== top && x.amount >= min);
+  const out = [...keep, { to: top.to, amount: total - keep.reduce((a, x) => a + x.amount, 0n) }];
+  return out.filter(x => x.amount >= min);
+}
+
 // ------------------------------------------------------------------ UTXO: SHBC, BTC, LTC (segwit) and DOGE, BCH (legacy)
 export function utxoVault(coin, { root, backend, net, network = 'main', coinType }) {
   const legacy = COINS[coin].kind === 'legacy';
@@ -37,7 +51,7 @@ export function utxoVault(coin, { root, backend, net, network = 'main', coinType
   const key = i => { const k = root.derive(`m/${legacy ? 44 : 84}'/${coinType}'/0'/0/${i}`); return { priv: k.privateKey, pub: k.publicKey }; };
   const addr = k => (legacy ? legacyAddress(coin, k.pub, network) : p2wpkhAddress(k.pub, net));
   const script = a => (legacy ? legacyScript(coin, a, network) : scriptForAddress(a, net));
-  const dust = legacy ? lnet.dust : DUST;
+  const dust = legacy ? lnet.dust : dustFor(coin);
   return {
     coin, utxo: true,
     validAddress: a => (legacy ? validLegacy(coin, String(a || ''), network) : validAddress(String(a || ''), net)),
@@ -61,7 +75,7 @@ export function utxoVault(coin, { root, backend, net, network = 'main', coinType
       const total = h.utxos.reduce((a, u) => a + big(u.amount), 0n);
       const main = outs[0].amount == null || big(outs[0].amount) > total ? total : big(outs[0].amount);
       let change = total - main;
-      const fees = [].concat(outs.house || []).filter(x => big(x.amount) >= dust * 3n);       // a tiny share: the payee keeps it
+      const fees = foldFees(outs.house, dust * 3n);
       const hs = fees.reduce((a, x) => a + big(x.amount), 0n) < main ? fees : [];
       const o = [{ to: outs[0].to, script: script(outs[0].to), amount: main - hs.reduce((a, x) => a + big(x.amount), 0n) }];
       if (outs[1] && change >= dust) o.push({ to: outs[1].to, script: script(outs[1].to), amount: change, rest: true });

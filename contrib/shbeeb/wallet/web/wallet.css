@@ -211,6 +211,7 @@ main.wide { max-width: 1560px; }
 .ex-last b span { font-size: 15px; color: var(--muted); font-weight: 600; }
 .ex-last small, .ex-stat small { display: block; color: var(--muted); font-size: 13px; }
 .ex-stat b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.ex-stat .ex-volusd { font-size: 13px; font-weight: 500; }
 .ex-refresh { margin-left: auto; font-size: 16px; }
 
 .ex-grid { display: grid; grid-template-columns: minmax(0, 1fr) 330px 340px; gap: 14px;

@@ -28,6 +28,8 @@ export class ShbeebApi {
   offers() { return j(`${this.base}/api/w/offers`).then(r => r.offers); }
   trades() { return j(`${this.base}/api/w/trades`).then(r => r.trades); }
   network() { return j(`${this.base}/api/w/network`); }
+  /** { circulating, max, height } in whole SHBC (strings), from the node's UTXO set. */
+  supply() { return j(`${this.base}/api/supply`); }
   priceHistory(range) { return j(`${this.base}/api/w/price-history/${range}`); }
   swap(offerTxid) { return j(`${this.base}/api/w/swap/${offerTxid}`); }
   /** Outputs paying a P2WSH script: [{outpoint, amount, height, spent: {txid, witness} | null}]. */

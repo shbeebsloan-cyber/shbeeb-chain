@@ -87,9 +87,9 @@ export class Escrow {
   }
   _payoutsOf(dep) { return Object.values(this.s.payouts).filter(p => p.coin === dep.coin && p.index === dep.index); }
   /** What a deposit address holds: deep (confirmed enough to act on) and seen (incl. unconfirmed), in coin units. */
-  async holdings(dep) {
+  async holdings(dep, except = null) {        // except: a payout being rebuilt (its inputs are free again)
     const mine = this._payoutsOf(dep);
-    const spent = new Set(mine.flatMap(p => p.txs.flatMap(t => t.inputs || [])));
+    const spent = new Set(mine.filter(p => p.id !== except).flatMap(p => p.txs.flatMap(t => t.inputs || [])));
     const h = await this.vault(dep.coin).holdings(dep, spent);
     // token payout fees stay at the deposit address: they are not anyone's late coins
     const kept = mine.filter(p => p.status === 'final').reduce((a, p) => a + p.txs.reduce((b, t) => b + BigInt(t.kept || 0), 0n), 0n);
@@ -105,7 +105,7 @@ export class Escrow {
     if (this._payoutsOf(dep).some(p => LIVE_PAYOUT.includes(p.status) || p.status === 'stuck')) return null;
     const h = await this.holdings(dep);
     if (h.deep <= 0n) return null;
-    const house = kind === 'trade' ? this._fee(dep.coin, amount, feeBps) : null;
+    const house = kind === 'trade' || kind === 'rental' ? this._fee(dep.coin, amount, feeBps) : null;   // refunds carry no fee
     const outs = this._outs({ to, amount: amount == null ? null : String(amount), rest, house });
     const b = await this.vault(dep.coin).build(dep, outs, h);
     if (!b) { this.log(`${kind} ${ref}: ${dep.coin} payout too small to send (${h.deep})`); return null; }
@@ -157,7 +157,15 @@ export class Escrow {
         if (st === 'pending') continue;
         if (st === 'dropped') { list[i] = { ...(await v.resign(dep, list[i])), state: undefined }; this.store.save(); }
         try { await v.broadcast(list[i]); list[i].state = 'sent'; list[i].sentAt ||= this.now(); }
-        catch (e) { this.log(`${p.kind} ${p.ref}: broadcast failed, will retry: ${e.message}`); }
+        catch (e) {
+          // A transaction nodes will never relay (a dust output, too low a fee) is rebuilt from the deposit as it is now;
+          // it was never accepted, so the new one spends the same coins and there is nothing to double-pay.
+          if (list === p.txs && p.txs.length === 1 && !list[i].state && v.utxo && /\bdust\b|min relay fee not met/.test(e.message)) {
+            const b = await v.build(dep, this._outs(p), await this.holdings(dep, p.id));
+            if (b?.txs?.length) { p.txs = b.txs; this.store.save(); this.log(`${p.kind} ${p.ref}: rebuilt (${e.message.slice(-40)})`); return false; }
+          }
+          this.log(`${p.kind} ${p.ref}: broadcast failed, will retry: ${e.message}`);
+        }
         this.store.save();
       }
       if (list.every(t => t.state === 'sent' || t.state === 'final')) {      // a fresh look: some settle at once (UTXO)

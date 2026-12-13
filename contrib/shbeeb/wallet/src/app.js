@@ -222,9 +222,10 @@ async function refreshOffers() {
   const be = S.wallets.shbc.backend;
   try { S.offers = await be.offers(); S.offersError = null; } catch (e) { S.offersError = e.message; }
   // finished trades and network figures feed the SHBC price estimate; older servers may not have them
-  const [t, n] = await Promise.allSettled([be.trades?.(), be.network?.()]);
+  const [t, n, sp] = await Promise.allSettled([be.trades?.(), be.network?.(), be.supply?.()]);
   if (t.status === 'fulfilled' && t.value) S.trades = t.value;
   if (n.status === 'fulfilled' && n.value) S.network = n.value;
+  if (sp.status === 'fulfilled' && sp.value?.circulating) S.supply = sp.value;
   if (S.view === 'wallet') softRender();
   if (S.view === 'exchange' || S.view === 'offers') softRender();
   refreshFunding();
@@ -575,15 +576,24 @@ function exHeader(base, quote, coins) {
       h('div', { class: 'muted small' }, 'Any two coins'),
       h('div', { class: 'ex-any' }, selA, h('span', { class: 'muted' }, '/'), selB)));
   const stat = (label, val, cls = '') => h('div', { class: 'ex-stat' }, h('small', {}, label), h('b', { class: cls }, val ?? '—'));
-  const ch = k?.change;
+  // a 24h volume in the coin, with its dollar value at that coin's price now
+  const volStat = (c, units, cu) => h('div', { class: 'ex-stat' }, h('small', {}, `24h volume (${LABEL(c)})`),
+    h('b', {}, units != null ? fmtUnits(c, units) : '—',
+      units != null && cu ? h('span', { class: 'muted ex-volusd' }, ` ≈ ${usd(Number(units) / UNITS[c] * cu)}`) : null));
+  // SHBC pairs show the market price (the same estimate as the chart, from every pair's trades), not this pair's last
+  // fill: one odd trade (e.g. 20 SHBC at 300x the market) must not set the headline, change, high or low.
+  const mk = base === 'shbc' ? shbcUsd() : null, day = mk && pu ? dayStats(mk.usd) : null;
+  const last = mk && pu ? mk.usd / pu : k?.last, ch = mk ? day?.change ?? null : k?.change;
+  const high = mk ? (day && pu ? day.high / pu : null) : k?.high, low = mk ? (day && pu ? day.low / pu : null) : k?.low;
   return h('div', { class: 'ex-head' }, menu,
-    h('div', { class: 'ex-last' }, h('b', { class: ch == null ? '' : ch >= 0 ? 'up' : 'down' }, k?.last != null ? nice(k.last) : '—', h('span', {}, ` ${LABEL(quote)}`)),
-      h('small', {}, k?.last != null && pu ? `≈ ${usd(k.last * pu)} · last trade` : 'Last trade')),
+    h('div', { class: 'ex-last' }, h('b', { class: ch == null ? '' : ch >= 0 ? 'up' : 'down' }, last != null ? nice(last) : '—', h('span', {}, ` ${LABEL(quote)}`)),
+      h('small', {}, mk && pu ? `≈ ${usd(mk.usd)} · market price` : k?.last != null && pu ? `≈ ${usd(k.last * pu)} · last trade` : 'Last trade')),
     stat('24h change', ch != null ? `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%` : null, ch == null ? '' : ch >= 0 ? 'up' : 'down'),
-    stat('24h high', k?.high != null ? nice(k.high) : null),
-    stat('24h low', k?.low != null ? nice(k.low) : null),
-    stat(`24h volume (${LABEL(base)})`, k ? fmtUnits(base, k.volume_base) : null),
-    stat(`24h volume (${LABEL(quote)})`, k ? fmtUnits(quote, k.volume_quote) : null),
+    stat('24h high', high != null ? nice(high) : null),
+    stat('24h low', low != null ? nice(low) : null),
+    mk && S.supply ? stat('Market cap', usd(Number(S.supply.circulating) * mk.usd)) : null,
+    volStat(base, k?.volume_base, base === 'shbc' ? mk?.usd : priceUsd(base)),
+    volStat(quote, k?.volume_quote, quote === 'shbc' ? shbcUsd()?.usd : pu),
     h('button', { class: 'btn small ex-refresh', title: 'Refresh', onclick: e => busy(e.target, async () => { await refreshEscrow(); await refreshMarket(); await refreshBalances(); }) }, '↻'));
 }
 
@@ -597,11 +607,10 @@ function exChart() {
     h('div', { class: 'ex-phead' }, h('h3', {}, 'SHBC price ', h('span', { class: 'muted' }, 'USD · all markets')),
       h('div', { class: 'ex-ranges', role: 'group', 'aria-label': 'Time range' }, EX_RANGES.map(([id, label]) =>
         h('button', { class: cur === id ? 'on' : '', 'aria-pressed': cur === id ? 'true' : 'false',
-          onclick: () => { S.histRange = id; S.hist = null; render(); refreshHistory(); } }, label)))));
+          onclick: () => { S.histRange = id; S.hist = null; S.histError = null; document.querySelector('.ex-chart')?.replaceWith(exChart()); } }, label)))));
   const d = S.hist && S.hist.range === cur ? S.hist : null;
   if (now) {                                              // today's price, big, above the chart
-    const day = d?.bars?.filter(Boolean) || [], start = cur === '24h' && day.length ? day[0].usd : null;
-    const ch = start ? (now.usd / start - 1) * 100 : null;
+    const ch = dayStats(now.usd)?.change ?? null;
     box.append(h('div', { class: 'ex-usd' }, h('span', { class: 'ex-big' }, now.usd >= 1 ? usd(now.usd) : `$${now.usd.toPrecision(3)}`),
       ch != null ? h('b', { class: ch >= 0 ? 'up' : 'down' }, `${ch >= 0 ? '+' : ''}${ch.toFixed(1)}% 24h`) : null,
       h('small', { class: 'muted' }, `likely $${now.low.toPrecision(3)} to $${now.high.toPrecision(3)}`)));
@@ -1019,13 +1028,27 @@ function svg(tag, attrs = {}, ...kids) {
   for (const c of kids.flat(Infinity)) if (c != null) el.append(c.nodeType ? c : document.createTextNode(String(c)));
   return el;
 }
+/** The market price's last 24 hours (USD): change from the first hour, and the high and low of the hourly line. */
+function dayStats(now) {
+  const bars = (S.day?.bars || []).filter(Boolean);
+  if (!bars.length) return null;
+  const v = [...bars.map(b => b.usd), now];
+  return { change: (now / bars[0].usd - 1) * 100, high: Math.max(...v), low: Math.min(...v) };
+}
+async function refreshDay() {
+  try { S.day = await S.wallets.shbc.backend.priceHistory('24h'); } catch { /* the header falls back to '—' */ }
+}
 async function refreshHistory() {
+  await refreshDay();
   const r = S.histRange || '24h';
   try {
     const d = await S.wallets.shbc.backend.priceHistory(r);
     if ((S.histRange || '24h') === r) { S.hist = d; S.histError = null; }
   } catch (e) { S.histError = e.message; }
-  if (S.view === 'exchange') softRender();
+  // redraw only the chart card: a full redraw waits while the order form has input, which left the chart on "Loading…"
+  const card = S.view === 'exchange' && document.querySelector('.ex-chart');
+  if (card) card.replaceWith(exChart());
+  else if (S.view === 'exchange') softRender();
 }
 const tickLabel = (t, step) => {
   const d = new Date(t * 1000);

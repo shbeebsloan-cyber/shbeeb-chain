@@ -1,0 +1,11 @@
+{
+  "name": "shbeeb-coin-discord-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sets up and runs the Shbeeb Coin Discord server: live network channels, chain lookups, self-assign roles, moderation",
+  "main": "index.js",
+  "type": "commonjs",
+  "dependencies": {
+    "discord.js": "^14.26.5"
+  }
+}

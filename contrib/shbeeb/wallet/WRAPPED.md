@@ -1,0 +1,69 @@
+# Wrapped SHBC on Polygon (wSHBC) — plan
+
+Status: **plan only, nothing built or deployed.** Open decisions are at the end.
+
+wSHBC is an ERC-20 on Polygon, backed 1:1 by real SHBC locked in a public SHBC address. Anyone can check the backing
+at any time. Unlike the atomic swaps in [SWAPS.md](SWAPS.md), this is **custodial**: the keyholders of the reserve
+can move the locked SHBC. Everything below is about making that trust small, visible and capped.
+
+## Pieces
+
+| Piece | What it is |
+|---|---|
+| **Reserve** | A 2-of-3 multisig SHBC address (P2WSH `multi(2,…)`). Any 2 of 3 keyholders must sign to move coins. Published on the coin site. |
+| **wSHBC contract** | ERC-20, 8 decimals (1 wSHBC = 1 SHBC = 1e8 units). Only the mint authority can mint. Anyone can `burn(amount, shbcAddress)` to redeem. Has a supply cap and a pause switch. Small, standard, no upgrade proxy. |
+| **Mint authority** | A Safe (multisig smart account) on Polygon, owned by the same 3 keyholders, 2-of-3. It alone can mint, pause, or raise the cap. |
+| **Bridge watcher** | A service (on the Lightsail seed) that watches both chains, prepares mint and release transactions, and *proposes* them. It holds **no** keys that can move funds by itself. |
+| **Reserve page** | `shbeebcoin.com/wshbc`: SHBC in the reserve (from the UTXO set) next to wSHBC total supply (from Polygon), every mint and redeem with links to both chains, and a red banner if supply ever exceeds the reserve. |
+
+## Wrap (SHBC → wSHBC)
+
+1. In the wallet, the user picks **Wrap**, enters an amount; the wallet sends SHBC to the reserve address with an
+   `OP_RETURN "SHBW" 'W' polygonAddress:20` output naming where the wSHBC should go.
+2. The watcher waits for **30 confirmations** (about 40–60 min). A few miners hold most SHBC hash power, so a short
+   reorg could otherwise undo the deposit after wSHBC is minted.
+3. The watcher proposes `mint(polygonAddress, amount − fee)` to the Safe; two keyholders approve; wSHBC arrives.
+4. Deposits with no valid Polygon address, or above the per-deposit limit, are held and returned by hand.
+
+## Unwrap (wSHBC → SHBC)
+
+1. In the wallet (or any Polygon wallet), the user calls `burn(amount, "shb1…")`. The tokens are destroyed at once.
+2. The watcher waits for Polygon finality, then builds a transaction paying the SHBC out of the reserve (as a PSBT).
+3. Two keyholders sign; it is broadcast; the reserve page links the burn to the payout.
+
+## Safety limits
+
+- **Cap**: total supply starts at **50,000 wSHBC** (about $100 at today's estimate) and is raised only by the Safe.
+- **Per-transaction limit** on wraps and unwraps, e.g. 10,000 SHBC; bigger ones are split or done by hand.
+- **Pause**: the Safe can stop minting and burning if anything looks wrong (a deep SHBC reorg, a key concern).
+- **Supply ≤ reserve, always**: the watcher refuses to propose a mint that would exceed it, and the page shows both.
+- **Keys**: three keys on three separate devices, never on the server. Ideally three *different people*; one person
+  holding all three only protects against a lost device, not against that person.
+- **Fees**: a small flat fee per wrap/unwrap (e.g. 1 SHBC) to cover Polygon gas and SHBC fees. Shown before confirming.
+
+## Trading
+
+- A **wSHBC/USDC pool** on QuickSwap or Uniswap (Polygon). Someone has to put in both sides; the starting price is
+  set by that deposit, so start near the wallet's estimate (currently ~$0.002) and let trading move it.
+- No trading against our own pool to move the price, no fake volume. Liquidity is provided once and left alone.
+- Once the pool has real volume, DEX trackers list it automatically, and it counts toward CoinGecko/CMC listing.
+
+## Build order
+
+1. Contract + tests (local chain), watcher + tests on SHBC regtest and a local Polygon fork: wrap, unwrap, reorg
+   before 30 confirmations, cap reached, pause, supply-vs-reserve check.
+2. Full run on **SHBC testnet + Polygon Amoy testnet** (free test POL), using test keys.
+3. Wallet: show wSHBC on Polygon (the token wallet already supports any ERC-20), Wrap / Unwrap buttons.
+4. Reserve page on the coin site.
+5. Mainnet: deploy contract and Safe (a few cents to ~0.5 POL of gas), small cap, announce plainly that it is custodial.
+6. Liquidity pool, then raise the cap slowly as real usage shows up.
+
+## Open decisions (yours)
+
+1. **Who holds the 3 keys?** Three people you trust is much stronger than three devices you own.
+2. **Legal**: holding other people's coins and issuing a token against them may count as money transmission /
+   custody where you live. Get a real answer before mainnet; this plan isn't legal advice.
+3. **Fee** per wrap/unwrap, and the starting **cap**.
+4. **Liquidity**: how much SHBC and USDC goes into the first pool, and whose.
+5. **Automation**: fully manual approvals at first (slower, safest), or let one key auto-approve small amounts
+   (faster, but that key then lives on a server).

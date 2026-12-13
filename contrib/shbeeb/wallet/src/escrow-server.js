@@ -3,6 +3,8 @@
 //      SHBC_API (http://127.0.0.1:443-equivalent coin site; default https://shbeebcoin.com),
 //      BTC_API (https://mempool.space/api), LTC_API (https://litecoinspace.org/api), BITCORE_API (DOGE, BCH),
 //      ETH_RPC, BNB_RPC, POL_RPC, SOL_RPC, TRON_API (+ TRON_KEY), ESCROW_COINS (comma list; default: all).
+//      POOL_API: the Shbeeb pool that meters GPU rentals (default https://shbeebpool.com/coin; RENTALS.md).
+//      RENT_FEE_BPS: GPU rental fee in hundredths of a percent (default 300 = 3%), paid to the same FEE_ADDRESSES.
 //      FEE_BPS: trading fee in hundredths of a percent (50 = 0.5%). FEE_ADDRESSES: JSON, per coin where its fees go:
 //      an address, "gas" (the chain's gas station for ETH/POL/TRX, else the escrow's gas fund), or for SHBC/BTC/LTC/
 //      DOGE/BCH a split such as [{"to":"bc1…","share":50},{"to":"gas","share":50}]. A coin left out pays no fee.
@@ -13,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { Escrow, fileStore, memStore, FUND_INDEX } from './escrow.js';
+import { Rentals } from './rentals.js';
 import { ShbeebApi, EsploraApi } from './backends.js';
 import { BitcoreApi } from './legacy.js';
 import { utxoVault, evmVault, solVault, tronVault } from './escrowVaults.js';
@@ -85,6 +88,10 @@ if (cmd === 'funds' || cmd === 'withdraw') {
 
 const escrow = new Escrow({ seed: fs.readFileSync(SEED, 'utf8'), vaults, store: fileStore(path.join(DIR, 'state.json')), opts: { feeBps, feeTo },
   log: m => console.log(new Date().toISOString(), m) });
+const rentFeeBps = Number(env.RENT_FEE_BPS ?? 300);                      // GPU rental fee (3%), separate from trades
+if (!(rentFeeBps >= 0 && rentFeeBps <= 1000)) throw new Error('RENT_FEE_BPS must be between 0 and 1000 (10%)');
+const rentals = new Rentals(escrow, { pool: env.POOL_API || 'https://shbeebpool.com/coin', opts: { feeBps: rentFeeBps, ...JSON.parse(env.RENT_OPTS || '{}') } });   // RENT_OPTS: tests only
+console.log(`GPU rental fee ${rentFeeBps / 100}% (same fee addresses as trades)`);
 for (const [c, spec] of Object.entries(feeTo)) {
   const v = escrow.vaults[c];
   if (!v) { console.log(`FEE_ADDRESSES: ${c} is not enabled here; its fee setting waits until it is`); delete feeTo[c]; continue; }
@@ -118,12 +125,17 @@ http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname.replace(/^.*?\/api\/e(?=\/)/, '');    // also under a site prefix (/coin/api/e/...)
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET, POST', Connection: 'close' }); return res.end(); }
-    let acct;
-    try { acct = escrow.account(req.headers.authorization); } catch (e) { return json(res, 401, { error: e.message }); }
+    let acct, rig = null;
+    const isRig = /^Bearer\s+shbr_/.test(req.headers.authorization || '');     // a rental rig's token, not an API key
+    try {
+      if (isRig) rig = rentals.rigFor(req.headers.authorization); else acct = escrow.account(req.headers.authorization);
+    } catch (e) { return json(res, 401, { error: e.message }); }
     let body = {};
     if (req.method === 'POST') {
       const ip = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
-      if (acct ? limited(`k:${acct.id}`, 600) : limited(ip, p === '/keys' ? 5 : 30)) return json(res, 429, { error: 'too many requests; try again later' });
+      const quota = rig ? limited(`r:${rig.id}`, 900) : acct ? limited(`k:${acct.id}`, 600)
+        : limited(p === '/rent/rigs' ? `rig:${ip}` : ip, p === '/keys' || p === '/rent/rigs' ? 5 : 30);
+      if (quota) return json(res, 429, { error: 'too many requests; try again later' });
       let raw = '';
       for await (const c of req) { raw += c; if (raw.length > 4000) return json(res, 413, { error: 'too large' }); }
       try { body = JSON.parse(raw || '{}'); } catch { return json(res, 400, { error: 'body must be JSON' }); }
@@ -151,6 +163,21 @@ http.createServer(async (req, res) => {
       const t = escrow.s.takes[m[1]];
       return t ? json(res, 200, escrow.publicTake(t)) : json(res, 404, { error: 'no such take' });
     }
+    // GPU rentals (RENTALS.md)
+    const needRig = () => { if (!rig) throw Object.assign(new Error('this needs the rig token (Authorization: Bearer shbr_...)'), { code: 401 }); return rig; };
+    if (req.method === 'GET' && p === '/rent/rigs') return json(res, 200, { rigs: rentals.listRigs(), coins: rentals.coins(), fee_bps: Number(rentals.o.feeBps || 0) });
+    if (req.method === 'POST' && p === '/rent/rigs') return json(res, 200, rentals.registerRig(body));
+    if (req.method === 'GET' && p === '/rent/rig') return json(res, 200, rentals.publicRig(needRig(), true));
+    if (req.method === 'POST' && p === '/rent/rig') return json(res, 200, rentals.updateRig(needRig(), body));
+    if (req.method === 'POST' && p === '/rent/rig/remove') return json(res, 200, rentals.removeRig(needRig()));
+    if (req.method === 'POST' && p === '/rent/rig/stop') return json(res, 200, rentals.sellerStop(needRig()));
+    if (req.method === 'POST' && p === '/rent/agent') return json(res, 200, rentals.agent(needRig(), body.stats, body.bye === true));
+    if (req.method === 'POST' && p === '/rent/rentals') return json(res, 200, rentals.createRental(body));
+    if (req.method === 'GET' && (m = p.match(/^\/rent\/rentals\/([0-9a-f]{16})$/))) {
+      const r = escrow.s.rentals[m[1]];
+      return r ? json(res, 200, rentals.publicRental(r)) : json(res, 404, { error: 'no such rental' });
+    }
+    if (req.method === 'POST' && (m = p.match(/^\/rent\/rentals\/([0-9a-f]{16})\/stop$/))) return json(res, 200, rentals.stop(m[1], body.token));
     if (req.method === 'GET' && p === '/fees') return json(res, 200, escrow.fees());
     if (req.method === 'GET' && p === '/reserves') {
       if (Date.now() - reservesCache.at > 60_000) reservesCache = { at: Date.now(), body: await escrow.reserves() };
@@ -160,5 +187,9 @@ http.createServer(async (req, res) => {
   } catch (e) { json(res, e.code === 401 ? 401 : 400, { error: e.message }); }
 }).listen(PORT, '127.0.0.1', () => console.log(`escrow on 127.0.0.1:${PORT} (${NET})`));
 
-const loop = async () => { try { await escrow.tick(); } catch (e) { console.error('tick:', e.message); } setTimeout(loop, 20_000); };
+const loop = async () => {
+  try { await escrow.tick(); } catch (e) { console.error('tick:', e.message); }
+  try { await rentals.tick(); } catch (e) { console.error('rentals:', e.message); }
+  setTimeout(loop, 20_000);
+};
 loop();
