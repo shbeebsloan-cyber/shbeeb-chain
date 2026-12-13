@@ -1,0 +1,13 @@
+START 2026-12-13T06:37:39Z
+Tesla V100-SXM2-16GB, 580.178.04, 300.00 W, 16384 MiB, 1530 MHz
+model name	: Intel(R) Core(TM) i5-4670K CPU @ 3.40GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 06:40:20
+CUDA on Tesla V100-SXM2-16GB: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking Tesla V100-SXM2-16GB for 30 s (batch 16384); keep other GPU work closed...
+  600,300 guesses/s so far
+  600,965 guesses/s so far
+
+Shbeeb benchmark: Tesla V100-SXM2-16GB | 601,202 guesses/s | 238 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 06:40:54 rc=0

@@ -1,0 +1,14 @@
+START 2026-12-13T08:01:05Z
+NVIDIA GeForce RTX 3070 Ti, 595.112.07, 200.00 W, 8192 MiB, 2130 MHz
+NVIDIA GeForce RTX 3070 Ti, 595.112.07, 200.00 W, 8192 MiB, 2100 MHz
+model name	: Intel(R) Core(TM) i3-4160 CPU @ 3.60GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 08:02:37
+CUDA on NVIDIA GeForce RTX 3070 Ti: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce RTX 3070 Ti for 30 s (batch 16384); keep other GPU work closed...
+  527,448 guesses/s so far
+  527,128 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce RTX 3070 Ti | 526,796 guesses/s | 198 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 08:03:13 rc=0

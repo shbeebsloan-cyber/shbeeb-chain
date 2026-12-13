@@ -1,0 +1,14 @@
+START 2026-12-13T06:15:34Z
+NVIDIA A2, 535.309.01, 60.00 W, 15356 MiB, 1770 MHz
+model name	: INTEL(R) XEON(R) SILVER 4510
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 06:16:53
+CUDA on NVIDIA A2: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA A2 for 30 s (batch 16384); keep other GPU work closed...
+  112,699 guesses/s so far
+  112,637 guesses/s so far
+  112,638 guesses/s so far
+
+Shbeeb benchmark: NVIDIA A2 | 112,637 guesses/s | 57 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 06:17:28 rc=0

@@ -1,0 +1,17 @@
+START 2026-12-13T06:44:17Z
+NVIDIA GeForce GTX 1060 6GB, 580.173.02, 80.00 W, 6144 MiB, 2126 MHz
+NVIDIA GeForce GTX 1060 6GB, 580.173.02, 80.00 W, 6144 MiB, 2126 MHz
+NVIDIA GeForce GTX 1060 6GB, 580.173.02, 80.00 W, 6144 MiB, 2126 MHz
+NVIDIA GeForce GTX 1060 6GB, 580.173.02, 80.00 W, 6144 MiB, 2126 MHz
+NVIDIA GeForce GTX 1060 6GB, 580.173.02, 80.00 W, 6144 MiB, 2126 MHz
+model name	: Intel(R) Celeron(R) CPU  J1900  @ 1.99GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 06:46:17
+CUDA on NVIDIA GeForce GTX 1060 6GB: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce GTX 1060 6GB for 30 s (batch 16384); keep other GPU work closed...
+  110,773 guesses/s so far
+  110,772 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce GTX 1060 6GB | 110,791 guesses/s | 48 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 06:47:07 rc=0

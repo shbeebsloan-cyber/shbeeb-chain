@@ -1,7 +1,7 @@
 // The SHBC price estimate: trades, a two-sided book and mining cost combined; the book's bounds; dust and outliers.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateShbcUsd, miningCostUsd, REPORTED_TRADES, MODEL } from '../src/price.js';
+import { estimateShbcUsd, miningCostUsd, REPORTED_TRADES, MODEL, escrowTrades, escrowOffers } from '../src/price.js';
 
 const prices = { btc: { usd: 50000 }, pol: { usd: 0.06 }, ltc: { usd: 36 } };
 const now = REPORTED_TRADES[0].time + 3600;                            // an hour after the reported trade
@@ -52,11 +52,11 @@ test('dust offers are ignored', () => {
 });
 
 test('a two-sided book adds the size-weighted micro-price', () => {
-  // bid $0.0018 x 10,000 SHBC ($18), ask $0.0022 x 5,000 SHBC ($11)
-  const offers = [offer(1, 'btc', 10000, 36000), offer(0, 'btc', 5000, 22000)];
+  // bid $0.0018 x 20,000 SHBC ($36), ask $0.0022 x 15,000 SHBC ($33)
+  const offers = [offer(1, 'btc', 20000, 72000), offer(0, 'btc', 15000, 66000)];
   const e = estimateShbcUsd({ prices, now, offers });
   const book = e.parts.find(p => p.name === 'Order book');
-  near(book.usd, (0.0022 * 18 + 0.0018 * 11) / 29, 1e-9);                // leans toward the bigger side's opposite
+  near(book.usd, (0.0022 * 36 + 0.0018 * 33) / 69, 1e-9);                // leans toward the bigger side's opposite
   assert.ok(e.usd >= 0.0018 && e.usd <= 0.0022);
 });
 
@@ -72,6 +72,43 @@ test('recent on-chain trades outweigh an old one; an outlier is dropped', () => 
   const e = estimateShbcUsd({ prices, now, trades });
   assert.equal(e.parts[0].detail.startsWith('4 trades'), true);          // 3 on-chain + the reported one, outlier gone
   assert.ok(e.usd > lastTrade && e.usd < 0.0031);
+});
+
+test('one odd trade can\'t move the price, however much was paid per coin', () => {
+  const t = (usd, shbc) => ({ chain: 'ltc', shbc: shbc * 1e8, other: Math.round(usd / 36 * shbc * 1e8), time: now - 600 });
+  const base = [t(0.003, 2500), t(0.0028, 2500), t(0.0031, 1000)];
+  const e0 = estimateShbcUsd({ prices, now, trades: base });
+  for (const odd of [t(40, 1), t(1.6, 1), t(0.00001, 5)]) {               // 1 SHBC for 1 LTC; $1.60; a near-giveaway
+    const e = estimateShbcUsd({ prices, now, trades: [...base, odd] });
+    near(e.usd, e0.usd, 0.02);
+  }
+});
+
+test('no single trade outweighs all the others together', () => {
+  const t = (usd, shbc) => ({ chain: 'ltc', shbc: shbc * 1e8, other: Math.round(usd / 36 * shbc * 1e8), time: now - 600 });
+  // a 1,000,000-SHBC trade at $0.01 against two 100-SHBC trades at $0.003: the big one doesn't decide alone
+  const e = estimateShbcUsd({ prices, now: now + 30 * 86400, trades: [t(0.01, 1e6), t(0.003, 100), t(0.003, 100)].map(x => ({ ...x, time: now + 30 * 86400 - 60 })) });
+  assert.ok(e.usd < 0.01 * 0.999, `${e.usd}`);
+});
+
+test('a small order (under $25) neither bounds the price nor counts as the book', () => {
+  const e = estimateShbcUsd({ prices, now, offers: [offer(1, 'btc', 795, 2000)] });      // a $0.80 bid at $0.0013... no: priced
+  const big = estimateShbcUsd({ prices, now, offers: [offer(1, 'ltc', 795, 15000000)] }); // 795 SHBC for 0.15 LTC = $5.40
+  near(e.usd, lastTrade, 1e-9); near(big.usd, lastTrade, 1e-9);
+  assert.equal(big.bounds.floor, null);
+});
+
+test('escrow fills and orders, either way round, become trades and offers', () => {
+  const tr = escrowTrades([
+    { market: 'shbc/ltc', base_amount: '500000000', quote_amount: '1000000', time: 5 },
+    { market: 'usdt/shbc', base_amount: '1000000', quote_amount: '30000000000', time: 6 },
+    { market: 'btc/ltc', base_amount: '1', quote_amount: '1', time: 7 }]);
+  assert.deepEqual(tr.map(({ chain, shbc, other, time }) => [chain, shbc, other, time]), [['ltc', 5e8, 1e6, 5], ['usdt', 3e10, 1e6, 6]]);
+  const of = escrowOffers([
+    { status: 'open', side: 1, coin: 'ltc', shbc: '79500000000', other: '15000000', expires: 9 },
+    { status: 'done', side: 0, coin: 'ltc', shbc: '1', other: '1', expires: 9 },
+    { status: 'open', market: 'btc/ltc', expires: 9 }]);
+  assert.deepEqual(of.map(({ side, chain, shbc, other }) => [side, chain, shbc, other]), [[1, 'ltc', 79500000000, 15000000]]);
 });
 
 test('without any data there is no estimate', () => {

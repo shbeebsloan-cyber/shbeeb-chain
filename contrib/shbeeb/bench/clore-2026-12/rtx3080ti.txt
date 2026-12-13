@@ -1,0 +1,13 @@
+START 2026-12-13T07:51:52Z
+NVIDIA GeForce RTX 3080 Ti, 580.178.04, 275.00 W, 12288 MiB, 2100 MHz
+model name	: AMD Ryzen 5 5600G with Radeon Graphics
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 07:53:00
+CUDA on NVIDIA GeForce RTX 3080 Ti: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce RTX 3080 Ti for 30 s (batch 16384); keep other GPU work closed...
+  905,565 guesses/s so far
+  901,898 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce RTX 3080 Ti | 899,827 guesses/s | 274 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 07:53:34 rc=0

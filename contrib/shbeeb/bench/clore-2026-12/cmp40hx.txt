@@ -1,0 +1,20 @@
+START 2026-12-13T09:22:19Z
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+NVIDIA CMP 40HX, 610.43.03, 140.00 W, 8192 MiB, 2190 MHz
+model name	: Intel(R) Celeron(R) 2955U @ 1.40GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 09:24:13
+CUDA on NVIDIA CMP 40HX: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA CMP 40HX for 30 s (batch 16384); keep other GPU work closed...
+  285,137 guesses/s so far
+  283,571 guesses/s so far
+
+Shbeeb benchmark: NVIDIA CMP 40HX | 282,584 guesses/s | 134 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 09:24:58 rc=0

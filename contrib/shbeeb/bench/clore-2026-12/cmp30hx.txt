@@ -1,0 +1,21 @@
+START 2026-12-13T08:37:36Z
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+NVIDIA CMP 30HX, 610.43.03, 70.00 W, 6144 MiB, 2100 MHz
+model name	: Intel(R) Celeron(R) CPU G1840 @ 2.80GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 08:39:10
+CUDA on NVIDIA CMP 30HX: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA CMP 30HX for 30 s (batch 16384); keep other GPU work closed...
+  140,734 guesses/s so far
+  140,657 guesses/s so far
+  140,523 guesses/s so far
+
+Shbeeb benchmark: NVIDIA CMP 30HX | 140,523 guesses/s | 69 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 08:40:05 rc=0

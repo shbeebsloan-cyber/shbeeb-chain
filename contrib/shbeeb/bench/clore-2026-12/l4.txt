@@ -1,0 +1,16 @@
+START 2026-12-13T09:10:38Z
+NVIDIA L4, 595.112.07, 72.00 W, 23034 MiB, 2040 MHz
+NVIDIA L4, 595.112.07, 72.00 W, 23034 MiB, 2040 MHz
+NVIDIA L4, 595.112.07, 72.00 W, 23034 MiB, 2040 MHz
+NVIDIA L4, 595.112.07, 72.00 W, 23034 MiB, 2040 MHz
+model name	: Intel(R) Xeon(R) CPU @ 2.20GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 09:10:59
+CUDA on NVIDIA L4: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA L4 for 30 s (batch 16384); keep other GPU work closed...
+  388,713 guesses/s so far
+  387,584 guesses/s so far
+
+Shbeeb benchmark: NVIDIA L4 | 388,037 guesses/s | 71 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 09:11:34 rc=0

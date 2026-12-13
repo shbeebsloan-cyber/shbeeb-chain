@@ -1,0 +1,13 @@
+START 2026-12-13T05:46:18Z
+NVIDIA GeForce GTX 1070, 580.196.07, 151.00 W, 8192 MiB, 1936 MHz
+model name	: Intel(R) Core(TM) i5-7500 CPU @ 3.40GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 05:47:44
+CUDA on NVIDIA GeForce GTX 1070: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce GTX 1070 for 30 s (batch 16384); keep other GPU work closed...
+  169,465 guesses/s so far
+  169,151 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce GTX 1070 | 168,831 guesses/s | 123 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 05:48:18 rc=0

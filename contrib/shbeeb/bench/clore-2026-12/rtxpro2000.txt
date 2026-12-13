@@ -1,0 +1,15 @@
+START 2026-12-13T08:43:06Z
+NVIDIA RTX PRO 2000 Blackwell, 595.112.07, 70.00 W, 16311 MiB, 3090 MHz
+NVIDIA RTX PRO 2000 Blackwell, 595.112.07, 70.00 W, 16311 MiB, 3090 MHz
+NVIDIA RTX PRO 2000 Blackwell, 595.112.07, 70.00 W, 16311 MiB, 3090 MHz
+model name	: Intel(R) Xeon(R) W-2123 CPU @ 3.60GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 08:43:57
+CUDA on NVIDIA RTX PRO 2000 Blackwell: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA RTX PRO 2000 Blackwell for 30 s (batch 16384); keep other GPU work closed...
+  409,963 guesses/s so far
+  409,677 guesses/s so far
+
+Shbeeb benchmark: NVIDIA RTX PRO 2000 Blackwell | 409,404 guesses/s | 70 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 08:44:32 rc=0

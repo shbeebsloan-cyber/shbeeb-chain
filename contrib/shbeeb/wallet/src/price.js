@@ -1,19 +1,22 @@
-// An estimate of SHBC's price in USD from everything the wallet can see, with a range and the reasons.
+// An estimate of SHBC's price in USD from everything the wallet can see, with a range and the reasons. This one number
+// is the market price everywhere (wallet, exchange, the /trade page); it is not any single pair's last trade.
 //
 // Three kinds of evidence, each turned into a log-price with an uncertainty, then combined by precision
-// (1 / uncertainty²), so the firmer evidence counts for more:
+// (1 / uncertainty^2), so the firmer evidence counts for more:
 //
-//   1. Trades: finished swaps (and the reported last trade). Each counts by the square root of its USD size and
-//      halves in weight every 3 days. With 3+ trades, outliers (more than 3 median deviations, and at least ~2x, off) are dropped.
-//      Old trades grow less certain.
-//   2. The order book, only when it is two-sided (someone buying and someone selling): the size-weighted
-//      "micro-price" between the best bid and ask, as uncertain as half the spread.
+//   1. Trades: finished atomic swaps, filled escrow orders (every pair, in USD) and the reported last trade. Each
+//      counts by the square root of the SHBC it moved (not its dollar size at its own price, so overpaying for one
+//      coin buys no extra say) and halves in weight every 3 days, and no one trade may outweigh all the others
+//      together. The centre is the weighted median, so one odd trade can't drag it; with 3+ trades, outliers (more
+//      than 3 median deviations, and at least ~2x, off) are dropped as well. Old trades grow less certain.
+//   2. The order book (swap offers and open escrow orders), only when it is two-sided (someone buying and someone
+//      selling): the size-weighted "micro-price" between the best bid and ask, as uncertain as half the spread.
 //   3. What a coin costs to mine: the network's hash rate, a typical GPU's efficiency and a typical electricity
 //      price give dollars per second, divided by the SHBC miners earn per second. A loose anchor (wide
 //      uncertainty), since the real efficiency and power price vary a lot.
 //
 // Then the book bounds it: nobody pays more than the cheapest SHBC for sale or less than the best bid, so the
-// estimate is kept between them. Offers worth under $5 do not count, so dust can't move it.
+// estimate is kept between them. Offers worth under $25 do not count, so one small order can't move it.
 import { UNITS } from './swapmsg.js';
 
 export const MODEL = {
@@ -21,7 +24,7 @@ export const MODEL = {
   hashesPerJoule: 5000,     // typical ShbeebHash GPU efficiency (a few thousand to tens of thousands H/J)
   usdPerKwh: 0.12,          // typical home electricity
   costSigma: 0.9,           // mining cost is a loose anchor (±~2.5x)
-  minOfferUsd: 5,           // smaller offers don't bound the price
+  minOfferUsd: 25,          // smaller offers neither bound the price nor count as the book (one small order can't move it)
   band: 1.28,               // ±1.28σ = 80% range
 };
 // The most recent trade before the exchange recorded trades on chain (0.00004018 BTC for 1,000 SHBC, 10 Dec 2026).
@@ -37,24 +40,56 @@ export function unitUsd(x, prices) {
   return (Number(x.other) / u * p) / (Number(x.shbc) / 1e8);
 }
 
+/** Weighted median of [{ l, w }]. */
+function wmedian(pts) {
+  const s = [...pts].sort((a, b) => a.l - b.l), half = s.reduce((a, p) => a + p.w, 0) / 2;
+  let c = 0;
+  for (const p of s) { c += p.w; if (c >= half) return p.l; }
+  return s[s.length - 1].l;
+}
+
 function fromTrades(trades, prices, now) {
+  // Weight by coins traded, not dollars at the trade's own price: overpaying for 1 SHBC must not make a trade count more.
   let pts = trades.map(t => {
     const usd = unitUsd(t, prices);
     if (!usd || !t.time) return null;
-    const age = Math.max(0, now - t.time) / DAY, vol = usd * Number(t.shbc) / 1e8;
-    return { l: Math.log(usd), w: Math.sqrt(Math.max(vol, 0.01)) * 0.5 ** (age / MODEL.halfLifeDays), age };
+    const age = Math.max(0, now - t.time) / DAY, decay = 0.5 ** (age / MODEL.halfLifeDays), coins = Number(t.shbc) / 1e8;
+    return { l: Math.log(usd), w: Math.sqrt(Math.max(coins, 0.01)) * decay, coins: coins * decay, age };
   }).filter(Boolean);
+  const cap = list => {                                   // no single trade outweighs all the others together
+    if (list.length < 2) return list;
+    const W0 = list.reduce((a, p) => a + p.w, 0);
+    return list.map(p => ({ ...p, w: Math.min(p.w, W0 - p.w) }));
+  };
+  pts = cap(pts);
   if (pts.length >= 3) {
-    const m = median(pts.map(p => p.l)), mad = Math.max(0.25, median(pts.map(p => Math.abs(p.l - m))));
-    pts = pts.filter(p => Math.abs(p.l - m) <= 3 * mad);
+    const m = wmedian(pts), mad = Math.max(0.25, wmedian(pts.map(p => ({ l: Math.abs(p.l - m), w: p.w }))));
+    pts = cap(pts.filter(p => Math.abs(p.l - m) <= 3 * mad));
   }
   if (!pts.length) return null;
   const W = pts.reduce((a, p) => a + p.w, 0), W2 = pts.reduce((a, p) => a + p.w * p.w, 0);
-  const mu = pts.reduce((a, p) => a + p.w * p.l, 0) / W;
-  const varW = pts.reduce((a, p) => a + p.w * (p.l - mu) ** 2, 0) / W;
+  const mu = wmedian(pts);
+  const mad = wmedian(pts.map(p => ({ l: Math.abs(p.l - mu), w: p.w })));         // weighted median deviation
   const nEff = W * W / W2, newest = Math.min(...pts.map(p => p.age));
   const stale = 0.3 * Math.min(newest / 7, 2);
-  return { mu, sigma: Math.sqrt(0.15 ** 2 / nEff + varW + stale ** 2), n: pts.length, newest };
+  return { mu, sigma: Math.sqrt(0.15 ** 2 / nEff + (1.48 * mad) ** 2 + stale ** 2), n: pts.length, newest,
+    dollars: pts.reduce((a, p) => a + p.coins, 0) * Math.exp(mu) };
+}
+
+/** Filled escrow trades (any pair with SHBC on one side) as { chain, shbc, other, time } for the estimate. */
+export function escrowTrades(list = []) {
+  return list.map(t => {
+    const [b, q] = String(t.market || '').split('/');
+    if (b === 'shbc') return { chain: q, shbc: Number(t.base_amount), other: Number(t.quote_amount), time: t.time, escrow: true };
+    if (q === 'shbc') return { chain: b, shbc: Number(t.quote_amount), other: Number(t.base_amount), time: t.time, escrow: true };
+    return null;
+  }).filter(Boolean);
+}
+
+/** Open escrow orders with SHBC on one side, in the swap-offer shape ({ side, chain, shbc, other, expires }). */
+export function escrowOffers(list = []) {
+  return list.filter(o => o.status === 'open' && o.coin && o.shbc != null)
+    .map(o => ({ side: o.side, chain: o.coin, shbc: Number(o.shbc), other: Number(o.other), expires: o.expires, escrow: true }));
 }
 
 function bookSides(offers, prices, now) {
@@ -89,7 +124,7 @@ export function estimateShbcUsd({ trades = [], offers = [], prices = {}, network
   const parts = [];
   const t = fromTrades([...trades, ...REPORTED_TRADES], prices, now);
   if (t) parts.push({ name: 'Recent trades', ...t,
-    detail: `${t.n} trade${t.n === 1 ? '' : 's'}, newest ${t.newest < 1 ? 'today' : `${Math.round(t.newest)} days ago`}` });
+    detail: `${t.n} trade${t.n === 1 ? '' : 's'}, about $${t.dollars < 10 ? t.dollars.toFixed(2) : Math.round(t.dollars)} of recent volume, newest ${t.newest < 1 ? 'today' : `${Math.round(t.newest)} days ago`}` });
   const sides = bookSides(offers, prices, now), b = fromBook(sides);
   if (b) parts.push({ name: 'Order book', ...b, detail: 'between the best bid and the cheapest offer, by size' });
   const cost = miningCostUsd(network);

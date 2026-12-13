@@ -1,0 +1,14 @@
+START 2026-12-13T05:36:05Z
+NVIDIA GeForce GTX 1050, 580.196.07, [N/A], 4096 MiB, 1911 MHz
+model name	: Genuine Intel(R) CPU 0000 @ 1.60GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 05:37:39
+CUDA on NVIDIA GeForce GTX 1050: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce GTX 1050 for 30 s (batch 16384); keep other GPU work closed...
+  39,277 guesses/s so far
+  39,257 guesses/s so far
+  39,264 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce GTX 1050 | 39,264 guesses/s | power: add your card's draw (W) | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 05:38:14 rc=0

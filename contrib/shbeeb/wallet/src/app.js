@@ -8,10 +8,11 @@ import { ShbeebApi, EsploraApi } from './backends.js';
 import { EvmWallet, TokenWallet, evmAdapter, tokenAdapter } from './evm.js';
 import { TronApi, TronWallet, TronTokenWallet, tronAdapter } from './tron.js';
 import { LegacyWallet, BitcoreApi, validLegacy, legacyAddress } from './legacy.js';
+import { coinIcon } from './icons.js';
 import { market as marketOf, COINS as COIN_INFO } from './coins.js';
 import { SolWallet, validSolAddress } from './sol.js';
 import { tronToHex20, p2wpkhAddress } from './keys.js';
-import { estimateShbcUsd } from './price.js';
+import { estimateShbcUsd, escrowTrades, escrowOffers } from './price.js';
 import { SwapEngine, utxoAdapter } from './swap.js';
 import { roles, SYMBOL, UNITS, toUnits } from './swapmsg.js';
 import { isAddress } from 'ethers';
@@ -206,7 +207,8 @@ function shbcBook(coin) {
 }
 /** SHBC in USD from the price model (src/price.js): trades, a two-sided book and mining cost, bounded by the book. */
 function shbcUsd() {
-  const e = estimateShbcUsd({ trades: S.trades || [], offers: S.offers || [], prices: S.prices, network: S.network });
+  const e = estimateShbcUsd({ trades: [...(S.trades || []), ...escrowTrades(S.etrades)],
+    offers: [...(S.offers || []), ...escrowOffers(S.escrowOrders)], prices: S.prices, network: S.network });
   return e && { ...e, why: `estimate, likely ${usd(e.low)}–${usd(e.high)}` };
 }
 const valueUsd = c => {
@@ -249,7 +251,7 @@ function render() {
 }
 
 function card(...kids) { return h('div', { class: 'card' }, ...kids); }
-function brand() { return h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'S'), h('div', {}, h('b', {}, 'Shbeeb Wallet'), h('small', {}, 'SHBC · BTC · LTC · DOGE · BCH · ETH · USDT · USDC · SOL · TRX · BNB · POL'))); }
+function brand() { return h('div', { class: 'brand' }, coinIcon('shbc', 40), h('div', {}, h('b', {}, 'Shbeeb Wallet'), h('small', {}, 'SHBC · BTC · LTC · DOGE · BCH · ETH · USDT · USDC · SOL · TRX · BNB · POL'))); }
 
 function welcomeScreen() {
   return h('div', { class: 'center' }, card(brand(),
@@ -356,7 +358,7 @@ function unlockScreen() {
 function shell() {
   const nav = (id, label, icon) => h('button', { class: 'nav' + (S.view === id ? ' on' : ''), onclick: () => { S.view = id; S.panel = null; render(); } },
     h('span', { class: 'ico' }, icon), label);
-  const main = h('main', {});
+  const main = h('main', { class: S.view === 'exchange' ? 'wide' : '' });
   if (S.view === 'wallet') main.append(walletView());
   else if (S.view === 'exchange') main.append(exchangeView());
   else if (S.view === 'offers') main.append(offersView());
@@ -391,7 +393,7 @@ function walletView() {
     const pr = c === 'shbc' ? shbcUsd() : S.prices[c];
     const v = valueUsd(c);
     grid.append(h('div', { class: 'coin' },
-      h('div', { class: 'coin-top' }, h('div', { class: `badge c-${c}` }, SYMBOL[c].slice(0, 1)), h('div', {}, h('b', {}, NAMES[c]), h('small', {}, SYMBOL[c]))),
+      h('div', { class: 'coin-top' }, coinIcon(c, 36), h('div', {}, h('b', {}, NAMES[c]), h('small', {}, SYMBOL[c]))),
       h('div', { class: 'amount' }, bal != null ? fmtBase(c, bal) : err ? '—' : '…', h('span', {}, ' ' + SYMBOL[c])),
       h('div', { class: 'muted small' }, v != null && bal > 0n ? `≈ ${usd(v)} · ` : '',
         pr ? `1 ${SYMBOL[c]} = ${usd(pr.usd)}` : c === 'shbc' ? 'No market price yet' : '',
@@ -505,78 +507,406 @@ const STATUS = {
   cancelled: ['Cancelled', 'The offer was withdrawn, or the trade stopped before any coins were locked.'],
 };
 
+// ------------------------------------------------------------------ exchange: escrow order book, chart and order panel
+// price-history ranges the exchange chart offers (id, button)
+const EX_RANGES = [['1h', '1H'], ['12h', '12H'], ['24h', '1D'], ['7d', '1W'], ['30d', '1M'], ['all', 'All']];
+const priceUsd = c => (c === 'shbc' ? shbcUsd()?.usd : S.prices[c]?.usd);
+const exForm = () => S.of || (S.of = { side: 'buy', mode: 'limit', price: '', amount: '', hours: 24, order: null });
+
+/** Trades and the 24-hour ticker of the market on screen (older escrow servers have neither: the page still works). */
+async function refreshMarket() {
+  const m = S.market;
+  if (!m || !S.wallets) return;
+  const q = encodeURIComponent(m);
+  const [t, k] = await Promise.allSettled([ej(`/trades?market=${q}&limit=500`), ej(`/ticker?market=${q}`)]);
+  S.mtrades = S.mtrades || {}; S.tickers = S.tickers || {};
+  S.mtrades[m] = t.status === 'fulfilled' ? t.value.trades : (S.mtrades[m] || []);
+  if (k.status === 'fulfilled') S.tickers[m] = k.value;
+  if (S.view === 'exchange') softRender();
+}
+
 function exchangeView() {
-  const cfg = settings();
-  const ready = c => tradable(c, cfg);
-  const open = openPairs(cfg);
   const coins = S.escrowCoins || ['shbc', 'btc', 'ltc'];
   if (!S.market || !S.market.split('/').every(c => coins.includes(c))) S.market = marketOf('shbc', coins.includes('ltc') ? 'ltc' : coins.find(c => c !== 'shbc')).id;
   const [base, quote] = S.market.split('/');
-  const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Trade'),
-    h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshOffers(); await tickSwaps(); await refreshEscrow(); }) }, 'Refresh')));
-  wrap.append(h('p', { class: 'muted' }, 'Buy or sell any two coins. Escrow trades settle by themselves a few minutes after both sides pay, so you can close the wallet. ',
-    'Prefer not to trust anyone with your coins? SHBC pairs also have atomic swaps under Advanced (your wallet has to stay open while a swap runs). ',
+  if (!S.mtrades?.[S.market]) refreshMarket();
+  const wrap = h('div', { class: 'view ex' });
+  if (S.panel) {
+    const shut = () => setPanel(null);
+    wrap.append(h('div', { class: 'modal', onclick: e => { if (e.target.classList.contains('modal')) shut(); } },
+      h('div', { class: 'modal-box' }, h('button', { class: 'x modal-x', 'aria-label': 'Close', onclick: shut }, '×'), S.panel)));
+  }
+  wrap.append(exHeader(base, quote, coins));
+  wrap.append(h('div', { class: 'ex-grid' },
+    exChart(), exBook(base, quote), exOrderForm(base, quote),
+    exMine(), exRecent(base, quote), exBalances(base, quote)));
+  wrap.append(exMore(base, quote));
+  return wrap;
+}
+
+function pickMarket(m) {
+  S.market = m; S.panel = null; S.of = { ...exForm(), price: '', amount: '', order: null };
+  const [b, q] = m.split('/');
+  if (b === 'shbc' || q === 'shbc') S.pair = b === 'shbc' ? q : b;
+  render(); refreshMarket();
+}
+
+/** Top bar: the pair (click to switch), last trade, and the 24-hour figures. */
+function exHeader(base, quote, coins) {
+  const k = S.tickers?.[S.market], pu = priceUsd(quote);
+  const live = S.escrowMarkets || [];
+  const list = [...new Set([S.market, ...live.map(m => m.market), ...coins.filter(c => c !== 'shbc').map(c => marketOf('shbc', c).id)])];
+  const selA = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === base }, `${LABEL(c)} · ${NAMES[c]}`)));
+  const selB = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === quote }, `${LABEL(c)} · ${NAMES[c]}`)));
+  const other = () => { if (selA.value !== selB.value) pickMarket(marketOf(selA.value, selB.value).id); };
+  selA.onchange = other; selB.onchange = other;
+  const menu = h('details', { class: 'ex-pair' },
+    h('summary', {}, h('span', { class: 'ex-icons' }, coinIcon(base, 34), coinIcon(quote, 34)),
+      h('span', {}, h('b', {}, `${LABEL(base)} `, h('span', { class: 'muted' }, `/ ${LABEL(quote)}`)), h('small', {}, `${NAMES[base]} / ${NAMES[quote]}`)),
+      h('span', { class: 'pill' }, 'ESCROW'), h('span', { class: 'caret' }, '▾')),
+    h('div', { class: 'ex-pairlist' },
+      h('div', { class: 'muted small' }, 'Markets'),
+      list.map(m => {
+        const info = live.find(x => x.market === m), [b, q] = m.split('/');
+        return h('button', { class: 'ex-pairrow' + (m === S.market ? ' on' : ''), onclick: () => pickMarket(m) },
+          h('span', { class: 'tabicons' }, coinIcon(b, 18), coinIcon(q, 18)), h('b', {}, `${LABEL(b)} / ${LABEL(q)}`),
+          h('span', { class: 'muted small' }, info ? `${info.orders} order${info.orders === 1 ? '' : 's'}` : ''));
+      }),
+      h('div', { class: 'muted small' }, 'Any two coins'),
+      h('div', { class: 'ex-any' }, selA, h('span', { class: 'muted' }, '/'), selB)));
+  const stat = (label, val, cls = '') => h('div', { class: 'ex-stat' }, h('small', {}, label), h('b', { class: cls }, val ?? '—'));
+  const ch = k?.change;
+  return h('div', { class: 'ex-head' }, menu,
+    h('div', { class: 'ex-last' }, h('b', { class: ch == null ? '' : ch >= 0 ? 'up' : 'down' }, k?.last != null ? nice(k.last) : '—', h('span', {}, ` ${LABEL(quote)}`)),
+      h('small', {}, k?.last != null && pu ? `≈ ${usd(k.last * pu)} · last trade` : 'Last trade')),
+    stat('24h change', ch != null ? `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%` : null, ch == null ? '' : ch >= 0 ? 'up' : 'down'),
+    stat('24h high', k?.high != null ? nice(k.high) : null),
+    stat('24h low', k?.low != null ? nice(k.low) : null),
+    stat(`24h volume (${LABEL(base)})`, k ? fmtUnits(base, k.volume_base) : null),
+    stat(`24h volume (${LABEL(quote)})`, k ? fmtUnits(quote, k.volume_quote) : null),
+    h('button', { class: 'btn small ex-refresh', title: 'Refresh', onclick: e => busy(e.target, async () => { await refreshEscrow(); await refreshMarket(); await refreshBalances(); }) }, '↻'));
+}
+
+/** The one SHBC chart: SHBC's market price in USD over time (the estimate from every pair's trades, the order book and
+ *  mining cost; src/price.js), not any single pair's last trade, so one odd fill can't spike or sink it. Line plus the
+ *  likely range as a band, with a crosshair readout. */
+function exChart() {
+  const cur = S.histRange || '24h', lbl = (EX_RANGES.find(r => r[0] === cur) || [, cur])[1];
+  const now = shbcUsd();
+  const box = h('div', { class: 'card ex-chart' },
+    h('div', { class: 'ex-phead' }, h('h3', {}, 'SHBC price ', h('span', { class: 'muted' }, 'USD · all markets')),
+      h('div', { class: 'ex-ranges', role: 'group', 'aria-label': 'Time range' }, EX_RANGES.map(([id, label]) =>
+        h('button', { class: cur === id ? 'on' : '', 'aria-pressed': cur === id ? 'true' : 'false',
+          onclick: () => { S.histRange = id; S.hist = null; render(); refreshHistory(); } }, label)))));
+  const d = S.hist && S.hist.range === cur ? S.hist : null;
+  if (now) {                                              // today's price, big, above the chart
+    const day = d?.bars?.filter(Boolean) || [], start = cur === '24h' && day.length ? day[0].usd : null;
+    const ch = start ? (now.usd / start - 1) * 100 : null;
+    box.append(h('div', { class: 'ex-usd' }, h('span', { class: 'ex-big' }, now.usd >= 1 ? usd(now.usd) : `$${now.usd.toPrecision(3)}`),
+      ch != null ? h('b', { class: ch >= 0 ? 'up' : 'down' }, `${ch >= 0 ? '+' : ''}${ch.toFixed(1)}% 24h`) : null,
+      h('small', { class: 'muted' }, `likely $${now.low.toPrecision(3)} to $${now.high.toPrecision(3)}`)));
+  }
+  if (!d) {
+    if (!S.hist && !S.histError) refreshHistory();
+    box.append(h('div', { class: 'ex-empty' }, h('p', { class: 'muted' }, S.histError ? `Could not load the price history: ${S.histError}` : 'Loading…')));
+    return box;
+  }
+  const pts = d.bars.filter(Boolean).map(b => ({ t: b.t + d.step / 2, p: b.usd, lo: b.low, hi: b.high }));
+  if (!pts.length) { box.append(h('div', { class: 'ex-empty' }, h('p', { class: 'muted' }, 'No price recorded in this range yet.'))); return box; }
+  const W = 760, H = 440, L = 12, R = 96, T = 16, B = 30, from = d.from, span = d.to - d.from;
+  const vals = pts.map(p => p.p);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  // the band can be much wider than the line; show it, but don't let it flatten the line
+  lo = Math.max(Math.min(...pts.map(p => p.lo)), lo - (hi - lo || hi * 0.2)); hi = Math.min(Math.max(...pts.map(p => p.hi)), hi + (hi - lo || hi * 0.2));
+  const pad = (hi - lo) * 0.08 || hi * 0.05; lo = Math.max(0, lo - pad); hi += pad;
+  const x = t => L + (W - L - R) * Math.min(1, Math.max(0, (t - from) / span)), y = p => T + (H - T - B) * (1 - (Math.min(hi, Math.max(lo, p)) - lo) / (hi - lo));
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.p).toFixed(1)}`).join(' ');
+  const band = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.hi).toFixed(1)}`).join(' ')
+    + ' ' + [...pts].reverse().map(p => `L${x(p.t).toFixed(1)},${y(p.lo).toFixed(1)}`).join(' ') + ' Z';
+  const first = pts[0].p, last = pts[pts.length - 1].p, cls = last >= first ? 'up' : 'down';
+  const tip = h('div', { class: 'chart-tip', hidden: true });
+  const cross = svg('line', { class: 'ex-cross', y1: T, y2: H - B, x1: -10, x2: -10 });
+  const dot = svg('circle', { r: 4, cx: -10, cy: -10, class: `ex-dot ${cls}` });
+  const fmt = v => (v >= 1 ? usd(v) : `$${v.toPrecision(3)}`);
+  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart ex-svg', role: 'img', 'aria-label': `SHBC price in US dollars, ${lbl}` },
+    svg('defs', {}, svg('linearGradient', { id: 'exfill', x1: 0, y1: 0, x2: 0, y2: 1 },
+      svg('stop', { offset: '0%', class: `stop-${cls}`, 'stop-opacity': '.28' }), svg('stop', { offset: '100%', class: `stop-${cls}`, 'stop-opacity': '0' }))),
+    [0, 0.25, 0.5, 0.75, 1].map(f => { const v = lo + (hi - lo) * f;
+      return [svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid ex-grid-line' }), svg('text', { x: W - R + 8, y: y(v) + 4, class: 'tick' }, fmt(v))]; }),
+    [0, 0.25, 0.5, 0.75, 1].map(f => svg('text', { x: L + (W - L - R) * f, y: H - 8, class: 'tick', 'text-anchor': f === 0 ? 'start' : f === 1 ? 'end' : 'middle' }, tickLabel(from + span * f, span / 4))),
+    svg('path', { d: band, class: 'ex-band' }),
+    pts.length > 1 ? svg('path', { d: `${line} V${H - B} H${x(pts[0].t).toFixed(1)} Z`, fill: 'url(#exfill)' }) : null,
+    svg('path', { d: line, class: `ex-line ${cls}` }),
+    svg('line', { x1: L, x2: W - R, y1: y(last), y2: y(last), class: `ex-lastline ${cls}` }),
+    svg('rect', { x: W - R + 2, y: y(last) - 10, width: R - 4, height: 20, rx: 4, class: `ex-lasttag ${cls}` }),
+    svg('text', { x: W - R + 8, y: y(last) + 4, class: 'ex-lasttxt' }, fmt(last)),
+    cross, dot);
+  const hit = svg('rect', { x: L, y: T, width: W - L - R, height: H - T - B, class: 'hit' });
+  plot.append(hit);
+  hit.addEventListener('mousemove', ev => {
+    const r = plot.getBoundingClientRect(), px = (ev.clientX - r.left) / r.width * W;
+    const at = pts.reduce((a, p) => (Math.abs(x(p.t) - px) < Math.abs(x(a.t) - px) ? p : a), pts[0]);
+    cross.setAttribute('x1', x(at.t)); cross.setAttribute('x2', x(at.t)); dot.setAttribute('cx', x(at.t)); dot.setAttribute('cy', y(at.p));
+    tip.hidden = false;
+    tip.replaceChildren(h('b', {}, fmt(at.p)), h('div', {}, new Date(Math.min(at.t, d.to) * 1000).toLocaleString()),
+      h('div', { class: 'muted' }, `likely ${fmt(at.lo)}–${fmt(at.hi)}`));
+    tip.style.left = `${Math.min(78, Math.max(1, x(at.t) / W * 100 - 10))}%`;
+  });
+  hit.addEventListener('mouseleave', () => { tip.hidden = true; for (const el of [cross]) { el.setAttribute('x1', -10); el.setAttribute('x2', -10); } dot.setAttribute('cx', -10); });
+  const change = first ? (last / first - 1) * 100 : null;
+  box.append(h('div', { class: 'chart-wrap' }, plot, tip),
+    h('div', { class: 'ex-foot muted small' },
+      h('span', {}, change != null ? h('b', { class: cls }, `${change >= 0 ? '+' : ''}${change.toFixed(1)}% `) : null, `over ${lbl}`, now ? ` · now ${fmt(now.usd)}` : ''),
+      h('span', {}, 'Local time')),
+    h('p', { class: 'muted small' }, "One price for SHBC from every market's trades (weighted by coins traded, so one odd trade can't move it), ",
+      "the order book and mining cost. Each pair's own fills are under Recent trades."));
+  return box;
+}
+
+/** Asks (red, cheapest nearest the middle) over bids (green), grouped by price, with running depth. Click a row to take it. */
+function exBook(base, quote) {
+  const list = (S.escrowOrders || []).filter(o => o.market === S.market);
+  const mine = new Set(myEscrow().map(x => (x.kind === 'order' ? x.id : x.order)));
+  const group = (orders) => {
+    const by = new Map();
+    for (const o of orders) { const g = by.get(o.price) || { price: o.price, amt: 0, orders: [] }; g.amt += Number(o.base_amount) / UNITS[base]; g.orders.push(o); by.set(o.price, g); }
+    return [...by.values()];
+  };
+  const asks = group(list.filter(o => o.type === 'ask')).sort((a, b) => a.price - b.price).slice(0, 12);
+  const bids = group(list.filter(o => o.type === 'bid')).sort((a, b) => b.price - a.price).slice(0, 12);
+  let c = 0; for (const g of asks) g.depth = (c += g.amt); c = 0; for (const g of bids) g.depth = (c += g.amt);
+  const max = Math.max(1e-12, ...asks.map(g => g.depth), ...bids.map(g => g.depth));
+  const row = (g, ask) => {
+    const own = g.orders.every(o => mine.has(o.id)), o = g.orders.find(x => !mine.has(x.id));
+    const sel = S.of?.order && g.orders.some(x => x.id === S.of.order.id);
+    const el = h('button', { class: `ex-row ${ask ? 'ask' : 'bid'}${sel ? ' sel' : ''}`,
+      title: own ? 'Your order' : `${ask ? 'Buy' : 'Sell'} ${nice(g.amt)} ${LABEL(base)} at ${nice(g.price)} ${LABEL(quote)}${g.orders.length > 1 ? ` (${g.orders.length} orders, each fills whole)` : ''}`,
+      disabled: own || null,
+      onclick: () => { Object.assign(exForm(), { side: ask ? 'buy' : 'sell', mode: 'market', order: o, price: String(g.price) }); render(); } },
+      h('span', { class: ask ? 'down' : 'up' }, nice(g.price), own ? h('i', { class: 'ex-own', title: 'yours' }) : null),
+      h('span', {}, nice(g.amt)), h('span', { class: 'muted' }, nice(g.depth)));
+    el.style.setProperty('--w', `${(g.depth / max * 100).toFixed(1)}%`);      // the page's CSP blocks style attributes
+    return el;
+  };
+  const k = S.tickers?.[S.market], tr = S.mtrades?.[S.market] || [];
+  const lastUp = tr.length < 2 || tr[0].price >= tr[1].price;
+  const spread = asks.length && bids.length ? asks[0].price - bids[0].price : null;
+  const pu = priceUsd(quote);
+  return h('div', { class: 'card ex-book' },
+    h('div', { class: 'ex-phead' }, h('h3', {}, 'Order book'), h('span', { class: 'muted small' }, `${list.length} order${list.length === 1 ? '' : 's'}`)),
+    S.escrowError ? h('div', { class: 'err' }, 'Could not load the book: ' + S.escrowError) : null,
+    h('div', { class: 'ex-cols muted small' }, h('span', {}, `Price (${LABEL(quote)})`), h('span', {}, `Amount (${LABEL(base)})`), h('span', {}, 'Depth')),
+    h('div', { class: 'ex-side asks' }, asks.length ? [...asks].reverse().map(g => row(g, true)) : h('p', { class: 'muted small ex-none' }, `Nobody is selling ${LABEL(base)} yet.`)),
+    h('div', { class: 'ex-mid' },
+      h('b', { class: k?.last != null ? (lastUp ? 'up' : 'down') : '' }, k?.last != null ? nice(k.last) : '—', k?.last != null ? (lastUp ? ' ↗' : ' ↘') : ''),
+      h('span', { class: 'muted small' }, k?.last != null && pu ? `≈ ${usd(k.last * pu)}` : LABEL(quote)),
+      h('span', { class: 'muted small ex-spread' }, spread != null ? `Spread ${nice(spread)} (${((asks[0].price / bids[0].price - 1) * 100).toFixed(2)}%)` : 'Spread —')),
+    h('div', { class: 'ex-side bids' }, bids.length ? bids.map(g => row(g, false)) : h('p', { class: 'muted small ex-none' }, `Nobody is buying ${LABEL(base)} yet.`)),
+    h('div', { class: 'ex-foot small' }, h('span', { class: 'muted' }, 'Escrow order book · orders fill whole'), h('span', { class: 'ex-live' }, 'Live')));
+}
+
+/** Buy / sell panel. Limit posts an order to the book; Market takes a whole order that is already there. */
+function exOrderForm(base, quote) {
+  const f = exForm(), buy = f.side === 'buy';
+  const give = buy ? quote : base, get = buy ? base : quote;
+  const bal = S.balances[give], avail = bal == null ? null : Number(bal) / 10 ** DECIMALS[give];
+  const bps = S.escrowFee?.[get] || 0;
+  const err = h('div', { class: 'err' });
+  const sideBtn = s => h('button', { class: `ex-sidebtn ${s}${f.side === s ? ' on' : ''}`, onclick: () => { Object.assign(f, { side: s, order: null }); render(); } },
+    `${s === 'buy' ? 'Buy' : 'Sell'} ${LABEL(base)}`);
+  const modeBtn = (m, label) => h('button', { class: f.mode === m ? 'on' : '', onclick: () => { f.mode = m; if (m === 'limit') f.order = null; render(); } }, label);
+  const box = h('div', { class: 'card ex-form' },
+    h('div', { class: 'ex-phead' }, h('h3', {}, 'Place order'), h('span', { class: 'pill' }, 'ESCROW')),
+    h('div', { class: 'ex-sides' }, sideBtn('buy'), sideBtn('sell')),
+    h('div', { class: 'ex-modes' }, modeBtn('limit', 'Limit'), modeBtn('market', 'Market')),
+    h('div', { class: 'ex-avail' }, h('span', { class: 'muted' }, 'Available'),
+      h('span', {}, bal == null ? '—' : `${fmtBase(give, bal)} `, h('small', { class: 'muted' }, LABEL(give)),
+        h('button', { class: 'ex-plus', title: `Receive ${LABEL(give)}`, onclick: () => { S.view = 'wallet'; S.panel = null; render(); showReceive(give); } }, '+'))));
+
+  if (f.mode === 'market') {
+    const opp = (S.escrowOrders || []).filter(o => o.market === S.market && o.type === (buy ? 'ask' : 'bid'))
+      .filter(o => !myEscrow().some(x => x.id === o.id)).sort((a, b) => (buy ? a.price - b.price : b.price - a.price)).slice(0, 6);
+    const pick = (f.order && opp.find(o => o.id === f.order.id)) || opp[0];
+    if (!pick) {
+      box.append(h('p', { class: 'muted small ex-note' }, `There are no orders to ${buy ? 'buy from' : 'sell to'} right now. Switch to Limit to post your own; it will sit in the book until someone takes it.`));
+      return box;
+    }
+    box.append(h('label', {}, `Pick an order · ${buy ? 'cheapest first' : 'best bid first'}`),
+      h('div', { class: 'ex-picks' }, opp.map(o => h('button', { class: 'ex-pick' + (o.id === pick.id ? ' on' : ''), onclick: () => { f.order = o; render(); } },
+        h('b', {}, `${fmtUnits(base, o.base_amount)} ${LABEL(base)}`), h('span', { class: buy ? 'down' : 'up' }, `@ ${nice(o.price)}`)))));
+    const pay = buy ? pick.quote_amount : pick.base_amount, payCoin = give, gets = buy ? pick.base_amount : pick.quote_amount;
+    const tb = pick.fee_bps?.taker || 0, net = tb ? (BigInt(gets) * BigInt(10_000 - tb)) / 10_000n : BigInt(gets);
+    box.append(h('div', { class: 'ex-sum' },
+      h('div', {}, h('span', { class: 'muted' }, 'You pay'), h('b', {}, `${fmtUnits(payCoin, pay)} ${LABEL(payCoin)}`)),
+      h('div', {}, h('span', { class: 'muted' }, 'You get'), h('b', {}, `${fmtUnits(get, net)} ${LABEL(get)}`)),
+      h('div', {}, h('span', { class: 'muted' }, 'Price'), h('span', {}, `${nice(pick.price)} ${LABEL(quote)}`)),
+      h('div', {}, h('span', { class: 'muted' }, 'Trading fee'), h('span', {}, tb ? `${tb / 100}% · ${fmtUnits(get, BigInt(gets) - net)} ${LABEL(get)}` : 'none')),
+      h('div', {}, h('span', { class: 'muted' }, 'Expires'), h('span', {}, timeLeft(pick.expires)))),
+      err, h('button', { class: `btn big ex-go ${f.side}`, onclick: () => { err.textContent = ''; try { confirmEscrowTake(pick); } catch (e) { err.textContent = e.message; } } },
+        `${buy ? 'Buy' : 'Sell'} ${fmtUnits(base, pick.base_amount)} ${LABEL(base)}`),
+      h('p', { class: 'muted small ex-note' }, 'Escrow orders fill whole. You pay the escrow, and it sends your coins once your payment confirms.'));
+    return box;
+  }
+
+  if (!f.price) { const k = S.tickers?.[S.market]; const p = buy ? (k?.best_ask ?? k?.last) : (k?.best_bid ?? k?.last); if (p) f.price = String(p); }
+  const price = h('input', { class: 'inp', inputmode: 'decimal', value: f.price, placeholder: '0' });
+  const amount = h('input', { class: 'inp', inputmode: 'decimal', value: f.amount, placeholder: '0' });
+  const value = h('b', {}), fee = h('span', {});
+  const upd = () => {
+    f.price = price.value.trim(); f.amount = amount.value.trim();
+    const a = Number(f.amount), p = Number(f.price), ok = a > 0 && p > 0;
+    value.textContent = ok ? `${nice(a * p)} ${LABEL(quote)}` : '—';
+    const getAmt = buy ? a : a * p;
+    fee.textContent = !ok ? '—' : bps ? `${nice(getAmt * bps / 10_000)} ${LABEL(get)} · ${bps / 100}%` : 'none';
+  };
+  price.oninput = upd; amount.oninput = upd; upd();
+  const pct = n => h('button', { class: 'ex-pct', disabled: avail == null || null, onclick: () => {
+    const p = Number(price.value);
+    const a = buy ? (p > 0 ? avail * n / 100 / p : 0) : avail * n / 100;
+    amount.value = a > 0 ? String(Number(a.toFixed(Math.min(8, Math.round(Math.log10(UNITS[base])))))) : ''; upd();
+  } }, `${n}%`);
+  const hours = h('select', { class: 'inp' }, [6, 24, 72, 168].map(n => h('option', { value: n, selected: n === Number(f.hours) }, n < 48 ? `${n} hours` : `${n / 24} days`)));
+  hours.onchange = () => { f.hours = Number(hours.value); };
+  const go = h('button', { class: `btn big ex-go ${f.side}` }, `${buy ? 'Buy' : 'Sell'} ${LABEL(base)}`);
+  go.onclick = () => {
+    err.textContent = '';
+    try {
+      const a = Number(amount.value), p = Number(price.value);
+      if (!(p > 0)) throw new Error('Enter a limit price');
+      if (!(a > 0)) throw new Error('Enter an amount');
+      const ga = toUnits(give, buy ? a * p : a), gm = toUnits(get, buy ? a : a * p);
+      reviewEscrowOrder(give, ga, get, gm, Number(hours.value));
+    } catch (e) { err.textContent = e.message; }
+  };
+  box.append(
+    h('label', {}, 'Limit price'), h('div', { class: 'ex-inp' }, price, h('span', {}, LABEL(quote))),
+    h('label', {}, 'Amount'), h('div', { class: 'ex-inp' }, amount, h('span', {}, LABEL(base))),
+    h('div', { class: 'ex-pcts' }, [25, 50, 75, 100].map(pct)),
+    h('div', { class: 'ex-sum' },
+      h('div', {}, h('span', { class: 'muted' }, 'Order value'), value),
+      h('div', {}, h('span', { class: 'muted' }, 'Trading fee'), fee),
+      h('div', {}, h('span', { class: 'muted' }, 'Valid for'), hours)),
+    err, go,
+    h('p', { class: 'muted small ex-note' }, `Your wallet sends the ${LABEL(give)} to the escrow; the order is listed once it confirms. Cancel any time before someone pays.`));
+  return box;
+}
+
+/** One row for an escrow order or take made from this wallet: pair, side, price, amount, status, actions. */
+function exTradeRow(x) {
+  const give = x.kind === 'order' ? (x.give || (x.side === 0 ? 'shbc' : x.coin)) : x.deposit.coin;
+  const get = x.kind === 'order' ? (x.get || (x.side === 0 ? x.coin : 'shbc')) : x.receive;
+  const ga = x.kind === 'order' ? (x.giveAmt || (give === 'shbc' ? x.shbc : x.other)) : x.deposit.amount;
+  const gm = x.kind === 'order' ? (x.getAmt || (get === 'shbc' ? x.shbc : x.other)) : x.receiveAmt;
+  if (!give || !get || !COIN_INFO[give] || !COIN_INFO[get]) return null;
+  const m = marketOf(give, get), sell = m.base === give;
+  const bAmt = sell ? ga : gm, qAmt = sell ? gm : ga;
+  const price = (Number(qAmt) / UNITS[m.quote]) / (Number(bAmt) / UNITS[m.base]);
+  const [st, help] = ESCROW_STATUS[x.status] || [x.status, ''];
+  const acts = [];
+  if (!x.paid && x.status === 'funding') acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await payEscrow(x); render(); }) }, 'Send deposit'));
+  if (x.kind === 'order' && ['funding', 'open'].includes(x.status))
+    acts.push(h('button', { class: 'btn small sell', onclick: e => busy(e.target, async () => { await ej(`/orders/${x.id}/cancel`, { token: x.token }); toast('Cancelled: your coins are on their way back.'); refreshEscrow(); }) }, 'Cancel'));
+  return h('tr', {},
+    h('td', { class: 'muted' }, new Date(x.created).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
+    h('td', {}, h('button', { class: 'linkbtn', onclick: () => pickMarket(m.id) }, `${LABEL(m.base)}/${LABEL(m.quote)}`)),
+    h('td', { class: sell ? 'down' : 'up' }, `${sell ? 'Sell' : 'Buy'}${x.kind === 'take' ? ' · taker' : ''}`),
+    h('td', {}, nice(price)), h('td', {}, fmtUnits(m.base, bAmt)), h('td', {}, `${fmtUnits(m.quote, qAmt)} ${LABEL(m.quote)}`),
+    h('td', {}, h('span', { class: `status st-${x.status}`, title: help }, st)), h('td', {}, ...acts));
+}
+
+/** Open orders, order history and filled trades from this wallet, every market. */
+function exMine() {
+  const tab = S.exTab || 'open';
+  const all = myEscrow();
+  const OPEN = ['funding', 'open', 'reserved', 'paying', 'cancelling'];
+  const sets = {
+    open: all.filter(x => OPEN.includes(x.status)),
+    history: all.filter(x => x.kind === 'order' && !OPEN.includes(x.status)),
+    trades: all.filter(x => (x.kind === 'order' && x.status === 'done') || (x.kind === 'take' && ['paid', 'paying'].includes(x.status))),
+  };
+  const rows = sets[tab].slice(0, 100).map(exTradeRow).filter(Boolean);
+  const t = (id, label) => h('button', { class: tab === id ? 'on' : '', onclick: () => { S.exTab = id; render(); } }, label,
+    id === 'open' ? h('span', { class: 'ex-count' }, String(sets.open.length)) : null);
+  const empty = { open: 'No open orders. Orders you place, and orders you are paying for, show up here.', history: 'Orders you placed that have closed show up here.', trades: 'Your filled trades show up here.' }[tab];
+  return h('div', { class: 'card ex-mine' },
+    h('div', { class: 'ex-tabs' }, t('open', 'Open orders'), t('history', 'Order history'), t('trades', 'My trades'), h('span', { class: 'ex-tabs-gap' }), clearButton('escrow')),
+    rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'book ex-table' },
+      h('tr', {}, ['Time', 'Pair', 'Side', 'Price', 'Amount', 'Total', 'Status', ''].map(c => h('th', {}, c))), rows))
+      : h('p', { class: 'muted small ex-none' }, empty));
+}
+
+/** The latest filled trades in this market. */
+function exRecent(base, quote) {
+  const tr = (S.mtrades?.[S.market] || []).slice(0, 30);
+  return h('div', { class: 'card ex-recent' },
+    h('div', { class: 'ex-phead' }, h('h3', {}, 'Recent trades')),
+    h('div', { class: 'ex-cols muted small' }, h('span', {}, `Price (${LABEL(quote)})`), h('span', {}, `Amount (${LABEL(base)})`), h('span', {}, 'Time')),
+    tr.length ? tr.map(t => h('div', { class: 'ex-trow' }, h('span', { class: t.side === 'buy' ? 'up' : 'down' }, nice(t.price)),
+      h('span', {}, fmtUnits(base, t.base_amount)), h('span', { class: 'muted' }, new Date(t.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))))
+      : h('p', { class: 'muted small ex-none' }, 'No trades yet.'));
+}
+
+/** What this wallet holds of the two coins (and the gas coin a token needs). */
+function exBalances(base, quote) {
+  const list = [...new Set([base, quote, GAS_COIN[base], GAS_COIN[quote]].filter(Boolean))];
+  return h('div', { class: 'card ex-bal' },
+    h('div', { class: 'ex-phead' }, h('h3', {}, 'Your balances'), h('button', { class: 'linkbtn', onclick: () => { S.view = 'wallet'; S.panel = null; render(); } }, 'Wallet ↗')),
+    list.map(c => {
+      const v = valueUsd(c);
+      return h('div', { class: 'ex-balrow' }, coinIcon(c, 28), h('div', {}, h('b', {}, NAMES[c]), h('small', { class: 'muted' }, LABEL(c) + (GAS_COIN[base] === c || GAS_COIN[quote] === c ? ' · network fees' : ''))),
+        h('div', { class: 'ex-balamt' }, h('b', {}, S.balances[c] == null ? (S.errors[c] ? '!' : '…') : fmtBase(c, S.balances[c])), h('small', { class: 'muted' }, v != null ? usd(v) : '')));
+    }));
+}
+
+/** Everything else the old Trade page had: USD prices, the SHBC estimate, atomic swaps, swap history, activity, links. */
+function exMore(base, quote) {
+  const cfg = settings(), open = openPairs(cfg);
+  const wrap = h('div', { class: 'ex-more' });
+  wrap.append(h('details', { class: 'advanced', open: !!S.infoOpen, ontoggle: ev => { S.infoOpen = ev.target.open; } },
+    h('summary', {}, 'Market info: USD prices and how the SHBC price is estimated'), marketCard()));
+  const sc = base === 'shbc' ? quote : quote === 'shbc' ? base : null;
+  if (sc && open.includes(sc) && tradable(sc, cfg)) wrap.append(atomicSwaps(sc));
+  wrap.append(mySwapsCard());
+  if (S.logs.length) wrap.append(card(h('h3', {}, 'Activity'), h('ul', { class: 'log' }, S.logs.slice(0, 12).map(l => h('li', {}, h('time', {}, new Date(l.t).toLocaleTimeString()), ' ', l.m)))));
+  wrap.append(h('p', { class: 'muted small' }, 'Escrow trades settle by themselves a few minutes after both sides pay, so you can close the wallet. ',
+    'Prefer not to trust anyone with your coins? SHBC pairs also have atomic swaps (your wallet has to stay open while a swap runs). ',
     h('a', { href: 'https://shbeebcoin.com/trade', target: '_blank', rel: 'noopener' }, 'Public order book'), ' · ',
     h('a', { href: 'https://shbeebcoin.com/api', target: '_blank', rel: 'noopener' }, 'API'), ' · ',
     h('a', { href: '#', onclick: e => { e.preventDefault(); S.view = 'settings'; S.settingsFocus = 'api'; render(); } }, 'Your API keys')));
-  if (S.panel) wrap.append(S.panel);
-  wrap.append(priceChart());
-  wrap.append(marketCard());
-
-  // ---- market picker: busy markets and SHBC pairs as tabs, plus any two coins
-  const live = (S.escrowMarkets || []).map(m => m.market);
-  const tabs = [...new Set([...live, ...coins.filter(c => c !== 'shbc').map(c => marketOf('shbc', c).id)])].slice(0, 16);
-  if (!tabs.includes(S.market)) tabs.unshift(S.market);
-  const pick = (m) => { S.market = m; S.panel = null; const [b, q] = m.split('/'); if (b === 'shbc' || q === 'shbc') S.pair = b === 'shbc' ? q : b; render(); };
-  wrap.append(h('div', { class: 'tabs' }, tabs.map(m => h('button', { class: 'tab' + (S.market === m ? ' on' : ''), onclick: () => pick(m) },
-    m.split('/').map(c => LABEL(c)).join(' / '), live.includes(m) ? h('span', { class: 'soon live' }, String(S.escrowMarkets.find(x => x.market === m).orders)) : null))));
-  const selA = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === base }, `${LABEL(c)} · ${NAMES[c]}`)));
-  const selB = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === quote }, `${LABEL(c)} · ${NAMES[c]}`)));
-  const other = () => { if (selA.value !== selB.value) pick(marketOf(selA.value, selB.value).id); };
-  selA.onchange = other; selB.onchange = other;
-  wrap.append(h('div', { class: 'form4 pairpick' }, h('span', { class: 'for' }, 'Any pair:'), selA, h('span', { class: 'for' }, '/'), selB));
-
-  wrap.append(bookCard(S.market));
-  wrap.append(otcCard(base, quote));
-
-  // ---- atomic swaps: SHBC against a chain with a swap contract
-  const sc = base === 'shbc' ? quote : quote === 'shbc' ? base : null;
-  if (sc && open.includes(sc) && ready(sc)) {
-    const c = sc;
-    S.pair = c;
-    const mine = hex.encode(S.wallets.shbc.account.pub);
-    const book = S.offers.filter(o => o.chain === c && o.expires > Date.now() / 1000);
-    const price = o => Number(o.other) / UNITS[c] / (Number(o.shbc) / 1e8);
-    const asks = book.filter(o => o.side === 0).sort((a, b) => price(a) - price(b));
-    const bids = book.filter(o => o.side === 1).sort((a, b) => price(b) - price(a));
-    const table = (list, side) => {
-      if (!list.length) return h('p', { class: 'muted small' }, side === 0 ? 'Nobody is selling SHBC for ' + SYMBOL[c] + ' right now.' : 'Nobody is buying SHBC with ' + SYMBOL[c] + ' right now.');
-      return h('table', { class: 'book' }, h('tr', {}, h('th', {}, 'SHBC'), h('th', {}, `Price (${SYMBOL[c]} per SHBC)`), h('th', {}, `Total ${SYMBOL[c]}`), h('th', {}, 'Expires'), h('th', {})),
-        list.map(o => {
-          const own = o.maker_pub === mine;
-          const btn = own ? h('span', { class: 'pill' }, 'yours') : o.pending_takes ? h('span', { class: 'pill' }, 'being taken')
-            : h('button', { class: 'btn small ' + (side === 0 ? 'buy' : 'sell'), onclick: () => confirmTake(o) }, side === 0 ? 'Buy' : 'Sell');
-          const pu = S.prices[c]?.usd;
-          return h('tr', {}, h('td', {}, fmtUnits('shbc', o.shbc)),
-            h('td', {}, Number(price(o).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 }), pu ? h('div', { class: 'muted small' }, `≈ ${usd(price(o) * pu)}`) : null),
-            h('td', {}, fmtUnits(c, o.other), pu ? h('div', { class: 'muted small' }, `≈ ${usd(Number(o.other) / UNITS[c] * pu)}`) : null),
-            h('td', {}, timeLeft(o.expires)), h('td', {}, btn));
-        }));
-    };
-    const n = book.length;
-    wrap.append(h('details', { class: 'advanced', open: !!S.advOpen, ontoggle: ev => { S.advOpen = ev.target.open; } },
-      h('summary', {}, `Advanced: atomic swaps${n ? ` (${n} open offer${n === 1 ? '' : 's'})` : ''}`),
-      h('p', { class: 'muted small' }, 'Atomic swaps: both sides lock their coins with the same secret, so either both payments happen or everyone gets their coins back. Nobody holds your coins and there are no fees beyond network fees, but your wallet must stay open from the moment someone takes your offer until the swap finishes.'),
-      h('div', { class: 'two' },
-        card(h('h3', {}, 'People selling SHBC'), h('p', { class: 'muted small' }, `You pay ${SYMBOL[c]}, you get SHBC.`), table(asks, 0)),
-        card(h('h3', {}, 'People buying SHBC'), h('p', { class: 'muted small' }, `You pay SHBC, you get ${SYMBOL[c]}.`), table(bids, 1))),
-      S.offersError ? h('div', { class: 'err' }, 'Could not load offers: ' + S.offersError) : null,
-      makeOfferCard(c)));
-  }
-  wrap.append(myEscrowCard());
-  wrap.append(mySwapsCard());
-  if (S.logs.length) wrap.append(card(h('h3', {}, 'Activity'), h('ul', { class: 'log' }, S.logs.slice(0, 12).map(l => h('li', {}, h('time', {}, new Date(l.t).toLocaleTimeString()), ' ', l.m)))));
   return wrap;
+}
+
+/** Atomic swaps: SHBC against a chain with a swap contract (trustless; the wallet stays open while a swap runs). */
+function atomicSwaps(c) {
+  S.pair = c;
+  const mine = hex.encode(S.wallets.shbc.account.pub);
+  const book = S.offers.filter(o => o.chain === c && o.expires > Date.now() / 1000);
+  const price = o => Number(o.other) / UNITS[c] / (Number(o.shbc) / 1e8);
+  const asks = book.filter(o => o.side === 0).sort((a, b) => price(a) - price(b));
+  const bids = book.filter(o => o.side === 1).sort((a, b) => price(b) - price(a));
+  const table = (list, side) => {
+    if (!list.length) return h('p', { class: 'muted small' }, side === 0 ? 'Nobody is selling SHBC for ' + SYMBOL[c] + ' right now.' : 'Nobody is buying SHBC with ' + SYMBOL[c] + ' right now.');
+    return h('table', { class: 'book' }, h('tr', {}, h('th', {}, 'SHBC'), h('th', {}, `Price (${SYMBOL[c]} per SHBC)`), h('th', {}, `Total ${SYMBOL[c]}`), h('th', {}, 'Expires'), h('th', {})),
+      list.map(o => {
+        const own = o.maker_pub === mine;
+        const btn = own ? h('span', { class: 'pill' }, 'yours') : o.pending_takes ? h('span', { class: 'pill' }, 'being taken')
+          : h('button', { class: 'btn small ' + (side === 0 ? 'buy' : 'sell'), onclick: () => confirmTake(o) }, side === 0 ? 'Buy' : 'Sell');
+        const pu = S.prices[c]?.usd;
+        return h('tr', {}, h('td', {}, fmtUnits('shbc', o.shbc)),
+          h('td', {}, Number(price(o).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 }), pu ? h('div', { class: 'muted small' }, `≈ ${usd(price(o) * pu)}`) : null),
+          h('td', {}, fmtUnits(c, o.other), pu ? h('div', { class: 'muted small' }, `≈ ${usd(Number(o.other) / UNITS[c] * pu)}`) : null),
+          h('td', {}, timeLeft(o.expires)), h('td', {}, btn));
+      }));
+  };
+  const n = book.length;
+  return h('details', { class: 'advanced', open: !!S.advOpen, ontoggle: ev => { S.advOpen = ev.target.open; } },
+    h('summary', {}, `Advanced: atomic swaps${n ? ` (${n} open offer${n === 1 ? '' : 's'})` : ''}`),
+    h('p', { class: 'muted small' }, 'Atomic swaps: both sides lock their coins with the same secret, so either both payments happen or everyone gets their coins back. Nobody holds your coins and there are no fees beyond network fees, but your wallet must stay open from the moment someone takes your offer until the swap finishes.'),
+    h('div', { class: 'two' },
+      card(h('h3', {}, 'People selling SHBC'), h('p', { class: 'muted small' }, `You pay ${SYMBOL[c]}, you get SHBC.`), table(asks, 0)),
+      card(h('h3', {}, 'People buying SHBC'), h('p', { class: 'muted small' }, `You pay SHBC, you get ${SYMBOL[c]}.`), table(bids, 1))),
+    S.offersError ? h('div', { class: 'err' }, 'Could not load offers: ' + S.offersError) : null,
+    makeOfferCard(c));
 }
 
 /** Market prices: what each coin is worth in USD, and SHBC's best ask / bid on every open pair. */
@@ -682,8 +1012,6 @@ function offersView() {
 }
 
 // ------------------------------------------------------------------ SHBC price chart
-const RANGES = [['1m', '1 min'], ['5m', '5 min'], ['30m', '30 min'], ['1h', '1 hour'], ['12h', '12 hours'], ['24h', '24 hours'],
-  ['7d', '7 days'], ['30d', '30 days'], ['1y', '1 year'], ['10y', '10 years'], ['all', 'All time']];
 const SVGNS = 'http://www.w3.org/2000/svg';
 function svg(tag, attrs = {}, ...kids) {
   const el = document.createElementNS(SVGNS, tag);
@@ -706,55 +1034,6 @@ const tickLabel = (t, step) => {
   if (step < 30 * 86400) return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   return d.toLocaleDateString([], { month: 'short', year: 'numeric' });
 };
-/** Bar chart of SHBC's estimated price: one bar per time slot (average of the samples), hover for the details. */
-function priceChart() {
-  const cur = S.histRange || '24h';
-  const ranges = h('div', { class: 'tabs small-tabs', role: 'group', 'aria-label': 'Time range' }, RANGES.map(([k, label]) =>
-    h('button', { class: 'tab' + (cur === k ? ' on' : ''), 'aria-pressed': cur === k ? 'true' : 'false',
-      onclick: () => { S.histRange = k; S.hist = null; render(); refreshHistory(); } }, label)));
-  const d = S.hist && S.hist.range === cur ? S.hist : null;
-  const head = h('div', { class: 'head' }, h('h3', {}, 'SHBC price (USD)'),
-    h('label', { class: 'muted small toggle' }, h('input', { type: 'checkbox', checked: S.histTable || null,
-      onchange: e => { S.histTable = e.target.checked; render(); } }), ' Show as table'));
-  if (!d) return card(head, ranges, h('p', { class: 'muted' }, S.histError ? `Could not load the price history: ${S.histError}` : 'Loading…'));
-  const bars = d.bars.map((b, i) => ({ ...b, i })).filter(b => b.usd != null);
-  const since = d.since ? new Date(d.since * 1000).toLocaleString() : null;
-  const note = h('p', { class: 'muted small' }, 'Each bar is the average of the estimate over its time slot',
-    d.step >= 60 ? ` (${d.step >= 86400 ? `${Math.round(d.step / 86400)} day` : d.step >= 3600 ? `${Math.round(d.step / 3600)} hour` : `${Math.round(d.step / 60)} min`} per bar)` : ` (${d.step} s per bar)`,
-    '. ', since ? `Recording started ${since}; earlier slots are empty.` : 'Recording has just started.');
-  if (!bars.length) return card(head, ranges, h('p', { class: 'muted' }, 'No price recorded in this range yet.'), note);
-  if (S.histTable) {
-    return card(head, ranges, h('table', { class: 'book' }, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'SHBC (USD)'), h('th', {}, 'Likely range')),
-      [...bars].reverse().map(b => h('tr', {}, h('td', {}, new Date(b.t * 1000).toLocaleString()), h('td', {}, usd(b.usd)), h('td', { class: 'muted' }, `${usd(b.low)}–${usd(b.high)}`)))), note);
-  }
-  const W = 720, H = 220, L = 64, R = 8, T = 10, B = 26, n = d.bars.length;
-  const max = Math.max(...bars.map(b => b.usd)) * 1.15;
-  const nice = (() => { const p = 10 ** Math.floor(Math.log10(max)); const f = max / p; return (f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; })();
-  const y = v => T + (H - T - B) * (1 - v / nice), slot = (W - L - R) / n, bw = Math.max(1, Math.min(28, slot - 2));
-  const grid = [0, 0.25, 0.5, 0.75, 1].map(f => f * nice);
-  const tip = h('div', { class: 'chart-tip', hidden: true });
-  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': `SHBC price bar chart, ${RANGES.find(r => r[0] === cur)[1]}` },
-    grid.map(v => [svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: v ? 'grid' : 'axis' }),
-      svg('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'tick' }, v ? usd(v) : '$0')]),
-    [0, Math.floor((n - 1) / 2), n - 1].map(i => svg('text', { x: L + slot * (i + 0.5), y: H - 8, 'text-anchor': i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle', class: 'tick' },
-      tickLabel(d.from + i * d.step, d.step))),
-    bars.map(b => {
-      const x = L + slot * b.i + (slot - bw) / 2, top = y(b.usd), h0 = y(0) - top, r = Math.min(4, bw / 2, h0);
-      // rounded top, square at the baseline
-      const path = `M${x},${y(0)} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${y(0)} Z`;
-      const hit = svg('rect', { x: L + slot * b.i, y: T, width: slot, height: H - T - B, class: 'hit' });
-      const show = () => {
-        tip.hidden = false;
-        tip.replaceChildren(h('b', {}, usd(b.usd)), h('div', {}, new Date(b.t * 1000).toLocaleString()),
-          h('div', { class: 'muted' }, `likely ${usd(b.low)}–${usd(b.high)}`));
-        const px = (L + slot * (b.i + 0.5)) / W * 100;
-        tip.style.left = `${Math.min(80, Math.max(2, px - 10))}%`;
-      };
-      hit.addEventListener('mouseenter', show); hit.addEventListener('mouseleave', () => { tip.hidden = true; });
-      return svg('g', { class: 'bar' }, svg('path', { d: path }), hit);
-    }));
-  return card(head, ranges, h('div', { class: 'chart-wrap' }, plot, tip), note);
-}
 
 /** How the SHBC estimate was worked out: each kind of evidence, its weight, and the book's bounds. */
 function priceDetails(e) {
@@ -877,8 +1156,8 @@ function clearButton(kind) {
 
 function mySwapsCard() {
   const list = [...S.engine.swaps()].sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
-  if (!list.length) return card(h('h3', {}, 'My trades'), h('p', { class: 'muted small' }, 'Offers you post and trades you take show up here.'));
-  return card(h('div', { class: 'head' }, h('h3', {}, 'My trades'), clearButton('swaps')), h('div', { class: 'swaps' }, list.map(s => {
+  if (!list.length) return card(h('h3', {}, 'My atomic swaps'), h('p', { class: 'muted small' }, 'Atomic swap offers you post and swaps you take show up here.'));
+  return card(h('div', { class: 'head' }, h('h3', {}, 'My atomic swaps'), clearButton('swaps')), h('div', { class: 'swaps' }, list.map(s => {
     const o = s.offer, c = o.chain;
     const sell = (s.role === 'maker') === (o.side === 0);
     const [label, help] = STATUS[s.status] || [s.status, ''];
@@ -1099,6 +1378,7 @@ async function refreshEscrow() {
   try { S.escrowOrders = (await ej('/orders')).orders; S.escrowError = null; }
   catch (e) { S.escrowError = e.message; }
   try { S.escrowMarkets = (await ej('/markets')).markets; } catch { /* older escrow server */ }
+  try { S.etrades = (await ej('/trades?limit=1000')).trades; } catch { /* keep the last list */ }
   if (!S.escrowCoins) try {
     const list = (await ej('/coins')).coins;
     S.escrowCoins = list.map(c => c.coin).filter(c => COINS.includes(c));
@@ -1110,6 +1390,7 @@ async function refreshEscrow() {
       updEscrow(x.id, { status: r.status, payouts: r.payouts || x.payouts });
     } catch { /* try again next time */ }
   }
+  await refreshMarket();
   if (S.view === 'exchange') softRender();
 }
 
@@ -1124,74 +1405,6 @@ async function payEscrow(x) {
 
 const addrOf = c => S.wallets[c].account?.address || S.wallets[c].address;
 const nice = n => Number(Number(n).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 });
-
-/** The bid/ask book of one escrow market: asks (people selling the base coin) and bids (people buying it). */
-function bookCard(m) {
-  const [base, quote] = m.split('/');
-  const mine = new Set(myEscrow().map(x => (x.kind === 'order' ? x.id : x.order)));
-  const list = (S.escrowOrders || []).filter(o => o.market === m);
-  const asks = list.filter(o => o.type === 'ask').sort((a, b) => a.price - b.price);
-  const bids = list.filter(o => o.type === 'bid').sort((a, b) => b.price - a.price);
-  const pu = quote === 'shbc' ? shbcUsd()?.usd : S.prices[quote]?.usd;
-  const table = (rows, ask) => rows.length ? h('table', { class: 'book' },
-    h('tr', {}, h('th', {}, `Price (${LABEL(quote)})`), h('th', {}, LABEL(base)), h('th', {}, `Total ${LABEL(quote)}`), h('th', {}, 'Expires'), h('th', {})),
-    rows.map(o => h('tr', {},
-      h('td', { class: ask ? 'down' : 'up' }, nice(o.price), pu ? h('div', { class: 'muted small' }, `≈ ${usd(o.price * pu)}`) : null),
-      h('td', {}, fmtUnits(base, o.base_amount)), h('td', {}, fmtUnits(quote, o.quote_amount)), h('td', {}, timeLeft(o.expires)),
-      h('td', {}, mine.has(o.id) ? h('span', { class: 'pill' }, 'yours')
-        : h('button', { class: 'btn small ' + (ask ? 'buy' : 'sell'), onclick: () => confirmEscrowTake(o) }, ask ? `Buy ${LABEL(base)}` : `Sell ${LABEL(base)}`)))))
-    : h('p', { class: 'muted small' }, ask ? `Nobody is selling ${LABEL(base)} for ${LABEL(quote)} right now.` : `Nobody is buying ${LABEL(base)} with ${LABEL(quote)} right now.`);
-  const spread = asks.length && bids.length ? `Spread ${nice(asks[0].price - bids[0].price)} ${LABEL(quote)} (${((asks[0].price / bids[0].price - 1) * 100).toFixed(2)}%)` : '';
-  return card(h('div', { class: 'head' }, h('h3', {}, `${LABEL(base)} / ${LABEL(quote)} order book`), h('span', { class: 'muted small' }, spread)),
-    S.escrowError ? h('div', { class: 'err' }, 'Could not load escrow offers: ' + S.escrowError) : null,
-    h('div', { class: 'two' },
-      h('div', {}, h('h4', {}, 'Asks · people selling ' + LABEL(base)), table(asks, true)),
-      h('div', {}, h('h4', {}, 'Bids · people buying ' + LABEL(base)), table(bids, false))));
-}
-
-/** OTC / limit order for any two coins: "I give X of A and want Y of B". Defaults to the market on screen. */
-function otcCard(base, quote) {
-  const coins = S.escrowCoins || ['shbc', 'btc', 'ltc'];
-  const side = h('select', { class: 'inp' }, h('option', { value: 'sell' }, `Sell ${LABEL(base)}`), h('option', { value: 'buy' }, `Buy ${LABEL(base)}`));
-  const amount = h('input', { class: 'inp', placeholder: `${LABEL(base)} amount`, inputmode: 'decimal' });
-  const price = h('input', { class: 'inp', placeholder: `Price in ${LABEL(quote)}`, inputmode: 'decimal' });
-  const total = h('div', { class: 'muted small' });
-  const upd = () => { const a = Number(amount.value), p = Number(price.value); total.textContent = a > 0 && p > 0 ? `Total: ${nice(a * p)} ${LABEL(quote)}` : ''; };
-  amount.oninput = upd; price.oninput = upd;
-  const hours = h('select', { class: 'inp' }, [6, 24, 72, 168].map(n => h('option', { value: n, selected: n === 24 }, n < 48 ? `${n} hours` : `${n / 24} days`)));
-  const err = h('div', { class: 'err' });
-  const go = h('button', { class: 'btn primary' }, 'Review order');
-  go.onclick = () => {
-    err.textContent = '';
-    try {
-      const a = Number(amount.value), p = Number(price.value);
-      if (!(a > 0) || !(p > 0)) throw new Error('Enter an amount and a price');
-      const sell = side.value === 'sell';
-      const give = sell ? base : quote, get = sell ? quote : base;
-      const ga = toUnits(give, sell ? a : a * p), gm = toUnits(get, sell ? a * p : a);
-      reviewEscrowOrder(give, ga, get, gm, Number(hours.value));
-    } catch (e) { err.textContent = e.message; }
-  };
-  // the free form: any coin for any coin
-  const gA = h('input', { class: 'inp', placeholder: 'Amount', inputmode: 'decimal' }), gC = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === base }, LABEL(c))));
-  const wA = h('input', { class: 'inp', placeholder: 'Amount', inputmode: 'decimal' }), wC = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === quote }, LABEL(c))));
-  const err2 = h('div', { class: 'err' });
-  const go2 = h('button', { class: 'btn primary' }, 'Review OTC offer');
-  go2.onclick = () => {
-    err2.textContent = '';
-    try {
-      if (gC.value === wC.value) throw new Error('Pick two different coins');
-      if (!(Number(gA.value) > 0) || !(Number(wA.value) > 0)) throw new Error('Enter both amounts');
-      reviewEscrowOrder(gC.value, toUnits(gC.value, gA.value), wC.value, toUnits(wC.value, wA.value), Number(hours.value));
-    } catch (e) { err2.textContent = e.message; }
-  };
-  return card(h('h3', {}, 'Place an order'),
-    h('p', { class: 'muted small' }, 'Escrow: the coin site holds both deposits and pays both sides once they confirm. No need to stay online, but you trust the site with your coins while the order is open.'),
-    h('div', { class: 'form4' }, side, amount, h('span', { class: 'for' }, 'at'), price), total,
-    h('div', { class: 'row' }, h('label', {}, 'Valid for'), hours), err, go,
-    h('details', { class: 'otc' }, h('summary', {}, 'OTC: swap any coin for any coin'),
-      h('div', { class: 'form4' }, h('span', { class: 'for' }, 'I give'), gA, gC), h('div', { class: 'form4' }, h('span', { class: 'for' }, 'I want'), wA, wC), err2, go2));
-}
 
 function reviewEscrowOrder(give, ga, get, gm, hours) {
   const ci = COIN_INFO[give], cg = COIN_INFO[get];
@@ -1223,28 +1436,6 @@ function reviewEscrowOrder(give, ga, get, gm, hours) {
       h('li', {}, 'You can cancel while nobody is paying; your coins come back. Unsold orders are refunded when they expire.'),
       h('li', {}, 'The coin site holds your coins while the order is open: only use escrow for amounts you are comfortable with.')),
     h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), post)));
-}
-
-/** Escrow orders and takes made from this wallet, every coin. */
-function myEscrowCard() {
-  const label = x => {
-    const give = x.give || (x.side === 0 ? 'shbc' : x.coin), get = x.get || (x.side === 0 ? x.coin : 'shbc');
-    const ga = x.giveAmt || (give === 'shbc' ? x.shbc : x.other), gm = x.getAmt || (get === 'shbc' ? x.shbc : x.other);
-    return x.kind === 'order' ? `Give ${fmtUnits(give, ga)} ${LABEL(give)} for ${fmtUnits(get, gm)} ${LABEL(get)}`
-      : `Paid ${fmtUnits(x.deposit.coin, x.deposit.amount)} ${LABEL(x.deposit.coin)} for ${fmtUnits(x.receive, x.receiveAmt)} ${LABEL(x.receive)}`;
-  };
-  const my = myEscrow().slice(0, 50).map(x => {
-    const [st, help] = ESCROW_STATUS[x.status] || [x.status, ''];
-    const acts = [];
-    if (!x.paid && x.status === 'funding') acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await payEscrow(x); render(); }) }, 'Send deposit'));
-    if (x.kind === 'order' && ['funding', 'open'].includes(x.status))
-      acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await ej(`/orders/${x.id}/cancel`, { token: x.token }); toast('Cancelled: your coins are on their way back.'); refreshEscrow(); }) }, 'Cancel'));
-    return h('div', { class: 'swap' },
-      h('div', {}, h('b', {}, x.receive || x.give || x.coin ? label(x) : x.id),
-        h('div', { class: 'muted small' }, `${x.kind === 'order' ? 'Your escrow order' : 'You took an escrow order'} · ${new Date(x.created).toLocaleString()}`)),
-      h('div', {}, h('span', { class: `status st-${x.status}`, title: help }, st), h('div', { class: 'muted small' }, help)), ...acts);
-  });
-  return card(h('div', { class: 'head' }, h('h3', {}, 'My escrow trades'), clearButton('escrow')), my.length ? h('div', {}, ...my) : h('p', { class: 'muted small' }, 'Orders you place and offers you take show up here.'));
 }
 
 function confirmEscrowTake(o) {

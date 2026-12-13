@@ -1,0 +1,13 @@
+START 2026-12-13T05:39:46Z
+NVIDIA P104-100, 550.142, 130.00 W, 8192 MiB, 1911 MHz
+model name	: Intel(R) Xeon(R) CPU E5-2650 v4 @ 2.20GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 05:40:16
+CUDA on NVIDIA P104-100: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA P104-100 for 30 s (batch 16384); keep other GPU work closed...
+  188,669 guesses/s so far
+  188,394 guesses/s so far
+
+Shbeeb benchmark: NVIDIA P104-100 | 188,118 guesses/s | 116 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 05:40:51 rc=0

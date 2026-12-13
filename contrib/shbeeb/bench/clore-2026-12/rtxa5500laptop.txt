@@ -1,0 +1,14 @@
+START 2026-12-13T08:12:25Z
+NVIDIA RTX A5500 Laptop GPU, 595.112.07, [N/A], 16384 MiB, 2100 MHz
+model name	: 12th Gen Intel(R) Core(TM) i9-12950HX
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 08:12:52
+CUDA on NVIDIA RTX A5500 Laptop GPU: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA RTX A5500 Laptop GPU for 30 s (batch 16384); keep other GPU work closed...
+  489,309 guesses/s so far
+  489,428 guesses/s so far
+  486,607 guesses/s so far
+
+Shbeeb benchmark: NVIDIA RTX A5500 Laptop GPU | 486,606 guesses/s | 131 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 08:13:25 rc=0

@@ -1,0 +1,13 @@
+START 2026-12-13T09:19:10Z
+NVIDIA CMP 170HX, 610.57.04, 200.00 W, 65536 MiB, 1695 MHz
+model name	: AMD Eng Sample: 100-000000870-32_Y
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 09:19:57
+CUDA on NVIDIA CMP 170HX: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA CMP 170HX for 30 s (batch 16384); keep other GPU work closed...
+  570,775 guesses/s so far
+  570,114 guesses/s so far
+
+Shbeeb benchmark: NVIDIA CMP 170HX | 571,758 guesses/s | 188 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 09:20:30 rc=0

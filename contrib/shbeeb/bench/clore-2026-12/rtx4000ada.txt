@@ -1,0 +1,13 @@
+START 2026-12-13T07:35:40Z
+NVIDIA RTX 4000 Ada Generation, 615.71.09, 130.00 W, 20475 MiB, 3105 MHz
+model name	: Intel(R) Xeon(R) w5-2545
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 07:36:53
+CUDA on NVIDIA RTX 4000 Ada Generation: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA RTX 4000 Ada Generation for 30 s (batch 16384); keep other GPU work closed...
+  465,011 guesses/s so far
+  462,964 guesses/s so far
+
+Shbeeb benchmark: NVIDIA RTX 4000 Ada Generation | 461,452 guesses/s | 119 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 07:37:28 rc=0

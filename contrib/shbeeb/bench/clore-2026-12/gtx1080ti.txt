@@ -1,0 +1,14 @@
+START 2026-12-13T07:12:11Z
+NVIDIA GeForce GTX 1080 Ti, 580.196.07, 250.00 W, 11264 MiB, 1911 MHz
+model name	: Intel(R) Xeon(R) CPU E5-2658 v2 @ 2.40GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 07:12:58
+CUDA on NVIDIA GeForce GTX 1080 Ti: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce GTX 1080 Ti for 30 s (batch 16384); keep other GPU work closed...
+  293,194 guesses/s so far
+  293,073 guesses/s so far
+  292,992 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce GTX 1080 Ti | 292,991 guesses/s | 207 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 07:13:34 rc=0

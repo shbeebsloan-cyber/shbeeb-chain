@@ -1,0 +1,17 @@
+START 2026-12-13T06:02:37Z
+NVIDIA GeForce GTX 1070 Ti, 580.126.18, 90.00 W, 8192 MiB, 1911 MHz
+model name	: Pentium(R) Dual-Core  CPU      E5700  @ 3.00GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 06:04:32
+/s.sh: line 19:    82 Illegal instruction     (core dumped) python3 gpu_miner.py --device cuda --bench 30
+RETRY old-CPU numpy (rc=132)
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+CUDA on NVIDIA GeForce GTX 1070 Ti: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce GTX 1070 Ti for 30 s (batch 16384); keep other GPU work closed...
+  99,266 guesses/s so far
+  99,505 guesses/s so far
+  99,638 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce GTX 1070 Ti | 99,637 guesses/s | 60 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 06:05:42 rc=0

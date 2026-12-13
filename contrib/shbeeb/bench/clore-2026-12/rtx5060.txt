@@ -1,0 +1,34 @@
+START 2026-12-13T07:25:41Z
+NVIDIA GeForce RTX 5060, 590.48.01, 145.00 W, 8151 MiB, 3105 MHz
+model name	: Intel(R) Xeon(R) CPU E5-2670 v3 @ 2.30GHz
+WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after connection broken by 'ReadTimeoutError("HTTPSConnectionPool(host='pypi.org', port=443): Read timed out. (read timeout=15)")': /simple/numpy/
+ERROR: Could not find a version that satisfies the requirement numpy (from versions: none)
+ERROR: No matching distribution found for numpy
+INSTALLED 07:29:21
+The miner needs numpy, which this Python (/usr/local/bin/python3) doesn't have. Install it into this same Python:
+
+  /usr/local/bin/python3 -m pip install numpy pyopencl        (NVIDIA cards: numpy cupy-cuda12x)
+
+If pip says "externally-managed-environment", use a private environment instead:
+
+  /usr/local/bin/python3 -m venv ~/shbeeb-node/venv
+  ~/shbeeb-node/venv/bin/pip install numpy pyopencl
+  ~/shbeeb-node/venv/bin/python /w/gpu_miner.py <same options as before>
+
+(On Windows the last two are venv\Scripts\pip.exe and venv\Scripts\python.exe.)
+RETRY old-CPU numpy (rc=1)
+WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after connection broken by 'ReadTimeoutError("HTTPSConnectionPool(host='pypi.org', port=443): Read timed out. (read timeout=15)")': /simple/numpy/
+ERROR: Could not find a version that satisfies the requirement numpy<2 (from versions: none)
+ERROR: No matching distribution found for numpy<2
+The miner needs numpy, which this Python (/usr/local/bin/python3) doesn't have. Install it into this same Python:
+
+  /usr/local/bin/python3 -m pip install numpy pyopencl        (NVIDIA cards: numpy cupy-cuda12x)
+
+If pip says "externally-managed-environment", use a private environment instead:
+
+  /usr/local/bin/python3 -m venv ~/shbeeb-node/venv
+  ~/shbeeb-node/venv/bin/pip install numpy pyopencl
+  ~/shbeeb-node/venv/bin/python /w/gpu_miner.py <same options as before>
+
+(On Windows the last two are venv\Scripts\pip.exe and venv\Scripts\python.exe.)
+DONE 07:33:47 rc=1

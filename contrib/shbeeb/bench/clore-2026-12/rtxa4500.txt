@@ -1,0 +1,14 @@
+START 2026-12-13T07:54:51Z
+NVIDIA RTX A4500, 550.142, 200.00 W, 20470 MiB, 2100 MHz
+model name	: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 07:55:22
+CUDA on NVIDIA RTX A4500: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA RTX A4500 for 30 s (batch 16384); keep other GPU work closed...
+  586,429 guesses/s so far
+  584,359 guesses/s so far
+  582,286 guesses/s so far
+
+Shbeeb benchmark: NVIDIA RTX A4500 | 582,286 guesses/s | 197 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 07:55:57 rc=0

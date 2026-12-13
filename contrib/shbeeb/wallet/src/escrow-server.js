@@ -132,6 +132,8 @@ http.createServer(async (req, res) => {
     const need = () => { if (!acct) throw Object.assign(new Error('this needs an API key (Authorization: Bearer shbk_...)'), { code: 401 }); return acct; };
     if (req.method === 'GET' && p === '/orders') return json(res, 200, { orders: escrow.openOrders(url.searchParams.get('market') || undefined) });
     if (req.method === 'GET' && p === '/book') return json(res, 200, escrow.book(String(url.searchParams.get('market') || '')));
+    if (req.method === 'GET' && p === '/trades') return json(res, 200, { trades: escrow.trades(url.searchParams.get('market') || undefined, url.searchParams.get('limit')) });
+    if (req.method === 'GET' && p === '/ticker') return json(res, 200, escrow.ticker(String(url.searchParams.get('market') || '')));
     if (req.method === 'GET' && p === '/markets') return json(res, 200, { markets: escrow.markets() });
     if (req.method === 'GET' && p === '/coins') return json(res, 200, { coins: escrow.coins() });
     if (req.method === 'POST' && p === '/keys') return json(res, 200, escrow.createKey(body));

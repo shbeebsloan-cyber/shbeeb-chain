@@ -1,0 +1,21 @@
+START 2026-12-13T09:26:17Z
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2100 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+NVIDIA GeForce RTX 3070 Laptop GPU, 580.173.02, [N/A], 8192 MiB, 2310 MHz
+model name	: Intel(R) Pentium(R) CPU G630 @ 2.70GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 09:33:09
+CUDA on NVIDIA GeForce RTX 3070 Laptop GPU: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce RTX 3070 Laptop GPU for 30 s (batch 16384); keep other GPU work closed...
+  330,409 guesses/s so far
+  330,460 guesses/s so far
+  330,423 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce RTX 3070 Laptop GPU | 330,422 guesses/s | 67 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 09:33:50 rc=0

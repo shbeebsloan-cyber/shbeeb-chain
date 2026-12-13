@@ -1,0 +1,13 @@
+START 2026-12-13T06:33:59Z
+NVIDIA GeForce RTX 3070, 580.173.02, 170.00 W, 8192 MiB, 2100 MHz
+model name	: AMD Ryzen 7 3700X 8-Core Processor
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 06:35:37
+CUDA on NVIDIA GeForce RTX 3070: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA GeForce RTX 3070 for 30 s (batch 16384); keep other GPU work closed...
+  462,326 guesses/s so far
+  460,317 guesses/s so far
+
+Shbeeb benchmark: NVIDIA GeForce RTX 3070 | 458,933 guesses/s | 167 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 06:36:12 rc=0

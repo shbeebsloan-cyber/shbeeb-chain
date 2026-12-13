@@ -1,0 +1,14 @@
+START 2026-12-13T05:43:09Z
+NVIDIA RTX A2000, 595.91.07, 70.00 W, 6138 MiB, 2100 MHz
+model name	: Intel(R) Xeon(R) CPU E5-2620 0 @ 2.00GHz
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 05:44:39
+CUDA on NVIDIA RTX A2000: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA RTX A2000 for 30 s (batch 16384); keep other GPU work closed...
+  214,201 guesses/s so far
+  213,572 guesses/s so far
+  213,176 guesses/s so far
+
+Shbeeb benchmark: NVIDIA RTX A2000 | 213,175 guesses/s | 67 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 05:45:17 rc=0

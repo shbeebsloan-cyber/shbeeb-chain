@@ -1,0 +1,14 @@
+START 2026-12-13T07:48:30Z
+Tesla P40, 580.196.07, 250.00 W, 23040 MiB, 1531 MHz
+model name	: AMD Ryzen 7 5700G with Radeon Graphics
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 07:50:21
+CUDA on Tesla P40: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking Tesla P40 for 30 s (batch 16384); keep other GPU work closed...
+  279,421 guesses/s so far
+  279,559 guesses/s so far
+  279,657 guesses/s so far
+
+Shbeeb benchmark: Tesla P40 | 279,656 guesses/s | 153 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 07:50:55 rc=0

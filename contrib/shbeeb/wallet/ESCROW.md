@@ -80,6 +80,8 @@ bot pays each deposit itself. The wallet creates keys under Settings → API key
 | `GET /api/e/markets` | markets with open orders, best bid and ask |
 | `GET /api/e/book?market=ltc/btc` | asks (cheapest first) and bids (highest first) |
 | `GET /api/e/orders[?market=]` | open orders |
+| `GET /api/e/trades?market=ltc/btc[&limit=]` | filled trades, newest first: price, base and quote amounts, taker side (`buy`/`sell`), time |
+| `GET /api/e/ticker?market=ltc/btc` | 24 hours: last price, change %, high, low, volume (base and quote units), trade count, best bid and ask |
 | `POST /api/e/orders` | `{give, give_amount, get, get_amount, hours, payout?, refund?}` → order with deposit address and token |
 | `GET /api/e/orders/<id>` | one order, its take and payouts |
 | `POST /api/e/orders/<id>/cancel` | `{token}` or the order's API key |

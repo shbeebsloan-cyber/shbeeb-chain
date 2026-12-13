@@ -399,6 +399,25 @@ export class Escrow {
     }
     return Object.values(by);
   }
+  /** Filled trades of one market (or all), newest first: price, size, and which side the taker was on. */
+  trades(mkt, limit = 100) {
+    return Object.values(this.s.orders).filter(o => o.status === 'done' && o.closedAt)
+      .map(o => { const p = this.publicOrder(o);
+        return { id: o.id, market: p.market, price: p.price, base_amount: p.base_amount, quote_amount: p.quote_amount,
+          side: p.type === 'ask' ? 'buy' : 'sell', time: o.closedAt }; })
+      .filter(t => !mkt || t.market === mkt).sort((a, b) => b.time - a.time).slice(0, Math.max(1, Math.min(1000, Number(limit) || 100)));
+  }
+  /** 24-hour summary of a market: last price, change, high, low and volume (base and quote units). */
+  ticker(mkt) {
+    const now = this.now(), all = this.trades(mkt, 1000), day = all.filter(t => t.time > now - 86_400);
+    const before = all.find(t => t.time <= now - 86_400);
+    const last = all[0]?.price ?? null, open = before?.price ?? day[day.length - 1]?.price ?? null;
+    const b = this.book(mkt);
+    return { market: mkt, last, change: last != null && open ? Number(((last / open - 1) * 100).toFixed(2)) : null,
+      high: day.length ? Math.max(...day.map(t => t.price)) : null, low: day.length ? Math.min(...day.map(t => t.price)) : null,
+      volume_base: String(day.reduce((a, t) => a + BigInt(t.base_amount), 0n)), volume_quote: String(day.reduce((a, t) => a + BigInt(t.quote_amount), 0n)),
+      trades: day.length, best_ask: b.asks[0]?.price ?? null, best_bid: b.bids[0]?.price ?? null };
+  }
   coins() {
     return Object.keys(this.vaults).map(c => ({ coin: c, symbol: COINS[c].symbol, name: COINS[c].name, unit: COINS[c].unit,
       min: COINS[c].min, max: COINS[c].max, confirmations: COINS[c].conf, fee: COINS[c].fee ?? null,

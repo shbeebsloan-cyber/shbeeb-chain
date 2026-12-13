@@ -2,7 +2,8 @@
 //
 //   node price_recorder.mjs --api http://127.0.0.1:8090 --dir ~/shbeeb-node/front/price-history
 //
-// Every 10 s it computes the estimate from the site's own trades, offers and network figures plus CoinGecko USD prices
+// Every 10 s it computes the estimate from the site's own trades and offers (atomic swaps and the escrow exchange),
+// network figures and CoinGecko USD prices
 // (fetched once a minute) and appends {t, usd, low, high} to:
 //   fine.jsonl    every sample, last 48 hours (trimmed once an hour)
 //   coarse.jsonl  10-minute averages, kept forever
@@ -10,13 +11,13 @@
 //   npx esbuild scripts_price_recorder.mjs --bundle --platform=node --format=esm --outfile=price_recorder.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { estimateShbcUsd } from './src/price.js';
+import { estimateShbcUsd, escrowTrades, escrowOffers } from './src/price.js';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const API = arg('--api', 'http://127.0.0.1:8090').replace(/\/+$/, '');
 const DIR = arg('--dir', './price-history');
 const PRICE_IDS = { btc: 'bitcoin', ltc: 'litecoin', eth: 'ethereum', pol: 'polygon-ecosystem-token', bnb: 'binancecoin',
-  sol: 'solana', usdc: 'usd-coin', usdcpol: 'usd-coin' };
+  sol: 'solana', usdc: 'usd-coin', usdcpol: 'usd-coin', doge: 'dogecoin', bch: 'bitcoin-cash', tron: 'tron', usdt: 'tether', usdttrx: 'tether' };
 const FINE = path.join(DIR, 'fine.jsonl'), COARSE = path.join(DIR, 'coarse.jsonl');
 const KEEP_FINE = 48 * 3600, COARSE_STEP = 600;
 fs.mkdirSync(DIR, { recursive: true });
@@ -51,9 +52,11 @@ async function sample() {
   const now = Math.floor(Date.now() / 1000);
   if (Date.now() - pricesAt > 60_000) await refreshPrices().catch(e => console.error('prices:', e.message));
   if (!prices.btc) return;
-  const [trades, offers, network] = await Promise.all([
-    j(`${API}/api/w/trades`).then(r => r.trades), j(`${API}/api/w/offers`).then(r => r.offers), j(`${API}/api/w/network`)]);
-  const e = estimateShbcUsd({ trades, offers, prices, network, now });
+  const [trades, offers, network, eTrades, eOrders] = await Promise.all([
+    j(`${API}/api/w/trades`).then(r => r.trades), j(`${API}/api/w/offers`).then(r => r.offers), j(`${API}/api/w/network`),
+    // the escrow exchange (every pair with SHBC); if it's down, go on with the swaps alone
+    j(`${API}/api/e/trades?limit=1000`).then(r => r.trades).catch(() => []), j(`${API}/api/e/orders`).then(r => r.orders).catch(() => [])]);
+  const e = estimateShbcUsd({ trades: [...trades, ...escrowTrades(eTrades)], offers: [...offers, ...escrowOffers(eOrders)], prices, network, now });
   if (!e) return;
   const s = { t: now, usd: e.usd, low: e.low, high: e.high };
   fs.appendFileSync(FINE, JSON.stringify(s) + '\n');

@@ -1,0 +1,13 @@
+START 2026-12-13T09:36:54Z
+NVIDIA L40S, 580.196.07, 350.00 W, 46068 MiB, 2520 MHz
+model name	: AMD EPYC 7502 32-Core Processor
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+INSTALLED 09:37:14
+CUDA on NVIDIA L40S: self-test passed (matches the ShbeebHash reference; all work on the GPU)
+benchmarking NVIDIA L40S for 30 s (batch 16384); keep other GPU work closed...
+  1,455,905 guesses/s so far
+  1,451,797 guesses/s so far
+
+Shbeeb benchmark: NVIDIA L40S | 1,447,979 guesses/s | 319 W measured | CUDA, batch 16384, 30 s
+Post that line in the Shbeeb Coin Discord to add your card to https://shbeebcoin.com/benchmarks
+DONE 09:37:48 rc=0
