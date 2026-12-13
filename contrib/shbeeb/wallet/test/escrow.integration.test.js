@@ -95,7 +95,7 @@ test('escrow: trade, overpay, cancel, take timeout, late coins, restart, no doub
     // ---- 5. limits and bad input
     assert.throws(() => esc.createOrder({ side: 0, coin: 'btc', shbc: 30_000 * BTC, other: BTC, payout: maker.btc, refund: maker.shbc }), /limit/);
     assert.throws(() => esc.createOrder({ side: 0, coin: 'btc', shbc: BTC, other: BTC, payout: 'shbrt1notanaddress', refund: maker.shbc }), /payout is not a valid BTC/);
-    assert.throws(() => esc.createOrder({ side: 0, coin: 'doge', shbc: BTC, other: BTC, payout: maker.btc, refund: maker.shbc }), /coin must be/);
+    assert.throws(() => esc.createOrder({ side: 0, coin: 'doge', shbc: BTC, other: BTC, payout: maker.btc, refund: maker.shbc }), /coins must be/);
 
     // ---- reserves: nothing held or owed once everything is settled
     const r = await esc.reserves();

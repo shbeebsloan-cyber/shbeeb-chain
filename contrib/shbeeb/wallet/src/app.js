@@ -6,7 +6,9 @@ import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, encryptSecr
 import { UtxoWallet, validAddress } from './utxo.js';
 import { ShbeebApi, EsploraApi } from './backends.js';
 import { EvmWallet, TokenWallet, evmAdapter, tokenAdapter } from './evm.js';
-import { TronApi, TronWallet, tronAdapter } from './tron.js';
+import { TronApi, TronWallet, TronTokenWallet, tronAdapter } from './tron.js';
+import { LegacyWallet, BitcoreApi, validLegacy, legacyAddress } from './legacy.js';
+import { market as marketOf, COINS as COIN_INFO } from './coins.js';
 import { SolWallet, validSolAddress } from './sol.js';
 import { tronToHex20, p2wpkhAddress } from './keys.js';
 import { estimateShbcUsd } from './price.js';
@@ -30,6 +32,7 @@ const DEFAULTS = {
   priceApi: 'https://api.coingecko.com/api/v3',
   tronApi: 'https://api.trongrid.io',
   solRpc: 'https://solana-rpc.publicnode.com',
+  bitcoreApi: 'https://api.bitcore.io/api',
   // ShbeebSwap addresses (native coins), and ShbeebTokenSwap addresses for USDC (usdc = on Ethereum, usdcpol = on Polygon)
   contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F', usdc: '', usdcpol: '' },
 };
@@ -45,17 +48,19 @@ const settings = () => {
   return s;
 };
 
-// TRON is left out for now (its swap contract costs ~70–150 TRX to deploy); the TRON code stays for later.
-const COINS = ['shbc', 'btc', 'ltc', 'eth', 'usdc', 'pol', 'usdcpol', 'bnb', 'sol'];
-const NAMES = { shbc: 'Shbeeb Coin', btc: 'Bitcoin', ltc: 'Litecoin', eth: 'Ethereum', usdc: 'USD Coin on Ethereum', pol: 'Polygon',
-  usdcpol: 'USD Coin on Polygon', bnb: 'BNB Smart Chain', tron: 'TRON', sol: 'Solana' };
-const DECIMALS = { shbc: 8, btc: 8, ltc: 8, eth: 18, usdc: 6, pol: 18, usdcpol: 6, bnb: 18, tron: 6, sol: 9 };   // base unit of each balance
-// USDC contracts (Circle's native USDC on each chain). Sends need a little ETH / POL for the network fee.
-const USDC = { usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', usdcpol: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359' };
+const COINS = ['shbc', 'btc', 'ltc', 'doge', 'bch', 'eth', 'usdc', 'usdt', 'pol', 'usdcpol', 'bnb', 'sol', 'tron', 'usdttrx'];
+const NAMES = { shbc: 'Shbeeb Coin', btc: 'Bitcoin', ltc: 'Litecoin', doge: 'Dogecoin', bch: 'Bitcoin Cash', eth: 'Ethereum', usdc: 'USD Coin on Ethereum',
+  usdt: 'Tether on Ethereum', pol: 'Polygon', usdcpol: 'USD Coin on Polygon', bnb: 'BNB Smart Chain', tron: 'TRON', usdttrx: 'Tether on TRON', sol: 'Solana' };
+const DECIMALS = { shbc: 8, btc: 8, ltc: 8, doge: 8, bch: 8, eth: 18, usdc: 6, usdt: 6, pol: 18, usdcpol: 6, bnb: 18, tron: 6, usdttrx: 6, sol: 9 };   // base unit of each balance
+// Token contracts. Sends need a little of the chain's own coin (ETH / POL / TRX) for the network fee.
+const USDC = { usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', usdcpol: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', usdt: '0xdAC17F958D2ee523a2206206994597C13D831ec7' };
+const USDT_TRON = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const GAS_COIN = { usdc: 'eth', usdt: 'eth', usdcpol: 'pol', usdttrx: 'tron' };
+const LABEL = c => (SYMBOL[c] === 'USDC' || SYMBOL[c] === 'USDT') ? `${SYMBOL[c]} (${{ usdc: 'ETH', usdt: 'ETH', usdcpol: 'Polygon', usdttrx: 'TRON' }[c]})` : SYMBOL[c];
 const EVM_NATIVE = ['eth', 'bnb', 'pol'];                                          // amounts sent as ether strings
 // CoinGecko ids for the USD prices shown next to balances and on the exchange (SHBC's comes from its own trades).
-const PRICE_IDS = { btc: 'bitcoin', ltc: 'litecoin', eth: 'ethereum', usdc: 'usd-coin', usdcpol: 'usd-coin', pol: 'polygon-ecosystem-token',
-  bnb: 'binancecoin', tron: 'tron', sol: 'solana' };
+const PRICE_IDS = { btc: 'bitcoin', ltc: 'litecoin', doge: 'dogecoin', bch: 'bitcoin-cash', eth: 'ethereum', usdc: 'usd-coin', usdcpol: 'usd-coin',
+  usdt: 'tether', usdttrx: 'tether', pol: 'polygon-ecosystem-token', bnb: 'binancecoin', tron: 'tron', sol: 'solana' };
 const usd = v => v == null || !isFinite(v) ? '' : '$' + (v >= 1 || v === 0 ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   : v.toLocaleString('en-US', { maximumSignificantDigits: 4 }));
 const fmtBase = (coin, n, max = 8) => {
@@ -126,6 +131,11 @@ function connect(secret) {
     usdcpol: new TokenWallet('usdcpol', cfg.polRpc, acc.pol, USDC.usdcpol, cfg.contracts.usdcpol || null),
     bnb: new EvmWallet('bnb', cfg.bnbRpc, acc.bnb, cfg.contracts.bnb || null),
     sol: new SolWallet(cfg.solRpc, acc.sol),
+    doge: new LegacyWallet('doge', new BitcoreApi('doge', cfg.bitcoreApi, net === 'main' ? 'mainnet' : 'testnet'), acc.doge, net === 'main' ? 'main' : 'test'),
+    bch: new LegacyWallet('bch', new BitcoreApi('bch', cfg.bitcoreApi, net === 'main' ? 'mainnet' : 'testnet'), acc.bch, net === 'main' ? 'main' : 'test'),
+    usdt: new TokenWallet('usdt', cfg.ethRpc, acc.eth, USDC.usdt, null),
+    tron: new TronWallet(new TronApi(cfg.tronApi), acc.tron, cfg.contracts.tron || null),
+    usdttrx: new TronTokenWallet(new TronApi(cfg.tronApi), acc.tron, USDT_TRON),
   };
   const chains = { btc: utxoAdapter(w.btc), ltc: utxoAdapter(w.ltc) };
   if (cfg.contracts.pol) chains.pol = evmAdapter(w.pol);
@@ -239,12 +249,12 @@ function render() {
 }
 
 function card(...kids) { return h('div', { class: 'card' }, ...kids); }
-function brand() { return h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'S'), h('div', {}, h('b', {}, 'Shbeeb Wallet'), h('small', {}, 'SHBC · BTC · LTC · ETH · USDC · POL · BNB · SOL'))); }
+function brand() { return h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'S'), h('div', {}, h('b', {}, 'Shbeeb Wallet'), h('small', {}, 'SHBC · BTC · LTC · DOGE · BCH · ETH · USDT · USDC · SOL · TRX · BNB · POL'))); }
 
 function welcomeScreen() {
   return h('div', { class: 'center' }, card(brand(),
     h('h1', {}, 'Your coins, your keys'),
-    h('p', { class: 'muted' }, 'One wallet for Shbeeb Coin, Bitcoin, Litecoin, Ethereum, USDC, Polygon, BNB and Solana, with a built-in peer-to-peer exchange. Your recovery phrase is encrypted with your password and never leaves this device.'),
+    h('p', { class: 'muted' }, 'One wallet for Shbeeb Coin, Bitcoin, Litecoin, Dogecoin, Bitcoin Cash, Ethereum, USDT, USDC, Solana, TRON, BNB and Polygon, with a built-in exchange. Your recovery phrase is encrypted with your password and never leaves this device.'),
     h('div', { class: 'stack' },
       h('button', { class: 'btn primary big', onclick: () => createFlow() }, 'Create a new wallet'),
       h('button', { class: 'btn big', onclick: () => restoreFlow() }, 'I already have a recovery phrase'))));
@@ -354,7 +364,7 @@ function shell() {
   const net = settings().network;
   return h('div', { class: 'shell' },
     h('aside', {}, brand(),
-      h('nav', {}, nav('wallet', 'Wallet', '◎'), nav('exchange', 'Exchange', '⇄'), nav('offers', 'Offers', '☰'), nav('settings', 'Settings', '⚙')),
+      h('nav', {}, nav('wallet', 'Wallet', '◎'), nav('exchange', 'Trade', '⇄'), nav('offers', 'Offers', '☰'), nav('settings', 'Settings', '⚙')),
       net !== 'main' ? h('div', { class: 'pill warn' }, `${net} network`) : null,
       h('button', { class: 'nav lockbtn', onclick: lock }, h('span', { class: 'ico' }, '🔒'), 'Lock')),
     main);
@@ -418,6 +428,14 @@ async function showReceive(c) {
       h('button', { class: 'btn primary', onclick: () => copy(addr, 'Address copied') }, 'Copy address')))));
 }
 
+/** Sends `base` (smallest unit of the balance: sats, wei, lamports, sun, token units) of coin c; returns the txid. */
+async function sendBase(c, to, base) {
+  const w = S.wallets[c];
+  if (c === 'shbc' || c === 'btc' || c === 'ltc') return (await w.send(to, base)).txid;
+  if (EVM_NATIVE.includes(c)) return w.send(to, fmtBase(c, base, 18).replace(/,/g, ''));
+  return w.send(to, base);
+}
+
 function checkAddress(c, a) {
   a = a.trim();
   const net = settings().network;
@@ -425,13 +443,15 @@ function checkAddress(c, a) {
   if (c === 'btc') return validAddress(a, net === 'regtest' ? SHBC_NETS.regtest : BTC_NETS[net] || BTC_NETS.main);
   if (c === 'ltc') return validAddress(a, LTC_NETS[net] || LTC_NETS.main);
   if (['eth', 'bnb', 'pol', 'usdc', 'usdcpol'].includes(c)) return isAddress(a);
-  if (c === 'tron') { try { tronToHex20(a); return true; } catch { return false; } }
+  if (c === 'tron' || c === 'usdttrx') { try { tronToHex20(a); return /^T/.test(a); } catch { return false; } }
+  if (c === 'doge' || c === 'bch') return validLegacy(c, a, net === 'main' ? 'main' : 'test');
+  if (c === 'usdt') return isAddress(a);
   if (c === 'sol') return validSolAddress(a);
   return false;
 }
 
 function showSend(c) {
-  const to = h('input', { class: 'inp mono', placeholder: { shbc: 'shb1…', btc: 'bc1…', ltc: 'ltc1…', eth: '0x…', bnb: '0x…', pol: '0x…', usdc: '0x…', usdcpol: '0x…', tron: 'T…', sol: 'Solana address' }[c], spellcheck: 'false', autocapitalize: 'off' });
+  const to = h('input', { class: 'inp mono', placeholder: { shbc: 'shb1…', btc: 'bc1…', ltc: 'ltc1…', doge: 'D…', bch: 'bitcoincash:q…', eth: '0x…', bnb: '0x…', pol: '0x…', usdc: '0x…', usdt: '0x…', usdcpol: '0x…', tron: 'T…', usdttrx: 'T…', sol: 'Solana address' }[c], spellcheck: 'false', autocapitalize: 'off' });
   const amt = h('input', { class: 'inp', placeholder: '0.00', inputmode: 'decimal' });
   const err = h('div', { class: 'err' });
   const review = h('button', { class: 'btn primary' }, 'Review');
@@ -446,15 +466,13 @@ function showSend(c) {
       const base = toBase(c, amt.value);
       if (base <= 0n) throw new Error('Enter an amount above zero');
       if (S.balances[c] != null && base > S.balances[c]) throw new Error('That is more than you have');
-      const gas = { usdc: 'eth', usdcpol: 'pol' }[c];
-      if (gas && S.balances[gas] === 0n) throw new Error(`Sending USDC needs a little ${SYMBOL[gas]} for the network fee, and you have none`);
+      const gas = GAS_COIN[c];
+      if (gas && S.balances[gas] === 0n) throw new Error(`Sending ${SYMBOL[c]} needs a little ${SYMBOL[gas]} for the network fee, and you have none`);
       const send = h('button', { class: 'btn primary' }, `Send ${fmtBase(c, base, 18)} ${SYMBOL[c]}`);
       send.onclick = () => busy(send, async () => {
         const w = S.wallets[c], dest = to.value.trim();
         let id;
-        if (c === 'shbc' || c === 'btc' || c === 'ltc') id = (await w.send(dest, base)).txid;
-        else if (EVM_NATIVE.includes(c)) id = await w.send(dest, fmtBase(c, base, 18).replace(/,/g, ''));
-        else id = await w.send(dest, base);
+        id = await sendBase(c, dest, base);
         toast(`Sent. Transaction ${String(id || '').slice(0, 16)}…`);
         setPanel(null); setTimeout(refreshBalances, 4000);
       });
@@ -491,25 +509,41 @@ function exchangeView() {
   const cfg = settings();
   const ready = c => tradable(c, cfg);
   const open = openPairs(cfg);
-  if (!open.includes(S.pair)) S.pair = open[0];
-  const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Exchange'),
+  const coins = S.escrowCoins || ['shbc', 'btc', 'ltc'];
+  if (!S.market || !S.market.split('/').every(c => coins.includes(c))) S.market = marketOf('shbc', coins.includes('ltc') ? 'ltc' : coins.find(c => c !== 'shbc')).id;
+  const [base, quote] = S.market.split('/');
+  const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Trade'),
     h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshOffers(); await tickSwaps(); await refreshEscrow(); }) }, 'Refresh')));
-  wrap.append(h('p', { class: 'muted' }, 'Trade SHBC directly with other people using atomic swaps. Both sides lock their coins with the same secret: either both payments happen, or everyone gets their coins back. No company holds your coins, and there are no fees beyond normal network fees.'));
+  wrap.append(h('p', { class: 'muted' }, 'Buy or sell any two coins. Escrow trades settle by themselves a few minutes after both sides pay, so you can close the wallet. ',
+    'Prefer not to trust anyone with your coins? SHBC pairs also have atomic swaps under Advanced (your wallet has to stay open while a swap runs). ',
+    h('a', { href: 'https://shbeebcoin.com/trade', target: '_blank', rel: 'noopener' }, 'Public order book'), ' · ',
+    h('a', { href: 'https://shbeebcoin.com/api', target: '_blank', rel: 'noopener' }, 'API'), ' · ',
+    h('a', { href: '#', onclick: e => { e.preventDefault(); S.view = 'settings'; S.settingsFocus = 'api'; render(); } }, 'Your API keys')));
   if (S.panel) wrap.append(S.panel);
   wrap.append(priceChart());
   wrap.append(marketCard());
 
-  const pairs = h('div', { class: 'tabs' }, open.map(c => h('button', { class: 'tab' + (S.pair === c ? ' on' : ''), onclick: () => { S.pair = c; S.panel = null; render(); } },
-    `SHBC / ${PAIR_LABEL(c)}`, ready(c) ? null : h('span', { class: 'soon' }, 'soon'))));
-  wrap.append(pairs);
-  const c = S.pair;
-  if (!ready(c)) {
-    wrap.append(card(h('h3', {}, `SHBC / ${SYMBOL[c]} is not open yet`),
-      h('p', { class: 'muted' }, c === 'sol'
-        ? 'Solana swaps need the Shbeeb swap program on Solana, which has not been deployed yet. You can already hold, send and receive SOL in the Wallet tab.'
-        : c === 'pol' && !cfg.contracts.pol ? 'Polygon swaps use the ShbeebSwap contract, which has not been deployed on Polygon yet. You can already hold, send and receive POL and USDC on Polygon in the Wallet tab.'
-        : `${NAMES[c]} swaps use the ShbeebSwap contract, which has not been deployed on ${NAMES[c]} yet. Once it is, its address goes in Settings and this market opens.`)));
-  } else {
+  // ---- market picker: busy markets and SHBC pairs as tabs, plus any two coins
+  const live = (S.escrowMarkets || []).map(m => m.market);
+  const tabs = [...new Set([...live, ...coins.filter(c => c !== 'shbc').map(c => marketOf('shbc', c).id)])].slice(0, 16);
+  if (!tabs.includes(S.market)) tabs.unshift(S.market);
+  const pick = (m) => { S.market = m; S.panel = null; const [b, q] = m.split('/'); if (b === 'shbc' || q === 'shbc') S.pair = b === 'shbc' ? q : b; render(); };
+  wrap.append(h('div', { class: 'tabs' }, tabs.map(m => h('button', { class: 'tab' + (S.market === m ? ' on' : ''), onclick: () => pick(m) },
+    m.split('/').map(c => LABEL(c)).join(' / '), live.includes(m) ? h('span', { class: 'soon live' }, String(S.escrowMarkets.find(x => x.market === m).orders)) : null))));
+  const selA = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === base }, `${LABEL(c)} · ${NAMES[c]}`)));
+  const selB = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === quote }, `${LABEL(c)} · ${NAMES[c]}`)));
+  const other = () => { if (selA.value !== selB.value) pick(marketOf(selA.value, selB.value).id); };
+  selA.onchange = other; selB.onchange = other;
+  wrap.append(h('div', { class: 'form4 pairpick' }, h('span', { class: 'for' }, 'Any pair:'), selA, h('span', { class: 'for' }, '/'), selB));
+
+  wrap.append(bookCard(S.market));
+  wrap.append(otcCard(base, quote));
+
+  // ---- atomic swaps: SHBC against a chain with a swap contract
+  const sc = base === 'shbc' ? quote : quote === 'shbc' ? base : null;
+  if (sc && open.includes(sc) && ready(sc)) {
+    const c = sc;
+    S.pair = c;
     const mine = hex.encode(S.wallets.shbc.account.pub);
     const book = S.offers.filter(o => o.chain === c && o.expires > Date.now() / 1000);
     const price = o => Number(o.other) / UNITS[c] / (Number(o.shbc) / 1e8);
@@ -529,13 +563,17 @@ function exchangeView() {
             h('td', {}, timeLeft(o.expires)), h('td', {}, btn));
         }));
     };
-    wrap.append(h('div', { class: 'two' },
-      card(h('h3', {}, 'People selling SHBC'), h('p', { class: 'muted small' }, `You pay ${SYMBOL[c]}, you get SHBC.`), table(asks, 0)),
-      card(h('h3', {}, 'People buying SHBC'), h('p', { class: 'muted small' }, `You pay SHBC, you get ${SYMBOL[c]}.`), table(bids, 1))));
-    if (S.offersError) wrap.append(h('div', { class: 'err' }, 'Could not load offers: ' + S.offersError));
-    if (ESCROW_COINS.includes(c) && S.escrowOrders) wrap.append(escrowCard(c));
-    wrap.append(makeOfferCard(c));
+    const n = book.length;
+    wrap.append(h('details', { class: 'advanced', open: !!S.advOpen, ontoggle: ev => { S.advOpen = ev.target.open; } },
+      h('summary', {}, `Advanced: atomic swaps${n ? ` (${n} open offer${n === 1 ? '' : 's'})` : ''}`),
+      h('p', { class: 'muted small' }, 'Atomic swaps: both sides lock their coins with the same secret, so either both payments happen or everyone gets their coins back. Nobody holds your coins and there are no fees beyond network fees, but your wallet must stay open from the moment someone takes your offer until the swap finishes.'),
+      h('div', { class: 'two' },
+        card(h('h3', {}, 'People selling SHBC'), h('p', { class: 'muted small' }, `You pay ${SYMBOL[c]}, you get SHBC.`), table(asks, 0)),
+        card(h('h3', {}, 'People buying SHBC'), h('p', { class: 'muted small' }, `You pay SHBC, you get ${SYMBOL[c]}.`), table(bids, 1))),
+      S.offersError ? h('div', { class: 'err' }, 'Could not load offers: ' + S.offersError) : null,
+      makeOfferCard(c)));
   }
+  wrap.append(myEscrowCard());
   wrap.append(mySwapsCard());
   if (S.logs.length) wrap.append(card(h('h3', {}, 'Activity'), h('ul', { class: 'log' }, S.logs.slice(0, 12).map(l => h('li', {}, h('time', {}, new Date(l.t).toLocaleTimeString()), ' ', l.m)))));
   return wrap;
@@ -804,10 +842,43 @@ function confirmTake(o) {
     h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), go)));
 }
 
+// ------------------------------------------------------------------ clearing finished trades
+const CLEARABLE_SWAP = ['refunded', 'expired', 'cancelled'];        // nothing locked any more
+const CLEARABLE_ESCROW = ['refunded', 'expired'];                   // cancelled orders end as refunded
+/** A copy of trade records with every secret and private key taken out. */
+const scrub = x => JSON.parse(JSON.stringify(x, (k, v) => (/secret|priv|preimage/i.test(k) ? undefined : v)));
+function clearButton(kind) {
+  const swaps = kind === 'swaps' ? S.engine.swaps().filter(s => CLEARABLE_SWAP.includes(s.status)) : [];
+  const esc = kind === 'escrow' ? myEscrow().filter(x => CLEARABLE_ESCROW.includes(x.status)) : [];
+  const n = swaps.length + esc.length;
+  if (!n) return null;
+  const clear = () => {
+    if (kind === 'swaps') S.engine.forget(swaps.map(s => s.id));
+    else { const ids = new Set(esc.map(x => x.id)); saveEscrow(myEscrow().filter(x => !ids.has(x.id))); }
+    setPanel(null); toast(`Cleared ${n} trade${n === 1 ? '' : 's'}`);
+  };
+  const save = () => {
+    const record = { wallet: 'Shbeeb Wallet', saved: new Date().toISOString(), network: settings().network,
+      escrow_api: kind === 'escrow' ? escrowApi() : undefined, kind: kind === 'escrow' ? 'escrow trades' : 'atomic swaps',
+      trades: scrub(kind === 'escrow' ? esc : swaps) };
+    const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' })),
+      download: `shbeeb-trades-${kind}-${new Date().toISOString().slice(0, 10)}.json` });
+    document.body.append(a); a.click(); a.remove();
+  };
+  return h('button', { class: 'btn small', onclick: () => setPanel(card(
+    h('div', { class: 'head' }, h('h2', {}, 'Clear expired and cancelled trades?'), h('button', { class: 'x', onclick: () => setPanel(null) }, '×')),
+    h('p', {}, `This removes ${n} finished trade${n === 1 ? '' : 's'} from your list on this device. It doesn’t move or touch any coins, and trades still in progress or completed stay listed.`),
+    h('p', { class: 'warn-text' }, 'Save a copy first. If you ever need to contact support about one of these trades, the trade IDs, deposit addresses and transaction IDs in that file are your proof of what happened. Once cleared, this wallet can’t show them again.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Keep them'),
+      h('button', { class: 'btn', onclick: clear }, 'Clear without a copy'),
+      h('button', { class: 'btn primary', onclick: () => { save(); clear(); } }, 'Save a copy and clear')))) }, `Clear expired & cancelled (${n})`);
+}
+
 function mySwapsCard() {
   const list = [...S.engine.swaps()].sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
   if (!list.length) return card(h('h3', {}, 'My trades'), h('p', { class: 'muted small' }, 'Offers you post and trades you take show up here.'));
-  return card(h('h3', {}, 'My trades'), h('div', { class: 'swaps' }, list.map(s => {
+  return card(h('div', { class: 'head' }, h('h3', {}, 'My trades'), clearButton('swaps')), h('div', { class: 'swaps' }, list.map(s => {
     const o = s.offer, c = o.chain;
     const sell = (s.role === 'maker') === (o.side === 0);
     const [label, help] = STATUS[s.status] || [s.status, ''];
@@ -821,6 +892,44 @@ function mySwapsCard() {
 }
 
 // ------------------------------------------------------------------ settings view
+// ------------------------------------------------------------------ API keys for trading bots (ESCROW.md)
+const keysKey = () => `${S.wallets.shbc.account.address}.apikeys`;
+function apiKeysCard() {
+  const keys = store.get(keysKey()) || [];
+  const label = h('input', { class: 'inp', placeholder: 'Name, e.g. my market-making bot', maxlength: 60 });
+  const make = h('button', { class: 'btn primary' }, 'Create API key');
+  make.onclick = () => busy(make, async () => {
+    const addresses = Object.fromEntries((S.escrowCoins || COINS).filter(c => S.wallets[c]).map(c => [c, addrOf(c)]));
+    const r = await ej('/keys', { label: label.value.trim() || 'API key', addresses });
+    store.set(keysKey(), [{ id: r.account.id, label: r.account.label, created: Date.now(), key: r.key }, ...keys]);
+    showKey(r.key);
+  });
+  const rows = keys.map(k => h('div', { class: 'swap' },
+    h('div', {}, h('b', {}, k.label), h('div', { class: 'muted small mono' }, `shbk_${k.id}_••••  · ${new Date(k.created).toLocaleDateString()}${k.revoked ? ' · revoked' : ''}`)),
+    k.revoked ? null : h('button', { class: 'btn small', onclick: () => showKey(k.key) }, 'Show'),
+    k.revoked ? null : h('button', { class: 'btn small danger', onclick: e => busy(e.target, async () => {
+      if (!confirm(`Revoke "${k.label}"? Bots using it stop working at once. Orders it placed stay open (cancel them first if you want).`)) return;
+      await ej('/me/revoke', {}, k.key);
+      store.set(keysKey(), keys.map(x => (x.id === k.id ? { ...x, revoked: Date.now() } : x)));
+      toast('Key revoked'); render();
+    }) }, 'Revoke')));
+  return card(h('h3', { id: 'api' }, 'API keys (automatic trading)'),
+    h('p', { class: 'muted small' }, 'An API key lets your own program trade through the escrow: read every order book, place and cancel orders, and take orders, with payouts going to this wallet\'s addresses. ',
+      'The key cannot move your coins: your program sends each deposit itself. Treat it like a password anyway: anyone with it can place or cancel orders in your name. ',
+      h('a', { href: 'https://shbeebcoin.com/api#trading', target: '_blank', rel: 'noopener' }, 'API docs')),
+    rows.length ? h('div', {}, ...rows) : null,
+    h('div', { class: 'form4' }, label, make));
+}
+function showKey(key) {
+  const api = escrowApi();
+  const ex = `curl -H "Authorization: Bearer ${key}" ${api}/me\n\ncurl ${api}/book?market=ltc/btc\n\ncurl -X POST -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\\n  -d '{"give":"ltc","give_amount":"100000000","get":"btc","get_amount":"120000","hours":24}' ${api}/orders`;
+  setPanel(card(h('div', { class: 'head' }, h('h2', {}, 'Your API key'), h('button', { class: 'x', onclick: () => setPanel(null) }, '×')),
+    h('p', { class: 'warn-text' }, 'Keep it secret. It is saved on this device so you can see it again here.'),
+    h('div', { class: 'row' }, h('code', { class: 'mono addr' }, key), h('button', { class: 'btn', onclick: () => copy(key, 'Key copied') }, 'Copy')),
+    h('p', { class: 'muted small' }, 'Try it:'), h('pre', { class: 'mono small code' }, ex),
+    h('p', { class: 'muted small' }, 'Amounts are whole numbers in each coin\'s smallest unit (satoshis; gwei for ETH/BNB/POL; lamports; sun; 6-decimal units for USDT/USDC). A new order answers with a deposit address and amount: send exactly that, and the order is listed once it confirms.')));
+}
+
 function settingsView() {
   const cfg = settings();
   const field = (key, label, help) => {
@@ -863,6 +972,7 @@ function settingsView() {
   wrap.append(
     card(h('h3', {}, 'Security'), h('div', { class: 'row' }, reveal, remove),
       h('p', { class: 'muted small' }, 'Your recovery phrase is stored encrypted on this device only. Swap secrets for trades in progress are kept here too, so do not clear this site\'s data while a trade is running.')),
+    apiKeysCard(),
     shbcSourceCard(),
     card(h('h3', {}, 'Servers'), h('div', { class: 'fields' }, fields), save),
     card(h('h3', {}, 'About'), h('p', { class: 'muted small' }, `Shbeeb Wallet ${DESKTOP ? 'desktop' : 'web'} · network ${cfg.network}. Open source, in contrib/shbeeb/wallet of the Shbeeb Coin repository.`)));
@@ -959,7 +1069,6 @@ render();
 // ------------------------------------------------------------------ escrow trades (ESCROW.md)
 // The coin site holds both deposits and pays both sides, so nobody has to keep the wallet open. Tokens that cancel
 // an order are kept here, per wallet, like swap secrets.
-const ESCROW_COINS = ['btc', 'ltc'];
 const ESCROW_STATUS = {
   funding: ['Waiting for the deposit', 'Your wallet sent the coins; the order is listed once they have enough confirmations.'],
   open: ['Listed', 'Your coins are held by the escrow. You can close the wallet: the trade completes without you.'],
@@ -972,8 +1081,9 @@ const ESCROW_STATUS = {
   expired: ['Timed out', 'Your payment didn’t arrive in time; anything you sent is returned.'],
 };
 const escrowApi = () => settings().shbcApi.replace(/\/+$/, '') + '/api/e';
-async function ej(path, body) {
-  const r = await fetch(escrowApi() + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+async function ej(path, body, key) {
+  const auth = key ? { Authorization: `Bearer ${key}` } : {};
+  const r = await fetch(escrowApi() + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: JSON.stringify(body) } : { headers: auth });
   const t = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok) throw new Error(t.error || `HTTP ${r.status}`);
   return t;
@@ -988,6 +1098,12 @@ async function refreshEscrow() {
   if (!S.wallets) return;
   try { S.escrowOrders = (await ej('/orders')).orders; S.escrowError = null; }
   catch (e) { S.escrowError = e.message; }
+  try { S.escrowMarkets = (await ej('/markets')).markets; } catch { /* older escrow server */ }
+  if (!S.escrowCoins) try {
+    const list = (await ej('/coins')).coins;
+    S.escrowCoins = list.map(c => c.coin).filter(c => COINS.includes(c));
+    S.escrowFee = Object.fromEntries(list.map(c => [c.coin, c.trade_fee_bps || 0]));
+  } catch { /* older server: SHBC/BTC/LTC */ }
   for (const x of myEscrow().filter(x => !ESCROW_FINAL.includes(x.status))) {
     try {
       const r = await ej(x.kind === 'order' ? `/orders/${x.id}` : `/takes/${x.id}`);
@@ -997,96 +1113,162 @@ async function refreshEscrow() {
   if (S.view === 'exchange') softRender();
 }
 
-/** Send this trade's deposit from the wallet (exact amount; the network fee is on top). */
+/** Send this trade's deposit from the wallet (exact amount, in the coin's escrow unit; the network fee is on top). */
 async function payEscrow(x) {
-  const t = await S.wallets[x.deposit.coin].send(x.deposit.address, BigInt(x.deposit.amount));
-  updEscrow(x.id, { paid: t.txid });
-  return t;
+  const c = x.deposit.coin, units = BigInt(x.deposit.amount);
+  const base = EVM_NATIVE.includes(c) ? units * 1_000_000_000n : units;        // ETH/BNB/POL: gwei -> wei
+  const txid = await sendBase(c, x.deposit.address, base);
+  updEscrow(x.id, { paid: txid });
+  return { txid };
 }
 
-function escrowCard(c) {
+const addrOf = c => S.wallets[c].account?.address || S.wallets[c].address;
+const nice = n => Number(Number(n).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 });
+
+/** The bid/ask book of one escrow market: asks (people selling the base coin) and bids (people buying it). */
+function bookCard(m) {
+  const [base, quote] = m.split('/');
   const mine = new Set(myEscrow().map(x => (x.kind === 'order' ? x.id : x.order)));
-  const list = (S.escrowOrders || []).filter(o => o.coin === c);
-  const price = o => Number(o.other) / UNITS[c] / (Number(o.shbc) / 1e8);
-  const rows = list.sort((a, b) => price(a) - price(b)).map(o => {
-    const gives = o.side === 0 ? c : 'shbc', gets = o.side === 0 ? 'shbc' : c;
-    const btn = mine.has(o.id) ? h('span', { class: 'pill' }, 'yours')
-      : h('button', { class: 'btn small ' + (o.side === 0 ? 'buy' : 'sell'), onclick: () => confirmEscrowTake(o) }, o.side === 0 ? 'Buy' : 'Sell');
-    return h('tr', {}, h('td', {}, o.side === 0 ? 'Selling' : 'Buying'), h('td', {}, `${fmtUnits('shbc', o.shbc)} SHBC`),
-      h('td', {}, `${fmtUnits(c, o.other)} ${SYMBOL[c]}`), h('td', {}, Number(price(o).toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 10 })),
-      h('td', {}, timeLeft(o.expires)), h('td', {}, btn), h('td', { class: 'muted small' }, `you pay ${SYMBOL[gives]}, get ${SYMBOL[gets]}`));
-  });
-  const side = h('select', { class: 'inp' }, h('option', { value: '0' }, 'Sell SHBC'), h('option', { value: '1' }, 'Buy SHBC'));
-  const shbc = h('input', { class: 'inp', placeholder: 'SHBC amount', inputmode: 'decimal' });
-  const other = h('input', { class: 'inp', placeholder: `${SYMBOL[c]} amount`, inputmode: 'decimal' });
+  const list = (S.escrowOrders || []).filter(o => o.market === m);
+  const asks = list.filter(o => o.type === 'ask').sort((a, b) => a.price - b.price);
+  const bids = list.filter(o => o.type === 'bid').sort((a, b) => b.price - a.price);
+  const pu = quote === 'shbc' ? shbcUsd()?.usd : S.prices[quote]?.usd;
+  const table = (rows, ask) => rows.length ? h('table', { class: 'book' },
+    h('tr', {}, h('th', {}, `Price (${LABEL(quote)})`), h('th', {}, LABEL(base)), h('th', {}, `Total ${LABEL(quote)}`), h('th', {}, 'Expires'), h('th', {})),
+    rows.map(o => h('tr', {},
+      h('td', { class: ask ? 'down' : 'up' }, nice(o.price), pu ? h('div', { class: 'muted small' }, `≈ ${usd(o.price * pu)}`) : null),
+      h('td', {}, fmtUnits(base, o.base_amount)), h('td', {}, fmtUnits(quote, o.quote_amount)), h('td', {}, timeLeft(o.expires)),
+      h('td', {}, mine.has(o.id) ? h('span', { class: 'pill' }, 'yours')
+        : h('button', { class: 'btn small ' + (ask ? 'buy' : 'sell'), onclick: () => confirmEscrowTake(o) }, ask ? `Buy ${LABEL(base)}` : `Sell ${LABEL(base)}`)))))
+    : h('p', { class: 'muted small' }, ask ? `Nobody is selling ${LABEL(base)} for ${LABEL(quote)} right now.` : `Nobody is buying ${LABEL(base)} with ${LABEL(quote)} right now.`);
+  const spread = asks.length && bids.length ? `Spread ${nice(asks[0].price - bids[0].price)} ${LABEL(quote)} (${((asks[0].price / bids[0].price - 1) * 100).toFixed(2)}%)` : '';
+  return card(h('div', { class: 'head' }, h('h3', {}, `${LABEL(base)} / ${LABEL(quote)} order book`), h('span', { class: 'muted small' }, spread)),
+    S.escrowError ? h('div', { class: 'err' }, 'Could not load escrow offers: ' + S.escrowError) : null,
+    h('div', { class: 'two' },
+      h('div', {}, h('h4', {}, 'Asks · people selling ' + LABEL(base)), table(asks, true)),
+      h('div', {}, h('h4', {}, 'Bids · people buying ' + LABEL(base)), table(bids, false))));
+}
+
+/** OTC / limit order for any two coins: "I give X of A and want Y of B". Defaults to the market on screen. */
+function otcCard(base, quote) {
+  const coins = S.escrowCoins || ['shbc', 'btc', 'ltc'];
+  const side = h('select', { class: 'inp' }, h('option', { value: 'sell' }, `Sell ${LABEL(base)}`), h('option', { value: 'buy' }, `Buy ${LABEL(base)}`));
+  const amount = h('input', { class: 'inp', placeholder: `${LABEL(base)} amount`, inputmode: 'decimal' });
+  const price = h('input', { class: 'inp', placeholder: `Price in ${LABEL(quote)}`, inputmode: 'decimal' });
+  const total = h('div', { class: 'muted small' });
+  const upd = () => { const a = Number(amount.value), p = Number(price.value); total.textContent = a > 0 && p > 0 ? `Total: ${nice(a * p)} ${LABEL(quote)}` : ''; };
+  amount.oninput = upd; price.oninput = upd;
   const hours = h('select', { class: 'inp' }, [6, 24, 72, 168].map(n => h('option', { value: n, selected: n === 24 }, n < 48 ? `${n} hours` : `${n / 24} days`)));
   const err = h('div', { class: 'err' });
-  const go = h('button', { class: 'btn primary' }, 'Review escrow offer');
+  const go = h('button', { class: 'btn primary' }, 'Review order');
   go.onclick = () => {
     err.textContent = '';
     try {
-      const s = Number(side.value), a = toUnits('shbc', shbc.value), b = toUnits(c, other.value);
-      if (!(a > 0n) || !(b > 0n)) throw new Error('Enter both amounts');
-      const gives = s === 0 ? 'shbc' : c, gets = s === 0 ? c : 'shbc', amt = s === 0 ? a : b;
-      if (S.balances[gives] != null && amt > S.balances[gives]) throw new Error(`You need ${fmtUnits(gives, amt)} ${SYMBOL[gives]} available`);
-      const post = h('button', { class: 'btn primary' }, `Send ${fmtUnits(gives, amt)} ${SYMBOL[gives]} to escrow`);
-      post.onclick = () => busy(post, async () => {
-        const r = await ej('/orders', { side: s, coin: c, shbc: String(a), other: String(b), hours: Number(hours.value),
-          payout: S.wallets[gets].account.address, refund: S.wallets[gives].account.address });
-        const x = { kind: 'order', id: r.id, token: r.token, side: s, coin: c, shbc: String(a), other: String(b), deposit: r.deposit, status: r.status, created: Date.now() };
-        saveEscrow([x, ...myEscrow()]);
-        await payEscrow(x);
-        toast('Sent to escrow. The order is listed once the deposit confirms; you can close the wallet.');
-        S.panel = null; render(); refreshEscrow();
-      });
-      setPanel(card(h('h2', {}, 'Confirm escrow offer'),
-        h('div', { class: 'big-amt' }, `${s === 0 ? 'Sell' : 'Buy'} ${fmtUnits('shbc', a)} SHBC for ${fmtUnits(c, b)} ${SYMBOL[c]}`),
-        h('ul', { class: 'explain' },
-          h('li', {}, `Your wallet sends ${fmtUnits(gives, amt)} ${SYMBOL[gives]} to the escrow now (plus the normal network fee).`),
-          h('li', {}, `When someone pays, the escrow sends you the ${SYMBOL[gets]} (minus its network fee). You don’t need to keep the wallet open.`),
-          h('li', {}, 'You can cancel while nobody is paying; your coins come back. Unsold orders are refunded when they expire.'),
-          h('li', {}, 'The coin site holds your coins while the order is open: only use escrow for amounts you are comfortable with.')),
-        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), post)));
+      const a = Number(amount.value), p = Number(price.value);
+      if (!(a > 0) || !(p > 0)) throw new Error('Enter an amount and a price');
+      const sell = side.value === 'sell';
+      const give = sell ? base : quote, get = sell ? quote : base;
+      const ga = toUnits(give, sell ? a : a * p), gm = toUnits(get, sell ? a * p : a);
+      reviewEscrowOrder(give, ga, get, gm, Number(hours.value));
     } catch (e) { err.textContent = e.message; }
   };
-  const my = myEscrow().filter(x => x.coin === c).slice(0, 10).map(x => {
-    const [label, help] = ESCROW_STATUS[x.status] || [x.status, ''];
+  // the free form: any coin for any coin
+  const gA = h('input', { class: 'inp', placeholder: 'Amount', inputmode: 'decimal' }), gC = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === base }, LABEL(c))));
+  const wA = h('input', { class: 'inp', placeholder: 'Amount', inputmode: 'decimal' }), wC = h('select', { class: 'inp' }, coins.map(c => h('option', { value: c, selected: c === quote }, LABEL(c))));
+  const err2 = h('div', { class: 'err' });
+  const go2 = h('button', { class: 'btn primary' }, 'Review OTC offer');
+  go2.onclick = () => {
+    err2.textContent = '';
+    try {
+      if (gC.value === wC.value) throw new Error('Pick two different coins');
+      if (!(Number(gA.value) > 0) || !(Number(wA.value) > 0)) throw new Error('Enter both amounts');
+      reviewEscrowOrder(gC.value, toUnits(gC.value, gA.value), wC.value, toUnits(wC.value, wA.value), Number(hours.value));
+    } catch (e) { err2.textContent = e.message; }
+  };
+  return card(h('h3', {}, 'Place an order'),
+    h('p', { class: 'muted small' }, 'Escrow: the coin site holds both deposits and pays both sides once they confirm. No need to stay online, but you trust the site with your coins while the order is open.'),
+    h('div', { class: 'form4' }, side, amount, h('span', { class: 'for' }, 'at'), price), total,
+    h('div', { class: 'row' }, h('label', {}, 'Valid for'), hours), err, go,
+    h('details', { class: 'otc' }, h('summary', {}, 'OTC: swap any coin for any coin'),
+      h('div', { class: 'form4' }, h('span', { class: 'for' }, 'I give'), gA, gC), h('div', { class: 'form4' }, h('span', { class: 'for' }, 'I want'), wA, wC), err2, go2));
+}
+
+function reviewEscrowOrder(give, ga, get, gm, hours) {
+  const ci = COIN_INFO[give], cg = COIN_INFO[get];
+  if (Number(ga) / ci.unit < ci.min || Number(gm) / cg.unit < cg.min) throw new Error(`Minimums: ${ci.min} ${LABEL(give)}, ${cg.min} ${LABEL(get)}`);
+  if (Number(ga) / ci.unit > ci.max || Number(gm) / cg.unit > cg.max) throw new Error(`Escrow limits per order: ${ci.max} ${LABEL(give)}, ${cg.max} ${LABEL(get)}`);
+  const base = EVM_NATIVE.includes(give) ? ga * 1_000_000_000n : ga;
+  if (S.balances[give] != null && base > S.balances[give]) throw new Error(`You need ${fmtUnits(give, ga)} ${LABEL(give)} available`);
+  if (GAS_COIN[give] && S.balances[GAS_COIN[give]] === 0n) throw new Error(`Sending ${LABEL(give)} needs a little ${SYMBOL[GAS_COIN[give]]} for the network fee`);
+  const m = marketOf(give, get), price = m.base === give ? (Number(gm) / cg.unit) / (Number(ga) / ci.unit) : (Number(ga) / ci.unit) / (Number(gm) / cg.unit);
+  const post = h('button', { class: 'btn primary' }, `Send ${fmtUnits(give, ga)} ${LABEL(give)} to escrow`);
+  post.onclick = () => busy(post, async () => {
+    const r = await ej('/orders', { give, give_amount: String(ga), get, get_amount: String(gm), hours, payout: addrOf(get), refund: addrOf(give) });
+    const x = { kind: 'order', id: r.id, token: r.token, give, get, giveAmt: String(ga), getAmt: String(gm), coin: give === 'shbc' ? get : give,
+      deposit: r.deposit, status: r.status, created: Date.now() };
+    saveEscrow([x, ...myEscrow()]);
+    await payEscrow(x);
+    toast('Sent to escrow. The order is listed once the deposit confirms; you can close the wallet.');
+    S.panel = null; S.market = m.id; render(); refreshEscrow();
+  });
+  const fee = COIN_INFO[get].fee, bps = S.escrowFee?.[get] || 0;
+  const net = bps ? (gm * BigInt(10_000 - bps)) / 10_000n : gm;
+  setPanel(card(h('h2', {}, 'Confirm order'),
+    h('div', { class: 'big-amt' }, `Give ${fmtUnits(give, ga)} ${LABEL(give)} → get ${fmtUnits(get, gm)} ${LABEL(get)}`),
+    h('p', { class: 'muted' }, `${m.base === give ? 'Ask' : 'Bid'} on ${LABEL(m.base)} / ${LABEL(m.quote)} at ${nice(price)} ${LABEL(m.quote)} per ${LABEL(m.base)}.`),
+    h('ul', { class: 'explain' },
+      h('li', {}, `Your wallet sends ${fmtUnits(give, ga)} ${LABEL(give)} to the escrow now (plus the normal network fee).`),
+      bps ? h('li', {}, `Trading fee ${bps / 100}%: you receive about ${fmtUnits(get, net)} ${LABEL(get)}.`) : null,
+      h('li', {}, `When someone pays, the escrow sends you the ${LABEL(get)} (minus its network fee${fee ? `, ${fee} ${SYMBOL[get]} for token transfers` : ''}). You don’t need to keep the wallet open.`),
+      h('li', {}, 'You can cancel while nobody is paying; your coins come back. Unsold orders are refunded when they expire.'),
+      h('li', {}, 'The coin site holds your coins while the order is open: only use escrow for amounts you are comfortable with.')),
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), post)));
+}
+
+/** Escrow orders and takes made from this wallet, every coin. */
+function myEscrowCard() {
+  const label = x => {
+    const give = x.give || (x.side === 0 ? 'shbc' : x.coin), get = x.get || (x.side === 0 ? x.coin : 'shbc');
+    const ga = x.giveAmt || (give === 'shbc' ? x.shbc : x.other), gm = x.getAmt || (get === 'shbc' ? x.shbc : x.other);
+    return x.kind === 'order' ? `Give ${fmtUnits(give, ga)} ${LABEL(give)} for ${fmtUnits(get, gm)} ${LABEL(get)}`
+      : `Paid ${fmtUnits(x.deposit.coin, x.deposit.amount)} ${LABEL(x.deposit.coin)} for ${fmtUnits(x.receive, x.receiveAmt)} ${LABEL(x.receive)}`;
+  };
+  const my = myEscrow().slice(0, 50).map(x => {
+    const [st, help] = ESCROW_STATUS[x.status] || [x.status, ''];
     const acts = [];
-    if (!x.paid && ['funding'].includes(x.status)) acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await payEscrow(x); render(); }) }, 'Send deposit'));
+    if (!x.paid && x.status === 'funding') acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await payEscrow(x); render(); }) }, 'Send deposit'));
     if (x.kind === 'order' && ['funding', 'open'].includes(x.status))
       acts.push(h('button', { class: 'btn small', onclick: e => busy(e.target, async () => { await ej(`/orders/${x.id}/cancel`, { token: x.token }); toast('Cancelled: your coins are on their way back.'); refreshEscrow(); }) }, 'Cancel'));
     return h('div', { class: 'swap' },
-      h('div', {}, h('b', {}, `${x.kind === 'order' ? (x.side === 0 ? 'Sell' : 'Buy') : (x.side === 0 ? 'Buy' : 'Sell')} ${fmtUnits('shbc', x.shbc)} SHBC for ${fmtUnits(c, x.other)} ${SYMBOL[c]}`),
-        h('div', { class: 'muted small' }, `${x.kind === 'order' ? 'Your escrow offer' : 'You took an escrow offer'} · ${new Date(x.created).toLocaleString()}`)),
-      h('div', {}, h('span', { class: `status st-${x.status}`, title: help }, label), h('div', { class: 'muted small' }, help)), ...acts);
+      h('div', {}, h('b', {}, x.receive || x.give || x.coin ? label(x) : x.id),
+        h('div', { class: 'muted small' }, `${x.kind === 'order' ? 'Your escrow order' : 'You took an escrow order'} · ${new Date(x.created).toLocaleString()}`)),
+      h('div', {}, h('span', { class: `status st-${x.status}`, title: help }, st), h('div', { class: 'muted small' }, help)), ...acts);
   });
-  return card(h('h3', {}, `Escrow: SHBC / ${SYMBOL[c]}, no need to stay online`),
-    h('p', { class: 'muted small' }, 'The coin site holds both deposits and pays both sides as soon as they are in. Simpler than a swap, but you trust the site with your coins while the order is open.'),
-    rows.length ? h('table', { class: 'book' }, h('tr', {}, h('th', {}), h('th', {}, 'SHBC'), h('th', {}, SYMBOL[c]), h('th', {}, `Price (${SYMBOL[c]} per SHBC)`), h('th', {}, 'Expires'), h('th', {}), h('th', {})), rows)
-      : h('p', { class: 'muted small' }, `No escrow offers for ${SYMBOL[c]} right now.`),
-    h('div', { class: 'form4' }, side, shbc, h('span', { class: 'for' }, 'for'), other),
-    h('div', { class: 'row' }, h('label', {}, 'Valid for'), hours), err, go,
-    my.length ? h('div', {}, h('h4', {}, 'My escrow trades'), ...my) : null);
+  return card(h('div', { class: 'head' }, h('h3', {}, 'My escrow trades'), clearButton('escrow')), my.length ? h('div', {}, ...my) : h('p', { class: 'muted small' }, 'Orders you place and offers you take show up here.'));
 }
 
 function confirmEscrowTake(o) {
-  const c = o.coin, gives = o.side === 0 ? c : 'shbc', gets = o.side === 0 ? 'shbc' : c;
-  const payAmt = gives === 'shbc' ? o.shbc : o.other, getAmt = gets === 'shbc' ? o.shbc : o.other;
-  const go = h('button', { class: 'btn primary' }, `Pay ${fmtUnits(gives, payAmt)} ${SYMBOL[gives]}`);
+  const gives = o.get, gets = o.give;          // the taker pays what the maker wants
+  const payAmt = o.get_amount, getAmt = o.give_amount, bps = o.fee_bps?.taker || 0;
+  const netGet = bps ? (BigInt(getAmt) * BigInt(10_000 - bps)) / 10_000n : BigInt(getAmt);
+  const go = h('button', { class: 'btn primary' }, `Pay ${fmtUnits(gives, payAmt)} ${LABEL(gives)}`);
   go.onclick = () => busy(go, async () => {
-    if (S.balances[gives] != null && BigInt(payAmt) > S.balances[gives]) throw new Error(`You need ${fmtUnits(gives, payAmt)} ${SYMBOL[gives]} available`);
-    const r = await ej(`/orders/${o.id}/take`, { payout: S.wallets[gets].account.address, refund: S.wallets[gives].account.address });
-    const x = { kind: 'take', id: r.id, order: o.id, token: r.token, side: o.side, coin: c, shbc: o.shbc, other: o.other, deposit: r.deposit, expires: r.expires, status: r.status, created: Date.now() };
+    const base = EVM_NATIVE.includes(gives) ? BigInt(payAmt) * 1_000_000_000n : BigInt(payAmt);
+    if (S.balances[gives] != null && base > S.balances[gives]) throw new Error(`You need ${fmtUnits(gives, payAmt)} ${LABEL(gives)} available`);
+    const r = await ej(`/orders/${o.id}/take`, { payout: addrOf(gets), refund: addrOf(gives) });
+    const x = { kind: 'take', id: r.id, order: o.id, token: r.token, receive: gets, receiveAmt: getAmt, coin: gives === 'shbc' ? gets : gives,
+      deposit: r.deposit, expires: r.expires, status: r.status, created: Date.now() };
     saveEscrow([x, ...myEscrow()]);
     await payEscrow(x);
-    toast(`Paid. You get ${fmtUnits(gets, getAmt)} ${SYMBOL[gets]} once your payment confirms; you can close the wallet.`);
+    toast(`Paid. You get ${fmtUnits(gets, getAmt)} ${LABEL(gets)} once your payment confirms; you can close the wallet.`);
     S.panel = null; render(); refreshEscrow();
   });
   setPanel(card(h('h2', {}, 'Confirm escrow trade'),
-    h('div', { class: 'big-amt' }, `Pay ${fmtUnits(gives, payAmt)} ${SYMBOL[gives]} → get ${fmtUnits(gets, getAmt)} ${SYMBOL[gets]}`),
+    h('div', { class: 'big-amt' }, `Pay ${fmtUnits(gives, payAmt)} ${LABEL(gives)} → get ${fmtUnits(gets, getAmt)} ${LABEL(gets)}`),
     h('ul', { class: 'explain' },
-      h('li', {}, 'The seller’s coins are already held by the escrow.'),
-      h('li', {}, `Your wallet pays the escrow now; you have 60 minutes. Once your payment confirms, the escrow sends you the ${SYMBOL[gets]} (minus its network fee).`),
+      h('li', {}, 'The other side’s coins are already held by the escrow.'),
+      bps ? h('li', {}, `Trading fee ${bps / 100}%: you receive about ${fmtUnits(gets, netGet)} ${LABEL(gets)}.`) : null,
+      h('li', {}, `Your wallet pays the escrow now; you have 60 minutes. Once your payment confirms, the escrow sends you the ${LABEL(gets)} (minus its network fee).`),
       h('li', {}, 'If your payment arrives late or is short, it is sent back to you.')),
     h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setPanel(null) }, 'Back'), go)));
 }

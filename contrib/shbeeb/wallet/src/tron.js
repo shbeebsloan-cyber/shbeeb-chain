@@ -108,6 +108,27 @@ export class TronWallet {
   static format(sun) { const s = BigInt(sun); return `${s / SUN}.${String(s % SUN).padStart(6, '0')}`.replace(/\.?0+$/, ''); }
 }
 
+/** A TRC-20 token (USDT) on TRON: balance and sends. The network fee is energy, burned from the address's TRX. */
+export class TronTokenWallet {
+  constructor(api, account, tokenAddress) {
+    this.name = 'usdttrx';
+    this.inner = new TronWallet(api, account, tokenAddress);
+    this.api = this.inner.api; this.account = account; this.address = account.address; this.token = tokenAddress;
+  }
+  async balance() {
+    const r = await this.api.post('/wallet/triggerconstantcontract', { owner_address: this.address, contract_address: this.token, visible: true,
+      function_selector: 'balanceOf(address)', parameter: hex.encode(tronToHex20(this.address)).padStart(64, '0') });
+    return BigInt('0x' + (r.constant_result?.[0] || '0'));
+  }
+  async send(to, amount) {
+    const parameter = hex.encode(tronToHex20(to)).padStart(64, '0') + BigInt(amount).toString(16).padStart(64, '0');
+    const r = await this.api.post('/wallet/triggersmartcontract', { owner_address: this.address, contract_address: this.token, visible: true,
+      function_selector: 'transfer(address,uint256)', parameter, fee_limit: 30_000_000, call_value: 0 });
+    if (!r.result?.result) throw new Error(`TRON node could not build the transfer: ${msgText(r.result?.message || 'unknown error')}`);
+    return this.inner.broadcast(r.transaction);
+  }
+}
+
 /** Swap adapter for a TronWallet. Identity = 20-byte address (no 0x41 prefix), as the contract sees it. */
 export function tronAdapter(w) {
   const need = () => { if (!w.contractAddress) throw new Error('TRON swaps need the swap contract address in Settings'); };

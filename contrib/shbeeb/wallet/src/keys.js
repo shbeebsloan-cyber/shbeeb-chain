@@ -9,6 +9,7 @@ import { ripemd160 } from '@noble/hashes/legacy.js';
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { legacyAddress } from './legacy.js';
 import { base58, bech32, hex } from '@scure/base';
 
 export const newPhrase = () => generateMnemonic(wordlist, 128);
@@ -61,7 +62,7 @@ export function tronToHex20(addr) {
 export const tronFromHex20 = h20 => b58check(new Uint8Array([0x41, ...h20]));
 
 // SLIP-10 ed25519 (all hardened), for Solana's m/44'/501'/0'/0'.
-function slip10Ed25519(seed, path) {
+export function slip10Ed25519(seed, path) {
   let I = hmac(sha512, new TextEncoder().encode('ed25519 seed'), seed);
   let key = I.slice(0, 32), chain = I.slice(32);
   for (const seg of path) {
@@ -87,6 +88,8 @@ export function accounts(phrase, network = 'main') {
   const ltc = secp(network === 'main' ? "m/84'/2'/0'/0/0" : "m/84'/1'/0'/0/0");
   const evm = secp("m/44'/60'/0'/0/0");
   const trx = secp("m/44'/195'/0'/0/0");
+  const doge = secp(network === 'main' ? "m/44'/3'/0'/0/0" : "m/44'/1'/0'/0/0");
+  const bch = secp(network === 'main' ? "m/44'/145'/0'/0/0" : "m/44'/1'/0'/0/0");
   const solPriv = slip10Ed25519(seed, [44, 501, 0, 0]);
   const solPub = ed25519.getPublicKey(solPriv);
   return {
@@ -98,6 +101,8 @@ export function accounts(phrase, network = 'main') {
     ltc: { ...ltc, address: p2wpkhAddress(ltc.pub, LTC_NETS[network]) },
     tron: { ...trx, address: tronAddress(trx.pubU) },
     sol: { priv: solPriv, pub: solPub, address: base58.encode(solPub) },
+    doge: { ...doge, address: legacyAddress('doge', doge.pub, network === 'main' ? 'main' : 'test') },
+    bch: { ...bch, address: legacyAddress('bch', bch.pub, network === 'main' ? 'main' : 'test') },
   };
 }
 

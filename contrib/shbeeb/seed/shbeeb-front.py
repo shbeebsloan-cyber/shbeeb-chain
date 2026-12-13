@@ -410,7 +410,7 @@ def schedule_text(t):
 
 # ---------------------------------------------------------------- site pages (main network only)
 NAV = [("/", "Home"), ("/about", "The coin"), ("/training", "Training"), ("/mine", "Mine"), ("/network", "Network"),
-       ("/explorer", "Explorer"), ("/get-wallet", "Wallet"), ("/api", "API")]
+       ("/explorer", "Explorer"), ("/trade", "Trade"), ("/get-wallet", "Wallet"), ("/api", "API")]
 PAGES = {}                    # path -> function returning the page HTML
 HALVING = 1_050_000
 REWARD = 10
@@ -1224,6 +1224,114 @@ KWH = (0.10, 0.20)
 MINER_RAW = "https://raw.githubusercontent.com/shbeebsloan-cyber/shbeeb-chain/main/contrib/shbeeb/gpu_miner.py"          # electricity prices shown, USD per kWh
 
 
+# ---- public order book: escrow orders and on-chain swap offers, read-only
+TRADE_UNITS = {"shbc": 1e8, "btc": 1e8, "ltc": 1e8, "doge": 1e8, "bch": 1e8, "eth": 1e9, "bnb": 1e9, "pol": 1e9, "tron": 1e6, "sol": 1e9,
+               "usdc": 1e6, "usdcpol": 1e6, "usdt": 1e6, "usdttrx": 1e6}
+TRADE_SYM = {"shbc": "SHBC", "btc": "BTC", "ltc": "LTC", "doge": "DOGE", "bch": "BCH", "eth": "ETH", "bnb": "BNB", "pol": "POL", "tron": "TRX",
+             "sol": "SOL", "usdc": "USDC (ETH)", "usdcpol": "USDC (Polygon)", "usdt": "USDT (ETH)", "usdttrx": "USDT (TRON)"}
+
+
+def escrow_rows(orders):
+    """Open escrow orders of any pair, grouped by market, asks (cheapest first) then bids (highest first)."""
+    rows, n = [], 0
+    def norm(o):            # the first escrow version only had SHBC pairs: side/coin/shbc/other
+        if "market" in o:
+            return o["market"], o["type"], int(o["base_amount"]), int(o["quote_amount"]), o["price"], o.get("expires") or 0
+        c = o["coin"]
+        price = (int(o["other"]) / TRADE_UNITS.get(c, 1e8)) / (int(o["shbc"]) / 1e8)
+        return f"shbc/{c}", "ask" if o["side"] == 0 else "bid", int(o["shbc"]), int(o["other"]), price, o.get("expires") or 0
+    by = {}
+    for o in orders:
+        try:
+            m, t, b, q, p, e = norm(o)
+        except Exception:
+            continue
+        by.setdefault(m, []).append((t, b, q, p, e))
+    for m in sorted(by, key=lambda m: (not m.startswith("shbc/"), m)):
+        base, quote = m.split("/")
+        lst = sorted(by[m], key=lambda x: (x[0] != "ask", x[3] if x[0] == "ask" else -x[3]))
+        for t, b, q, p, e in lst:
+            n += 1
+            rows.append(f'<tr><td>{html.escape(TRADE_SYM.get(base, base))} / {html.escape(TRADE_SYM.get(quote, quote))}</td>'
+                        f'<td class={"down" if t == "ask" else "up"}>{"Selling" if t == "ask" else "Buying"} {html.escape(TRADE_SYM.get(base, base))}</td>'
+                        f'<td class=num>{trade_amt(base, b)}</td><td class=num>{f"{p:.10f}".rstrip("0").rstrip(".")} {html.escape(TRADE_SYM.get(quote, quote))}</td>'
+                        f'<td class=num>{trade_amt(quote, q)} {html.escape(TRADE_SYM.get(quote, quote))}</td><td class=num>{trade_left(e)}</td></tr>')
+    if not rows:
+        return "<p class=note>No open escrow offers right now.</p>"
+    return ('<div style="overflow-x:auto"><table class=list><tr><th>Market</th><th>Offer</th><th class=num>Amount</th><th class=num>Price</th>'
+            '<th class=num>Total</th><th class=num>Expires in</th></tr>' + "".join(rows) + "</table></div>")
+
+
+def trade_amt(coin, n):
+    v = int(n) / TRADE_UNITS.get(coin, 1e8)
+    return f"{v:,.8f}".rstrip("0").rstrip(".")
+
+
+def trade_left(t):
+    s = int(t - time.time())
+    return "expired" if s <= 0 else f"{s // 86400} d {s % 86400 // 3600} h" if s >= 86400 else f"{s // 3600} h {s % 3600 // 60} min"
+
+
+def trade_rows(items, kind):
+    """items: (coin, side, shbc base units, other base units, expires, extra cell html). side 0 = selling SHBC."""
+    rows = []
+    for coin, side, shbc, other, exp, extra in sorted(items, key=lambda x: (x[0], x[1], int(x[3]) / max(int(x[2]), 1))):
+        sym = TRADE_SYM.get(coin, coin.upper())
+        price = (int(other) / TRADE_UNITS.get(coin, 1e8)) / (int(shbc) / 1e8) if int(shbc) else 0
+        rows.append(f'<tr><td>{"Selling" if side == 0 else "Buying"} SHBC</td><td class=num>{trade_amt("btc", shbc)} SHBC</td>'
+                    f'<td class=num>{trade_amt(coin, other)} {html.escape(sym)}</td><td class=num>{f"{price:.10f}".rstrip("0").rstrip(".")} {html.escape(sym)}</td>'
+                    f'<td class=num>{trade_left(exp)}</td><td>{extra}</td></tr>')
+    if not rows:
+        return f"<p class=note>No open {kind} right now.</p>"
+    return ('<div style="overflow-x:auto"><table class=list><tr><th>Offer</th><th class=num>SHBC</th><th class=num>For</th>'
+            '<th class=num>Price per SHBC</th><th class=num>Expires in</th><th></th></tr>' + "".join(rows) + "</table></div>")
+
+
+@page_route("/trade", refresh=True)
+def page_trade():
+    esc, esc_err, swaps, sw_err, done = [], None, [], None, []
+    try:
+        req = urllib.request.Request(f"http://{ESCROW_UPSTREAM}/orders", headers={"Connection": "close"})
+        esc = json.load(urllib.request.urlopen(req, timeout=5)).get("orders", [])
+    except Exception:
+        esc_err = "The escrow service didn't answer; try again in a minute."
+    try:
+        st, obj = wallet_api().handle("GET", "/api/w/offers", b"")
+        swaps = obj.get("offers", []) if st == 200 else []
+        st, obj = wallet_api().handle("GET", "/api/w/trades", b"")
+        done = obj.get("trades", []) if st == 200 else []
+    except Exception:
+        sw_err = "The node didn't answer; try again in a minute."
+    esc_html = escrow_rows([o for o in esc if o.get("status") == "open"])
+    sw_items = [(o["chain"], o["side"], o["shbc"], o["other"], o["expires"],
+                 f'<a class=mono href="/tx/{html.escape(o["txid"])}">{html.escape(o["txid"][:10])}…</a>'
+                 + (" · being taken" if o.get("pending_takes") else "")) for o in swaps]
+    recent = []
+    for t in sorted(done, key=lambda t: -t.get("height", 0))[:10]:
+        sym = TRADE_SYM.get(t["chain"], t["chain"].upper())
+        recent.append(f'<tr><td class=num>{t["height"]:,}</td><td>{"Sold" if t["side"] == 0 else "Bought"} SHBC</td>'
+                      f'<td class=num>{trade_amt("btc", t["shbc"])} SHBC</td><td class=num>{trade_amt(t["chain"], t["other"])} {html.escape(sym)}</td></tr>')
+    recent_html = ('<table class=list><tr><th class=num>Block</th><th>Trade</th><th class=num>SHBC</th><th class=num>For</th></tr>'
+                   + "".join(recent) + "</table>") if recent else "<p class=note>No finished swaps yet.</p>"
+    body = f"""<h1 class=page>Trade SHBC</h1>
+<section class=first><p>Every open offer to buy or sell Shbeeb Coin, read live from the escrow service and the chain. To take one,
+or post your own, open the <a href="/wallet/">web wallet</a> and go to <b>Trade</b>. This page is read-only.</p>
+<p class=note>Nothing here is a price promise: SHBC is experimental and offers are set by whoever posts them.</p></section>
+<section><h2>Escrow offers: any pair</h2><p>Every coin in the wallet trades against every other: SHBC, BTC, LTC, DOGE, BCH, ETH,
+BNB, POL, SOL, TRX, and USDT/USDC on Ethereum, Polygon and TRON. The coin site holds both deposits and pays both sides once they
+confirm, usually within minutes. You can close the wallet; you trust the site with your coins while an order is open.</p>
+{f"<p class=note>{esc_err}</p>" if esc_err else esc_html}</section>
+<section><h2>Atomic swap offers</h2><p>Trustless: both sides lock coins with the same secret, so either both payments happen or both
+get refunded. Each offer is a transaction on chain. Both wallets have to stay open while a swap runs.</p>
+{f"<p class=note>{sw_err}</p>" if sw_err else trade_rows(sw_items, "swap offers")}</section>
+<section><h2>Recent finished swaps</h2>{recent_html}</section>
+<section><h2>For developers and bots</h2><p>The same data as JSON: <a href="/api/e/markets">/api/e/markets</a>,
+<a href="/api/e/book?market=shbc/ltc">/api/e/book?market=shbc/ltc</a>, <a href="/api/e/orders">/api/e/orders</a> (escrow),
+<a href="/api/w/offers">/api/w/offers</a> (swap offers), <a href="/api/w/trades">/api/w/trades</a> (finished swaps).
+Automatic trading: create an API key in the wallet (Settings &rarr; API keys); see <a href="/api#trading">Trading API</a>.</p></section>"""
+    return layout("Trade SHBC: open offers", body, "/trade")
+
+
 @page_route("/benchmarks", refresh=True)
 def page_benchmarks():
     m = stats.get("main") or {}
@@ -1338,6 +1446,12 @@ def page_api():
            ("GET", "/api/w/tx/&lt;txid&gt;", "One transaction, with confirmations."),
            ("GET", "/api/w/offers", "Open swap offers posted on chain."),
            ("GET", "/api/w/swap/&lt;offer txid&gt;", "State of one swap."),
+           ("GET", "/api/w/trades", "Finished swaps: pair, side, amounts and block."),
+           ("GET", "/api/e/coins", "Coins the escrow trades, with unit, minimum, maximum and confirmations."),
+           ("GET", "/api/e/markets", "Every escrow market with open orders: best bid and ask."),
+           ("GET", "/api/e/book?market=ltc/btc", "Bid/ask book of one market (the <a href=\"/trade\">order book</a>)."),
+           ("GET", "/api/e/orders", "Open escrow orders of every market (optional ?market=)."),
+           ("GET", "/api/e/orders/&lt;id&gt;", "One escrow order, its take and payouts."),
            ("GET", "/downloads/&lt;file&gt;", "Node, miner and wallet packages."),
            ("GET", "/model/&lt;fingerprint&gt;.bin", "A shared training model, by its SHA256.")]
     rows = "".join(f'<tr><td class=mono>{m}</td><td class=mono>{p}</td><td>{d}</td></tr>' for m, p, d in eps)
@@ -1346,7 +1460,28 @@ def page_api():
 No key needed; responses allow any origin. Please stay under about {EXPLORER_PER_MIN} explorer and {WALLET_PER_MIN}
 wallet requests a minute.</p>
 <table class=list><tr><th>Method</th><th>Path</th><th>Returns</th></tr>{rows}</table>
-<p class=note>Example: <code>curl -s https://shbeebcoin.com/api/status</code></p></section>"""
+<p class=note>Example: <code>curl -s https://shbeebcoin.com/api/status</code></p></section>
+<section id=trading><h2>Trading API (escrow, for bots)</h2>
+<p>Reading the books needs no key. To trade automatically, open the <a href="/wallet/">wallet</a>, go to
+<b>Settings &rarr; API keys</b> and create one: it carries your wallet&rsquo;s addresses, so payouts and refunds go back to it.
+Send it as <code>Authorization: Bearer shbk_&hellip;</code>. A key places, cancels and takes orders; it can&rsquo;t move coins.
+Your program pays each deposit itself (exact amount, to the address the order or take answers with).
+Keys allow 600 requests an hour; without one, 30.</p>
+<p>Trading fee: each side pays a small percentage of what it receives (<code>trade_fee_bps</code> in <a href="/api/e/coins">/api/e/coins</a>,
+<code>fee_bps</code> on every order); refunds are free.</p>
+<table class=list><tr><th>Method</th><th>Path</th><th>Does</th></tr>
+<tr><td class=mono>POST</td><td class=mono>/api/e/orders</td><td><code>{{"give":"ltc","give_amount":"100000000","get":"btc","get_amount":"120000","hours":24}}</code>
+&rarr; order with <code>deposit.address</code> and <code>deposit.amount</code>. Listed once the deposit confirms.
+Without a key, also send <code>payout</code> and <code>refund</code> addresses (you then get a <code>token</code> to cancel with).</td></tr>
+<tr><td class=mono>POST</td><td class=mono>/api/e/orders/&lt;id&gt;/take</td><td>&rarr; take with a deposit address, amount and a 60-minute deadline.</td></tr>
+<tr><td class=mono>POST</td><td class=mono>/api/e/orders/&lt;id&gt;/cancel</td><td>Your own order (by key, or <code>{{"token":"&hellip;"}}</code>) while nobody is paying.</td></tr>
+<tr><td class=mono>GET</td><td class=mono>/api/e/me</td><td>Your key&rsquo;s orders and takes with their status and payouts.</td></tr>
+<tr><td class=mono>POST</td><td class=mono>/api/e/me/addresses</td><td><code>{{"addresses":{{"btc":"bc1&hellip;"}}}}</code> changes payout/refund addresses.</td></tr>
+<tr><td class=mono>POST</td><td class=mono>/api/e/me/revoke</td><td>Turns the key off.</td></tr></table>
+<p>Amounts are whole numbers in each coin&rsquo;s smallest unit: satoshis (SHBC, BTC, LTC, DOGE, BCH), gwei (ETH, BNB, POL),
+lamports (SOL), sun (TRX), and 6-decimal units for USDT and USDC. Coin ids: <code>shbc btc ltc doge bch eth bnb pol usdc usdt usdcpol sol tron usdttrx</code>.
+Prices in books are quote per base: <code>ltc/btc</code> at 0.012 means 1 LTC for 0.012 BTC. Orders fill whole.</p>
+<p class=note><code>curl -s "https://shbeebcoin.com/api/e/book?market=shbc/ltc"</code></p></section>"""
     return layout("API", body, "/api")
 
 

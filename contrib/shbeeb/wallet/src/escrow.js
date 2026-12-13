@@ -1,32 +1,38 @@
 // Escrow trades (ESCROW.md): the server holds each side's deposit and pays both sides once both are in.
-// Runs on the coin site (escrow-server.js). Nothing here trusts the client: every amount is read from the chains.
+// Any two coins the server has a vault for (escrowVaults.js) can trade: an order gives `want` of one coin for `get`
+// of another. Runs on the coin site (escrow-server.js). Nothing here trusts the client: every amount is read from
+// the chains. Payouts are signed and written to disk before they are broadcast, so a restart never pays twice.
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hex } from '@scure/base';
-import { Transaction } from '@scure/btc-signer';
-import { p2wpkhAddress } from './keys.js';
-import { p2wpkhScript, scriptForAddress, validAddress, DUST } from './utxo.js';
+import { COINS, market } from './coins.js';
+import { utxoVault } from './escrowVaults.js';
 
 const HOUR = 3600;
 export const DEFAULTS = {
-  confirmations: { shbc: 3, btc: 1, ltc: 2 },
-  limits: { shbc: 20_000_0000_0000n, btc: 100_0000n, ltc: 2_0000_0000n },   // per order, in satoshis
   takeMinutes: 60,          // a taker has this long to pay
   fundHours: 2,             // a maker has this long to fund a new order
   watchDays: 7,             // closed deposit addresses are still watched this long for late coins
-  coinTypes: { shbc: 9733, btc: 0, ltc: 2 },
+  coinTypes: { shbc: 9733, btc: 0, ltc: 2, doge: 3, bch: 145 },
+  feeBps: 0,                // trading fee in hundredths of a percent (50 = 0.5%), taken from what each side receives
+  feeTo: {},                // { coin: address | 'gas' | [{ to: address | 'gas', share: percent }] } where trading fees go
+                            //   'gas': the chain's gas station (ETH, POL, TRX) or the escrow's gas fund. No entry, no fee.
 };
-const COINS = ['btc', 'ltc'];
-const vb = { overhead: 11, input: 68, out: 31 };
+const LIVE_PAYOUT = ['pre', 'built', 'sent'];
+/** Deposit index of each vault's gas fund: fees kept for gas on chains with no gas station (never used for orders). */
+export const FUND_INDEX = 2_000_000_000;
+/** Chains whose gas station pays token payouts: their 'gas' fees go straight into the station. */
+const STATION_GAS = ['eth', 'pol', 'tron'];
 const tokenHash = t => hex.encode(sha256(new TextEncoder().encode(String(t))));
 const newId = () => randomBytes(8).toString('hex');
+const units = (c, x) => BigInt(Math.round(x * COINS[c].unit));
 
 /** A JSON file written atomically (write, fsync, rename): small, and no database to install. */
 export function fileStore(path) {
-  let state = { orders: {}, takes: {}, payouts: {}, next: {} };
+  let state = { orders: {}, takes: {}, payouts: {}, next: {}, accounts: {} };
   try { state = { ...state, ...JSON.parse(fs.readFileSync(path, 'utf8')) }; } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return {
     state,
@@ -38,125 +44,226 @@ export function fileStore(path) {
     },
   };
 }
-export function memStore() { return { state: { orders: {}, takes: {}, payouts: {}, next: {} }, save() {} }; }
+export function memStore() { return { state: { orders: {}, takes: {}, payouts: {}, next: {}, accounts: {} }, save() {} }; }
 
 export class Escrow {
   /**
-   * seed: BIP39 phrase or seed bytes (the escrow's own keys). backends: { shbc, btc, ltc } with utxos/tip/broadcast.
-   * nets: { shbc, btc, ltc } address formats. store: fileStore / memStore.
+   * seed: BIP39 phrase or seed bytes (the escrow's own keys). vaults: { coin: vault } (escrowVaults.js), or the
+   * older form: backends + nets for shbc/btc/ltc. store: fileStore / memStore.
    */
-  constructor({ seed, backends, nets, store, now = () => Math.floor(Date.now() / 1000), opts = {}, log = () => {} }) {
+  constructor({ seed, vaults, backends, nets, store, now = () => Math.floor(Date.now() / 1000), opts = {}, log = () => {} }) {
     const bytes = typeof seed === 'string' ? mnemonicToSeedSync(seed.trim()) : seed;
-    Object.assign(this, { root: HDKey.fromMasterSeed(bytes), backends, nets, store, now, log, o: { ...DEFAULTS, ...opts } });
+    Object.assign(this, { seedBytes: bytes, root: HDKey.fromMasterSeed(bytes), store, now, log, o: { ...DEFAULTS, ...opts } });
+    this.vaults = typeof vaults === 'function' ? vaults(this) : vaults
+      || Object.fromEntries(Object.keys(backends).map(c => [c, utxoVault(c, { root: this.root, backend: backends[c], net: nets[c], coinType: this.o.coinTypes[c] })]));
     this.s = store.state;
+    this.s.accounts ||= {};
+    this._upgrade();
     this.busy = false;
   }
 
-  // ------------------------------------------------------------------ keys and chain reads
-  key(coin, index) {
-    const k = this.root.derive(`m/84'/${this.o.coinTypes[coin]}'/0'/0/${index}`);
-    return { priv: k.privateKey, pub: k.publicKey, address: p2wpkhAddress(k.publicKey, this.nets[coin]) };
+  /** State written by the first version (SHBC pairs, one transaction per payout) in today's shape. */
+  _upgrade() {
+    for (const o of Object.values(this.s.orders)) {
+      if (o.get != null) continue;
+      o.gives ||= o.side == 0 ? 'shbc' : o.coin; o.gets ||= o.side == 0 ? o.coin : 'shbc';
+      o.get = String(o.side == 0 ? o.other : o.shbc);
+    }
+    for (const p of Object.values(this.s.payouts)) {
+      if (p.txs) continue;
+      p.txs = [{ id: p.id, raw: p.hex, to: p.to, amount: p.amount, fee: p.fee, inputs: p.inputs || [], state: p.status === 'sent' ? 'final' : undefined }];
+      p.pre = [];
+      p.status = p.status === 'sent' ? 'final' : 'built';
+      delete p.hex;
+    }
   }
+
+  // ------------------------------------------------------------------ keys and chain reads
+  vault(coin) { const v = this.vaults[coin]; if (!v) throw new Error(`${coin} is not traded here`); return v; }
   _newDeposit(coin) {
     const index = this.s.next[coin] ?? 0;
     this.s.next[coin] = index + 1;
-    return { coin, index, address: this.key(coin, index).address };
+    return { coin, index, address: this.vault(coin).address(index) };
   }
-  /** Coins at a deposit address: confirmed (deep enough), total seen, and the spendable outputs. */
+  _payoutsOf(dep) { return Object.values(this.s.payouts).filter(p => p.coin === dep.coin && p.index === dep.index); }
+  /** What a deposit address holds: deep (confirmed enough to act on) and seen (incl. unconfirmed), in coin units. */
   async holdings(dep) {
-    const be = this.backends[dep.coin];
-    const [list, tip] = await Promise.all([be.utxos(dep.address), be.tip()]);
-    const need = this.o.confirmations[dep.coin];
-    const paying = new Set(Object.values(this.s.payouts).filter(p => p.coin === dep.coin && p.index === dep.index)
-      .flatMap(p => p.inputs || []));            // outputs our own payouts already spend (until they confirm)
-    let seen = 0n, deep = 0n;
-    const deepUtxos = [];
-    for (const u of list) {
-      if (paying.has(`${u.txid}:${u.vout}`)) continue;
-      seen += BigInt(u.amount);
-      const confs = u.height > 0 ? Number(tip.height) - Number(u.height) + 1 : 0;
-      if (confs >= need) { deep += BigInt(u.amount); deepUtxos.push(u); }
-    }
-    return { seen, deep, utxos: deepUtxos, feeRate: BigInt(tip.fee_rate ?? 2) };
+    const mine = this._payoutsOf(dep);
+    const spent = new Set(mine.flatMap(p => p.txs.flatMap(t => t.inputs || [])));
+    const h = await this.vault(dep.coin).holdings(dep, spent);
+    // token payout fees stay at the deposit address: they are not anyone's late coins
+    const kept = mine.filter(p => p.status === 'final').reduce((a, p) => a + p.txs.reduce((b, t) => b + BigInt(t.kept || 0), 0n), 0n);
+    if (kept) { h.deep = h.deep > kept ? h.deep - kept : 0n; h.seen = h.seen > kept ? h.seen - kept : 0n; }
+    return h;
   }
 
   /**
-   * Pay out everything confirmed at a deposit address: `amount` to `to` (network fee taken from it), the rest to
-   * `rest`. Written to the store before broadcast; a deposit never has two payouts in flight.
+   * Pay out what is confirmed at a deposit address: `amount` to `to` (network fee taken from it; null = all), the
+   * rest to `rest`. Nothing new starts while an earlier payout from the same address is still settling.
    */
-  async _sweep(dep, to, amount, rest, kind, ref) {
-    if (Object.values(this.s.payouts).some(p => p.coin === dep.coin && p.index === dep.index && p.status === 'built'))
-      return null;                                        // one in flight already: resend that one
+  async _sweep(dep, to, amount, rest, kind, ref, feeBps = 0) {
+    if (this._payoutsOf(dep).some(p => LIVE_PAYOUT.includes(p.status) || p.status === 'stuck')) return null;
     const h = await this.holdings(dep);
-    if (!h.utxos.length) return null;
-    const total = h.utxos.reduce((a, u) => a + BigInt(u.amount), 0n);
-    const k = this.key(dep.coin, dep.index);
-    const main = amount == null || amount > total ? total : amount;
-    let change = total - main;
-    const outs = [{ script: scriptForAddress(to, this.nets[dep.coin]), amount: main }];
-    if (change >= DUST && rest) outs.push({ script: scriptForAddress(rest, this.nets[dep.coin]), amount: change });
-    else { outs[0].amount += change; change = 0n; }
-    const fee = BigInt(vb.overhead + h.utxos.length * vb.input + outs.length * vb.out) * h.feeRate;
-    outs[0].amount -= fee;
-    if (outs[0].amount < DUST) { this.log(`${kind} ${ref}: ${dep.coin} payout too small to send (${total} sats)`); return null; }
-    const tx = new Transaction({ allowUnknownOutputs: true });
-    const script = p2wpkhScript(k.pub);
-    for (const u of h.utxos) tx.addInput({ txid: u.txid, index: u.vout, witnessUtxo: { script, amount: BigInt(u.amount) } });
-    for (const o of outs) tx.addOutput(o);
-    for (let i = 0; i < h.utxos.length; i++) { tx.signIdx(k.priv, i); tx.finalizeIdx(i); }
-    const p = { id: tx.id, coin: dep.coin, index: dep.index, kind, ref, hex: tx.hex, to, amount: String(outs[0].amount),
-      rest: change ? rest : null, restAmount: String(change), fee: String(fee), status: 'built', at: this.now(),
-      inputs: h.utxos.map(u => `${u.txid}:${u.vout}`) };
+    if (h.deep <= 0n) return null;
+    const house = kind === 'trade' ? this._fee(dep.coin, amount, feeBps) : null;
+    const outs = this._outs({ to, amount: amount == null ? null : String(amount), rest, house });
+    const b = await this.vault(dep.coin).build(dep, outs, h);
+    if (!b) { this.log(`${kind} ${ref}: ${dep.coin} payout too small to send (${h.deep})`); return null; }
+    const p = { id: newId(), coin: dep.coin, index: dep.index, kind, ref, to, amount: amount == null ? null : String(amount), rest: rest || null,
+      house, at: this.now(), status: b.pre ? 'pre' : 'built', pre: b.pre || [], txs: b.txs || [] };
     this.s.payouts[p.id] = p;
-    this.store.save();                                    // recorded before it can leave
-    await this._broadcast(p);
+    this.store.save();                                    // recorded before anything leaves
+    await this._advance(p);
     return p;
   }
-  async _broadcast(p) {
-    try {
-      await this.backends[p.coin].broadcast(p.hex);
-      p.status = 'sent'; p.sentAt = this.now();
-      this.log(`${p.kind} ${p.ref}: sent ${p.amount} ${p.coin} sats to ${p.to} (${p.id})`);
-    } catch (e) {
-      // already in the chain or mempool counts as sent; anything else is retried next pass
-      if (/already|txn-mempool-conflict|missingorspent|bad-txns-inputs-missingorspent/i.test(e.message)) {
-        const known = await this.backends[p.coin].tx?.(p.id).catch(() => null);
-        if (known) { p.status = 'sent'; p.sentAt = this.now(); }
+
+  /** The trading fee on a payout of `amount`, or null (no fee rate, or no fee address for this coin). */
+  _fee(coin, amount, rate) {
+    const spec = this.o.feeTo?.[coin], bps = BigInt(rate || 0);
+    if (!spec || !bps || amount == null) return null;
+    const fee = (BigInt(amount) * bps) / 10_000n;
+    if (fee <= 0n) return null;
+    const dest = to => (to === 'gas' ? this.gasAddress(coin) : to);
+    if (!Array.isArray(spec)) return { to: dest(spec), amount: String(fee) };
+    let left = fee;
+    const out = spec.map((x, i) => {
+      const a = i === spec.length - 1 ? left : (fee * BigInt(Math.round(x.share * 100))) / 10_000n;
+      left -= a;
+      return { to: dest(x.to), amount: String(a) };
+    }).filter(x => BigInt(x.amount) > 0n);
+    return out.length === 1 ? out[0] : out;
+  }
+  /** Where a coin's 'gas' share of the fees goes. */
+  gasAddress(coin) {
+    const v = this.vault(coin);
+    return STATION_GAS.includes(coin) && v.stationAddress ? v.stationAddress : v.address(FUND_INDEX);
+  }
+  _outs({ to, amount, rest, house }) {
+    const outs = [{ to, amount }];
+    if (rest) outs.push({ to: rest, rest: true });
+    if (house) outs.house = house;
+    return outs;
+  }
+
+  /** Moves one payout along: gas first (tokens), then its transactions, until every one is final. */
+  async _advance(p) {
+    const v = this.vault(p.coin), dep = { coin: p.coin, index: p.index, address: v.address(p.index) };
+    const send = async list => {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].state === 'final') continue;
+        const st = list[i].state ? await v.status(list[i]) : null;
+        if (st === 'final') { list[i].state = 'final'; this.store.save(); continue; }
+        if (st === 'failed') { p.status = 'stuck'; this.log(`${p.kind} ${p.ref}: ${p.coin} transaction ${list[i].id} failed on chain; needs a look`); this.store.save(); return false; }
+        if (st === 'pending') continue;
+        if (st === 'dropped') { list[i] = { ...(await v.resign(dep, list[i])), state: undefined }; this.store.save(); }
+        try { await v.broadcast(list[i]); list[i].state = 'sent'; list[i].sentAt ||= this.now(); }
+        catch (e) { this.log(`${p.kind} ${p.ref}: broadcast failed, will retry: ${e.message}`); }
+        this.store.save();
       }
-      if (p.status === 'built') this.log(`${p.kind} ${p.ref}: broadcast failed, will retry: ${e.message}`);
+      if (list.every(t => t.state === 'sent' || t.state === 'final')) {      // a fresh look: some settle at once (UTXO)
+        for (const t of list) if (t.state === 'sent' && (await v.status(t)) === 'final') t.state = 'final';
+      }
+      return list.every(t => t.state === 'final');
+    };
+    if (p.status === 'pre' && await send(p.pre)) {
+      const h = await this.holdings(dep);
+      const b = await v.build(dep, this._outs(p), h);
+      if (!b) { p.status = 'stuck'; this.log(`${p.kind} ${p.ref}: nothing to pay after the gas arrived`); }
+      else if (b.pre) p.pre.push(...b.pre);                            // gas price rose: top up again
+      else { p.txs = b.txs; p.status = 'built'; }
+      this.store.save();
+    }
+    if (p.status === 'built' || p.status === 'sent') {
+      if (await send(p.txs)) { p.status = 'final'; this.log(`${p.kind} ${p.ref}: paid ${p.coin} to ${p.to}`); }
+      else if (p.status === 'built' && p.txs.every(t => t.state)) p.status = 'sent';
+      this.store.save();
+    }
+  }
+
+  // ------------------------------------------------------------------ accounts (API keys)
+  /** A new API key. `addresses`: { coin: address } used as payout and refund address when a request leaves them out. */
+  createKey({ label = '', addresses = {} } = {}) {
+    const clean = {};
+    for (const [c, a] of Object.entries(addresses || {})) {
+      if (!this.vaults[c] || !a) continue;
+      if (!this.vaults[c].validAddress(a)) throw new Error(`${c} address is not valid`);
+      clean[c] = String(a);
+    }
+    const id = randomBytes(6).toString('hex'), secret = randomBytes(24).toString('hex');
+    this.s.accounts[id] = { id, keyHash: tokenHash(secret), label: String(label).slice(0, 60), created: this.now(), addresses: clean };
+    this.store.save();
+    return { key: `shbk_${id}_${secret}`, account: this.publicAccount(this.s.accounts[id]) };
+  }
+  /** The account an Authorization header belongs to, null without one; throws on a bad or revoked key. */
+  account(header) {
+    if (!header) return null;
+    const m = String(header).match(/^Bearer\s+shbk_([0-9a-f]{12})_([0-9a-f]{48})$/);
+    const a = m && this.s.accounts[m[1]];
+    if (!a || a.revoked || a.keyHash !== tokenHash(m[2])) throw new Error('invalid API key');
+    return a;
+  }
+  setAddresses(acct, addresses) {
+    for (const [c, a] of Object.entries(addresses || {})) {
+      if (!this.vaults[c]) continue;
+      if (a && !this.vaults[c].validAddress(a)) throw new Error(`${c} address is not valid`);
+      if (a) acct.addresses[c] = String(a); else delete acct.addresses[c];
     }
     this.store.save();
+    return this.publicAccount(acct);
+  }
+  revoke(acct) { acct.revoked = this.now(); this.store.save(); return { revoked: true }; }
+  publicAccount(a) { return { id: a.id, label: a.label, created: a.created, addresses: a.addresses, revoked: a.revoked || null }; }
+  mine(acct) {
+    return { account: this.publicAccount(acct),
+      orders: Object.values(this.s.orders).filter(o => o.account === acct.id).sort((a, b) => b.created - a.created).slice(0, 200).map(o => this.publicOrder(o)),
+      takes: Object.values(this.s.takes).filter(t => t.account === acct.id).sort((a, b) => b.created - a.created).slice(0, 200).map(t => this.publicTake(t)) };
   }
 
   // ------------------------------------------------------------------ requests
-  _check(coin, address, what) {
-    if (!validAddress(String(address || ''), this.nets[coin])) throw new Error(`${what} is not a valid ${coin.toUpperCase()} address`);
-    return String(address);
+  _addr(coin, given, acct, what) {
+    const a = given || acct?.addresses?.[coin];
+    if (!a) throw new Error(`${what} address for ${COINS[coin].symbol} is missing${acct ? ' (add it to the API key or send it)' : ''}`);
+    if (!this.vault(coin).validAddress(String(a))) throw new Error(`${what} is not a valid ${COINS[coin].symbol} address`);
+    return String(a);
   }
-  /** side 0: maker sells `shbc` SHBC for `other` of `coin`; side 1: maker buys SHBC with `other` of `coin`. */
-  createOrder({ side, coin, shbc, other, hours = 24, payout, refund }) {
-    if (![0, 1].includes(Number(side))) throw new Error('side must be 0 (sell SHBC) or 1 (buy SHBC)');
-    if (!COINS.includes(coin)) throw new Error(`coin must be one of ${COINS.join(', ')}`);
-    shbc = BigInt(shbc); other = BigInt(other);
-    if (shbc <= 0n || other <= 0n) throw new Error('amounts must be positive');
-    if (shbc > this.o.limits.shbc || other > this.o.limits[coin]) throw new Error('order is over the escrow limit');
-    if (shbc < 10_000n || other < 10_000n) throw new Error('order is too small (at least 0.0001 of each coin)');
-    hours = Math.min(Math.max(Number(hours) || 24, 1), 168);
-    const gives = side == 0 ? 'shbc' : coin, gets = side == 0 ? coin : 'shbc';
+  _amount(coin, v) {
+    let n;
+    try { n = BigInt(v); } catch { throw new Error('amounts are whole numbers in the coin\'s smallest unit'); }
+    const c = COINS[coin];
+    if (n < units(coin, c.min)) throw new Error(`at least ${c.min} ${c.symbol}`);
+    const max = this.o.limits?.[coin] != null ? BigInt(this.o.limits[coin]) : units(coin, c.max);   // opts.limits: per coin, in units
+    if (n > max) throw new Error(`at most ${Number(max) / c.unit} ${c.symbol} per order (escrow limit)`);
+    return n;
+  }
+  /**
+   * New order: { give: coin, give_amount, get: coin, get_amount, hours, payout, refund }. The older SHBC-only form
+   * { side, coin, shbc, other } still works: side 0 sells SHBC for `coin`, side 1 buys SHBC with it.
+   */
+  createOrder(body = {}, acct = null) {
+    let { give, give_amount: ga, get, get_amount: gm } = body;
+    if (give == null && body.side != null) {
+      if (![0, 1].includes(Number(body.side))) throw new Error('side must be 0 (sell SHBC) or 1 (buy SHBC)');
+      [give, get] = Number(body.side) === 0 ? ['shbc', body.coin] : [body.coin, 'shbc'];
+      [ga, gm] = Number(body.side) === 0 ? [body.shbc, body.other] : [body.other, body.shbc];
+    }
+    if (!this.vaults[give] || !this.vaults[get]) throw new Error(`coins must be among ${Object.keys(this.vaults).join(', ')}`);
+    if (give === get) throw new Error('pick two different coins');
+    const want = this._amount(give, ga), getN = this._amount(get, gm);
+    const hours = Math.min(Math.max(Number(body.hours) || 24, 1), 168);
     const token = randomBytes(16).toString('hex');
-    const o = { id: newId(), created: this.now(), side: Number(side), coin, shbc: String(shbc), other: String(other),
-      hours, gives, gets, payout: this._check(gets, payout, 'payout'), refund: this._check(gives, refund, 'refund'),
-      tokenHash: tokenHash(token), deposit: this._newDeposit(gives), want: String(side == 0 ? shbc : other),
-      status: 'funding', expires: null, take: null };
+    const o = { id: newId(), created: this.now(), gives: give, gets: get, want: String(want), get: String(getN), hours,
+      payout: this._addr(get, body.payout, acct, 'payout'), refund: this._addr(give, body.refund, acct, 'refund'),
+      tokenHash: tokenHash(token), deposit: this._newDeposit(give), status: 'funding', expires: null, take: null, account: acct?.id || null,
+      feeBps: Number(this.o.feeBps || 0) };                // the rate when it was posted: a later change never touches it
     this.s.orders[o.id] = o;
     this.store.save();
     return { ...this.publicOrder(o), token };
   }
 
-  cancel(id, token) {
+  cancel(id, token, acct = null) {
     const o = this.s.orders[id];
     if (!o) throw new Error('no such order');
-    if (o.tokenHash !== tokenHash(token)) throw new Error('wrong token');
+    if (!(acct && o.account === acct.id) && o.tokenHash !== tokenHash(token)) throw new Error('wrong token');
     if (o.status === 'reserved') throw new Error('someone is paying for this order right now; try again after their time runs out');
     if (!['funding', 'open'].includes(o.status)) throw new Error(`the order is ${o.status}`);
     o.status = 'cancelling'; o.closedAt = this.now();
@@ -164,14 +271,15 @@ export class Escrow {
     return this.publicOrder(o);
   }
 
-  take(id, { payout, refund }) {
+  take(id, body = {}, acct = null) {
     const o = this.s.orders[id];
     if (!o || o.status !== 'open') throw new Error(o ? `the order is ${o.status}` : 'no such order');
+    if (acct && o.account === acct.id) throw new Error('that is your own order');
     const token = randomBytes(16).toString('hex');
     const gives = o.gets, gets = o.gives;     // the taker pays what the maker wants
     const t = { id: newId(), order: o.id, created: this.now(), expires: this.now() + this.o.takeMinutes * 60,
-      gives, gets, payout: this._check(gets, payout, 'payout'), refund: this._check(gives, refund, 'refund'),
-      tokenHash: tokenHash(token), deposit: this._newDeposit(gives), want: String(o.side == 0 ? o.other : o.shbc), status: 'funding' };
+      gives, gets, payout: this._addr(gets, body.payout, acct, 'payout'), refund: this._addr(gives, body.refund, acct, 'refund'),
+      tokenHash: tokenHash(token), deposit: this._newDeposit(gives), want: o.get, status: 'funding', account: acct?.id || null };
     this.s.takes[t.id] = t;
     o.status = 'reserved'; o.take = t.id;
     this.store.save();
@@ -184,12 +292,14 @@ export class Escrow {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (const p of Object.values(this.s.payouts)) if (p.status === 'built') await this._broadcast(p);
+      for (const p of Object.values(this.s.payouts)) if (LIVE_PAYOUT.includes(p.status)) await this._safe(`payout ${p.id}`, () => this._advance(p));
       for (const o of Object.values(this.s.orders)) await this._safe(`order ${o.id}`, () => this._order(o));
       for (const t of Object.values(this.s.takes)) await this._safe(`take ${t.id}`, () => this._take(t));
     } finally { this.busy = false; }
   }
   async _safe(what, f) { try { await f(); } catch (e) { this.log(`${what}: ${e.message}`); } }
+  _settling(dep) { return this._payoutsOf(dep).some(p => LIVE_PAYOUT.includes(p.status)); }
+  _watching(x, now) { return now < (x.closedAt ?? now) + this.o.watchDays * 86400; }
 
   async _order(o) {
     const now = this.now();
@@ -209,7 +319,7 @@ export class Escrow {
       const h = p ? null : await this.holdings(o.deposit);
       if (p || (h && h.seen === 0n)) { o.status = 'refunded'; o.refundTx = p?.id ?? null; }
     }
-    if (['refunded', 'done'].includes(o.status) && now < (o.closedAt ?? now) + this.o.watchDays * 86400) {
+    if (['refunded', 'done'].includes(o.status) && this._watching(o, now) && !this._settling(o.deposit)) {
       const h = await this.holdings(o.deposit);       // coins sent after the order closed go back
       if (h.deep > 0n) await this._sweep(o.deposit, o.refund, null, null, 'late refund', o.id);
     }
@@ -232,16 +342,15 @@ export class Escrow {
       }
     }
     if (t.status === 'paying') {
-      const done = this.s.payouts;
-      const has = (dep, kind) => Object.values(done).some(p => p.coin === dep.coin && p.index === dep.index && p.kind === kind);
-      if (!has(o.deposit, 'trade')) await this._sweep(o.deposit, t.payout, BigInt(o.want), o.refund, 'trade', o.id);
-      if (!has(t.deposit, 'trade')) await this._sweep(t.deposit, o.payout, BigInt(t.want), t.refund, 'trade', t.id);
+      const has = (dep, kind) => this._payoutsOf(dep).some(p => p.kind === kind);
+      if (!has(o.deposit, 'trade')) await this._sweep(o.deposit, t.payout, BigInt(o.want), o.refund, 'trade', o.id, o.feeBps);
+      if (!has(t.deposit, 'trade')) await this._sweep(t.deposit, o.payout, BigInt(t.want), t.refund, 'trade', t.id, o.feeBps);
       if (has(o.deposit, 'trade') && has(t.deposit, 'trade')) {
         t.status = 'paid'; t.closedAt = now; o.status = 'done'; o.closedAt = now;
         this.log(`order ${o.id}: traded`);
       }
     }
-    if (['expired', 'paid'].includes(t.status) && now < (t.closedAt ?? now) + this.o.watchDays * 86400) {
+    if (['expired', 'paid'].includes(t.status) && this._watching(t, now) && !this._settling(t.deposit)) {
       const h = await this.holdings(t.deposit);        // an expired take's coins, or anything sent late, go back
       if (h.deep > 0n) await this._sweep(t.deposit, t.refund, null, null, t.status === 'expired' ? 'refund' : 'late refund', t.id);
     }
@@ -249,32 +358,78 @@ export class Escrow {
   }
 
   // ------------------------------------------------------------------ views
+  _pays(ids) {
+    return Object.values(this.s.payouts).filter(p => p.ref && ids.includes(p.ref)).flatMap(p => p.txs.map(t => ({ txid: t.id, coin: p.coin, kind: t.house === true ? 'fee' : p.kind,
+      to: t.to, amount: t.amount, status: p.status === 'stuck' ? 'stuck' : t.state ? 'sent' : 'built' })));
+  }
   publicOrder(o) {
-    const pays = Object.values(this.s.payouts).filter(p => p.ref === o.id || (o.take && p.ref === o.take))
-      .map(p => ({ txid: p.id, coin: p.coin, kind: p.kind, to: p.to, amount: p.amount, status: p.status }));
-    return { id: o.id, created: o.created, side: o.side, coin: o.coin, shbc: o.shbc, other: o.other, hours: o.hours,
-      status: o.status, expires: o.expires, why: o.why ?? null, deposit: { coin: o.deposit.coin, address: o.deposit.address, amount: o.want },
-      take: o.take, payouts: pays };
+    const m = market(o.gives, o.gets), ask = o.gives === m.base;
+    const base = ask ? o.want : o.get, quote = ask ? o.get : o.want;
+    const price = Number(((Number(quote) / COINS[m.quote].unit) / (Number(base) / COINS[m.base].unit)).toPrecision(12));
+    const out = { id: o.id, created: o.created, give: o.gives, give_amount: o.want, get: o.gets, get_amount: o.get,
+      market: m.id, type: ask ? 'ask' : 'bid', base_amount: base, quote_amount: quote, price,
+      fee_bps: { maker: this.o.feeTo?.[o.gets] ? Number(o.feeBps || 0) : 0, taker: this.o.feeTo?.[o.gives] ? Number(o.feeBps || 0) : 0 },
+      hours: o.hours, status: o.status, expires: o.expires, why: o.why ?? null,
+      deposit: { coin: o.deposit.coin, address: o.deposit.address, amount: o.want }, take: o.take, payouts: this._pays([o.id, o.take]) };
+    if (o.gives === 'shbc' || o.gets === 'shbc') Object.assign(out, { side: o.gives === 'shbc' ? 0 : 1, coin: o.gives === 'shbc' ? o.gets : o.gives,
+      shbc: o.gives === 'shbc' ? o.want : o.get, other: o.gives === 'shbc' ? o.get : o.want });
+    return out;
   }
   publicTake(t) {
-    return { id: t.id, order: t.order, created: t.created, expires: t.expires, status: t.status,
-      deposit: { coin: t.deposit.coin, address: t.deposit.address, amount: t.want } };
+    return { id: t.id, order: t.order, created: t.created, expires: t.expires, status: t.status, give: t.gives, get: t.gets,
+      deposit: { coin: t.deposit.coin, address: t.deposit.address, amount: t.want }, payouts: this._pays([t.id]) };
   }
-  openOrders() {
-    return Object.values(this.s.orders).filter(o => o.status === 'open').map(o => this.publicOrder(o));
+  openOrders(mkt) {
+    return Object.values(this.s.orders).filter(o => o.status === 'open').map(o => this.publicOrder(o)).filter(o => !mkt || o.market === mkt);
+  }
+  /** Bid/ask book of one market: asks cheapest first, bids highest first. */
+  book(mkt) {
+    const list = this.openOrders(mkt);
+    return { market: mkt, asks: list.filter(o => o.type === 'ask').sort((a, b) => a.price - b.price),
+      bids: list.filter(o => o.type === 'bid').sort((a, b) => b.price - a.price) };
+  }
+  /** Every market with an open order, with its best bid and ask. */
+  markets() {
+    const by = {};
+    for (const o of this.openOrders()) {
+      const m = by[o.market] ||= { market: o.market, orders: 0, best_ask: null, best_bid: null };
+      m.orders++;
+      if (o.type === 'ask' && (m.best_ask == null || o.price < m.best_ask)) m.best_ask = o.price;
+      if (o.type === 'bid' && (m.best_bid == null || o.price > m.best_bid)) m.best_bid = o.price;
+    }
+    return Object.values(by);
+  }
+  coins() {
+    return Object.keys(this.vaults).map(c => ({ coin: c, symbol: COINS[c].symbol, name: COINS[c].name, unit: COINS[c].unit,
+      min: COINS[c].min, max: COINS[c].max, confirmations: COINS[c].conf, fee: COINS[c].fee ?? null,
+      trade_fee_bps: this.o.feeTo?.[c] ? Number(this.o.feeBps || 0) : 0 }));
   }
   /** What the escrow holds and owes per coin (anyone can check every deposit address against the chain). */
   async reserves() {
     const out = {};
-    for (const coin of ['shbc', ...COINS]) out[coin] = { held: 0n, owed: 0n, addresses: [] };
+    for (const coin of Object.keys(this.vaults)) out[coin] = { held: 0n, owed: 0n, addresses: [], station: this.vaults[coin].station || null, gas: this.gasAddress(coin) };
     const live = [...Object.values(this.s.orders).filter(o => ['funding', 'open', 'reserved', 'paying', 'cancelling'].includes(o.status))
       .map(o => ({ dep: o.deposit, owed: o.status === 'funding' ? 0n : BigInt(o.want) })),
       ...Object.values(this.s.takes).filter(t => ['funding', 'paying'].includes(t.status)).map(t => ({ dep: t.deposit, owed: 0n }))];
     for (const { dep, owed } of live) {
-      const h = await this.holdings(dep);
       const r = out[dep.coin];
+      if (!r) continue;
+      const h = await this.holdings(dep).catch(() => ({ seen: 0n }));
       r.held += h.seen; r.owed += owed; r.addresses.push(dep.address);
     }
-    return Object.fromEntries(Object.entries(out).map(([c, r]) => [c, { held: String(r.held), owed: String(r.owed), addresses: r.addresses }]));
+    return Object.fromEntries(Object.entries(out).map(([c, r]) => [c, { held: String(r.held), owed: String(r.owed), addresses: r.addresses, station: r.station, gas: r.gas }]));
+  }
+  /** Trading fees sent to the fee addresses, per coin (UTXO coins: the fee output; tokens: fee plus gas fee). */
+  fees() {
+    const out = {}, gas = {};
+    const add = (m, c, a) => { m[c] = String(BigInt(m[c] || 0) + a); };
+    for (const p of Object.values(this.s.payouts)) {
+      if (p.status !== 'final') continue;
+      for (const t of p.txs) {
+        const list = t.house === true ? [{ to: t.to, amount: t.amount }] : [].concat(t.house || []);
+        for (const x of list) { add(out, p.coin, BigInt(x.amount)); if (x.to === this.gasAddress(p.coin)) add(gas, p.coin, BigInt(x.amount)); }
+      }
+    }
+    return { fee_bps: Number(this.o.feeBps || 0), paid: out, to_gas: gas };
   }
 }

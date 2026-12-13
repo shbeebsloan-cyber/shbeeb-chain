@@ -63,6 +63,11 @@ export class SwapEngine {
 
   swaps() { return this.store.get('swaps') || []; }
   _save(list) { this.store.set('swaps', list); }
+  /** Drops finished records the user cleared from their list (never ones with coins still locked). */
+  forget(ids) {
+    const done = new Set(['refunded', 'expired', 'cancelled']);
+    this._save(this.swaps().filter(x => !(ids.includes(x.id) && done.has(x.status))));
+  }
   _update(id, patch) {
     const list = this.swaps().map(s => (s.id === id ? { ...s, ...patch, updated: this.now() } : s));
     this._save(list);

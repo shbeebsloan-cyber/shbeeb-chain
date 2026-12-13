@@ -164,3 +164,12 @@ table.book tr.on td { background: var(--panel2); }
 .pill.ok { color: var(--green); border-color: #23604a; }
 table.offers td { vertical-align: top; }
 .table-wrap { overflow-x: auto; max-width: 100%; }
+.advanced { margin: 14px 0; border: 1px solid var(--line, #2a3140); border-radius: 12px; padding: 10px 14px; }
+.advanced summary { cursor: pointer; font-weight: 600; }
+.advanced[open] summary { margin-bottom: 10px; }
+.tab .live { background: var(--accent, #f5b942); color: #111; }
+.pairpick { margin: 4px 0 14px; }
+.otc { margin-top: 14px; }
+.otc summary { cursor: pointer; color: var(--muted); }
+pre.code { white-space: pre-wrap; word-break: break-all; background: #0f131c; border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+td.up { color: #3ecf8e; } td.down { color: #ff6b6b; }

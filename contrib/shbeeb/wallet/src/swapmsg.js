@@ -33,7 +33,7 @@ export const roles = offer => offer.side === 0
   : { makerPays: offer.chain, takerPays: 'shbc', makerGets: 'shbc', takerGets: offer.chain };
 
 // Units: SHBC/BTC/LTC sats, ETH/BNB/POL gwei, TRX sun, SOL lamports, USDC micro-dollars (swaps via ShbeebTokenSwap).
-export const UNITS = { shbc: 1e8, btc: 1e8, ltc: 1e8, eth: 1e9, bnb: 1e9, pol: 1e9, tron: 1e6, sol: 1e9, usdc: 1e6, usdcpol: 1e6 };
-export const SYMBOL = { shbc: 'SHBC', btc: 'BTC', ltc: 'LTC', eth: 'ETH', bnb: 'BNB', pol: 'POL', tron: 'TRX', sol: 'SOL', usdc: 'USDC', usdcpol: 'USDC' };
+export const UNITS = { shbc: 1e8, btc: 1e8, ltc: 1e8, doge: 1e8, bch: 1e8, eth: 1e9, bnb: 1e9, pol: 1e9, tron: 1e6, sol: 1e9, usdc: 1e6, usdcpol: 1e6, usdt: 1e6, usdttrx: 1e6 };
+export const SYMBOL = { shbc: 'SHBC', btc: 'BTC', ltc: 'LTC', doge: 'DOGE', bch: 'BCH', eth: 'ETH', bnb: 'BNB', pol: 'POL', tron: 'TRX', sol: 'SOL', usdc: 'USDC', usdcpol: 'USDC', usdt: 'USDT', usdttrx: 'USDT' };
 export const toUnits = (coin, amount) => BigInt(Math.round(Number(amount) * UNITS[coin]));
 export const fromUnits = (coin, n) => Number(n) / UNITS[coin];
