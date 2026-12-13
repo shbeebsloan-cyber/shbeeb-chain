@@ -145,6 +145,9 @@ public:
         std::optional<int> training_merge_height{}; // -testactivationheight=trainingmerge@N
         std::optional<int> training_transformer_height{}; // -testactivationheight=trainingtransformer@N
         std::optional<int> training_tokt2_height{}; // -testactivationheight=trainingtokt2@N
+        std::optional<int> training_tokt3_height{}; // -testactivationheight=trainingtokt3@N
+        std::optional<int> training_slm_height{}; // -testactivationheight=trainingslm@N
+        std::optional<int> training_forever_height{}; // -testactivationheight=trainingforever@N
     };
 
     /**

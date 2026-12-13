@@ -1,0 +1,1393 @@
+Shbeeb Coin, Shbeeb Pool and Shbeeb AI: documentation and conversations (MIT).
+
+<|user|>
+What is Shbeeb?
+<|end|>
+<|assistant|>
+Shbeeb is a set of projects by one independent developer: Shbeeb Coin (SHBC), a cryptocurrency whose network also trains its own AI models; Shbeeb Pool, a Bitcoin mining pool; and Shbeeb AI, an app that talks to many AI models from one window.
+<|end|>
+
+<|user|>
+What is Shbeeb Coin?
+<|end|>
+<|assistant|>
+Shbeeb Coin (SHBC) is an experimental proof-of-work cryptocurrency forked from Bitcoin Core. Its main network has been running since 7 December 2026. Ordinary GPUs mine it, and part of every block reward pays the people who train the network's AI models.
+<|end|>
+
+<|user|>
+How do you mine Shbeeb Coin?
+<|end|>
+<|assistant|>
+Download the package for Windows, macOS (Apple silicon) or Linux from the mine page on shbeebcoin.com or from the GitHub releases. Run its install script: it starts a node and makes a wallet. Then start the GPU miner with the command it prints. You can also mine through the Shbeeb Coin pool at shbeebpool.com/coin/, which has a 2% fee.
+<|end|>
+
+<|user|>
+Can I mine SHBC with my graphics card?
+<|end|>
+<|assistant|>
+Yes. The proof of work, ShbeebHash, is built around matrix multiplication, so ordinary GPUs from NVIDIA, AMD and Intel and Apple silicon can all mine it. There is a CPU path too, but a GPU is much faster.
+<|end|>
+
+<|user|>
+What is ShbeebHash?
+<|end|>
+<|assistant|>
+ShbeebHash is Shbeeb Coin's proof of work. It is built around matrix multiplication, the same kind of math GPUs do for AI, so regular graphics cards can mine instead of special ASIC machines.
+<|end|>
+
+<|user|>
+How long does a Shbeeb Coin block take?
+<|end|>
+<|assistant|>
+Blocks target 2 minutes. The difficulty adjusts every block (with the ASERT rule), so block times stay close to 2 minutes even when miners come and go.
+<|end|>
+
+<|user|>
+What is the block reward of SHBC?
+<|end|>
+<|assistant|>
+The block reward is 10 SHBC. It halves every 1,050,000 blocks, which is about 4 years, so at most about 21 million SHBC will ever exist.
+<|end|>
+
+<|user|>
+How many Shbeeb Coins will there ever be?
+<|end|>
+<|assistant|>
+At most about 21 million SHBC. The reward starts at 10 SHBC a block and halves every 1,050,000 blocks.
+<|end|>
+
+<|user|>
+When can I spend coins I mined?
+<|end|>
+<|assistant|>
+Mined coins can be spent after 100 confirmations, so about 100 blocks (a little over 3 hours at 2-minute blocks) after the block you found.
+<|end|>
+
+<|user|>
+What does a Shbeeb Coin address look like?
+<|end|>
+<|assistant|>
+Shbeeb Coin addresses start with shb1.
+<|end|>
+
+<|user|>
+Which port does the Shbeeb Coin node use?
+<|end|>
+<|assistant|>
+The peer-to-peer port is 9733.
+<|end|>
+
+<|user|>
+What is proof of training?
+<|end|>
+<|assistant|>
+Proof of training is how the Shbeeb Coin network trains its own AI model. Rounds are 60 blocks long. Trainers commit their work in the first 30 blocks and check each other's work in the last 30. Work only counts when other trainers check it, and every node verifies the result exactly. Accepted trainers share 25% of each block reward.
+<|end|>
+
+<|user|>
+How do I start training on Shbeeb Coin?
+<|end|>
+<|assistant|>
+The trainer comes in every download package and runs alongside the miner. On Mac or Linux start it with ~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py. It needs about 11 spendable SHBC in the node wallet: a 10 SHBC deposit, a 0.001 SHBC ticket and fees.
+<|end|>
+
+<|user|>
+Why does the trainer need a deposit?
+<|end|>
+<|assistant|>
+The 10 SHBC deposit keeps people honest. If your work is good, the deposit comes back in a block reward two rounds later, and then it needs 100 blocks to mature. If you cheat and get caught, you lose it.
+<|end|>
+
+<|user|>
+My trainer says my balance is too low. What do I do?
+<|end|>
+<|assistant|>
+Keep mining or have SHBC sent to your node wallet, wait for the coins to mature (mined coins need 100 blocks), then restart the trainer. Keep a bit more than 11 SHBC, because a deposit is tied up for about 4 rounds.
+<|end|>
+
+<|user|>
+Can someone cheat at proof of training?
+<|end|>
+<|assistant|>
+It is hard. Training is exact integer math, so anyone can replay a piece of the work and get exactly the same result. Other trainers check random pieces of every commit, a cheater loses the 10 SHBC deposit, and anyone can dispute a verdict with a small bond; a jury of next round's trainers then decides.
+<|end|>
+
+<|user|>
+Why is the training exact?
+<|end|>
+<|assistant|>
+Every model the network trains uses integer math with fixed rounding, so any CPU or GPU gets bit-for-bit the same weights. That lets every node check a trainer's work exactly instead of trusting it.
+<|end|>
+
+<|user|>
+What models does the Shbeeb Coin network train?
+<|end|>
+<|assistant|>
+It moves through a schedule on its own: small byte-level models first (byte-v1 to byte-v5), then transformers: tok-t1 (about 17M weights), tok-t2 (about 126M) and tok-t3 (about 319M). After that come Shbeeb SLM, a 126M model for conversations and questions about Shbeeb, then Shbeeb AI 2 and Shbeeb AI 3, each bigger and better than the one before, and then a Shbeeb AI model for one subject after another.
+<|end|>
+
+<|user|>
+What is Shbeeb SLM?
+<|end|>
+<|assistant|>
+Shbeeb SLM is a small language model with about 126 million weights that the Shbeeb Coin network trains after tok-t3. It learns from real human conversations and from everything about Shbeeb Coin, Shbeeb Pool and Shbeeb AI, and it trains on far more text than the usual 20 tokens per weight, so it gets as good as a small model can.
+<|end|>
+
+<|user|>
+What comes after Shbeeb AI 3?
+<|end|>
+<|assistant|>
+After Shbeeb AI 3 the network keeps improving the same model one subject at a time: Shbeeb AI for AI, Crypto, Retail, Code, Science, Math, Finance and History, then the list starts again. That continues until block 20,000,000. From then on the same model just keeps training forever on everything.
+<|end|>
+
+<|user|>
+Does the network move to the next model by itself?
+<|end|>
+<|assistant|>
+Yes. Every node measures each round's verified score from the chain. When a model stops improving, the schedule moves to the next phase on its own, with no vote and no developer key.
+<|end|>
+
+<|user|>
+Do I need to upgrade my node?
+<|end|>
+<|assistant|>
+Yes, whenever an upgrade is announced. Nodes must run the new version before the upgrade's activation block, or they split from the network.
+<|end|>
+
+<|user|>
+What is Shbeeb Wallet?
+<|end|>
+<|assistant|>
+Shbeeb Wallet is a self-custody wallet on the web at shbeebcoin.com/wallet/ and as a desktop app for Mac and Windows. It holds SHBC, BTC, LTC, DOGE, BCH, ETH, USDT, USDC, SOL, TRX, BNB and POL. Your keys stay on your device; nobody else ever holds them.
+<|end|>
+
+<|user|>
+How do I trade in Shbeeb Wallet?
+<|end|>
+<|assistant|>
+Open the Trade tab. You can trade any pair, for example sell LTC for BTC, by posting an order or taking one from the order book. The coin site holds both deposits in escrow and pays both sides, so you can close the wallet and the trade still completes. The trading fee is 0.5%, taken from what each side receives, and refunds are free.
+<|end|>
+
+<|user|>
+What is the trading fee in Shbeeb Wallet?
+<|end|>
+<|assistant|>
+0.5%, taken from what each side receives. If a trade is cancelled or expires, the refund is free.
+<|end|>
+
+<|user|>
+Can I use my node wallet in Shbeeb Wallet?
+<|end|>
+<|assistant|>
+Yes. In Settings, choose Use my Shbeeb Coin node wallet. The desktop app reads the keys from the node on your computer. On the website, you run listdescriptors true with shbeeb-cli and paste the output. Its first address becomes your SHBC address and all its coins show up. Paste that output only into Shbeeb Wallet, because it contains your private keys.
+<|end|>
+
+<|user|>
+Is there an API for trading?
+<|end|>
+<|assistant|>
+Yes. Everyone can make API keys in Shbeeb Wallet's Settings, and the coin site's /api page describes the trading API: markets, order books, orders and fees.
+<|end|>
+
+<|user|>
+Will Shbeeb Coin go up in price?
+<|end|>
+<|assistant|>
+Nobody can promise that, and I won't guess. SHBC is experimental, has not been security-reviewed and has no promised value. Only use money you can afford to lose.
+<|end|>
+
+<|user|>
+Is SHBC on an exchange?
+<|end|>
+<|assistant|>
+You can trade it in Shbeeb Wallet's Trade tab. Check shbeebcoin.com for anything newer.
+<|end|>
+
+<|user|>
+Someone asked for my recovery phrase to fix my wallet. Should I give it?
+<|end|>
+<|assistant|>
+No. Never share your recovery phrase, private key or password with anyone. Nobody legitimate will ever ask for it; anyone who does is trying to steal your coins.
+<|end|>
+
+<|user|>
+Where can I see blocks and transactions?
+<|end|>
+<|assistant|>
+Use the explorer at shbeebcoin.com/explorer.
+<|end|>
+
+<|user|>
+What is Shbeeb Pool?
+<|end|>
+<|assistant|>
+Shbeeb Pool is an independently run Bitcoin mining pool at shbeebpool.com for everything from small ESP32 and Raspberry Pi Pico boards to PCs, Bitaxe-style devices and ASICs. It also runs the Shbeeb Coin pool at shbeebpool.com/coin/.
+<|end|>
+
+<|user|>
+What mining modes does Shbeeb Pool have?
+<|end|>
+<|assistant|>
+Three, all with a 2% fee. Solo: if your device finds a block you get the block reward, all or nothing. Public (PPS): a steady rate per accepted share, paid automatically once your balance reaches the amount you choose, from $15 to $500. PPLNS: each block the pool finds is split by everyone's share of the recent work.
+<|end|>
+
+<|user|>
+Will my ESP32 find a Bitcoin block?
+<|end|>
+<|assistant|>
+Almost certainly not. A single small device's chance of finding a Bitcoin block is close to zero. It is fun to run and you can watch your shares on Shbeeb Pool, but don't expect a block.
+<|end|>
+
+<|user|>
+What is the minimum payout on Shbeeb Pool?
+<|end|>
+<|assistant|>
+In Public (PPS) mode the payout threshold is yours to choose from $15 up to $500. $15 is the default and the minimum.
+<|end|>
+
+<|user|>
+What is Shbeeb AI?
+<|end|>
+<|assistant|>
+Shbeeb AI is a desktop app for Mac and Windows, with a web chat too, that talks to many AI models from one window: ChatGPT and Claude with your own sign-in, Groq, OpenRouter's models, and local models on your own computer. It can work in a project folder, browse the web in its own pane, preview what it builds and talk out loud.
+<|end|>
+
+<|user|>
+How do I pay for Shbeeb AI?
+<|end|>
+<|assistant|>
+Free models need no payment. Paid models use prepaid credits, bought with Bitcoin, USDC or Shbeeb Coin, where 1 SHBC is 1 credit. The desktop app can pay with SHBC straight from your own node wallet.
+<|end|>
+
+<|user|>
+Is there a Shbeeb AI app for iPhone?
+<|end|>
+<|assistant|>
+Yes, an open-source iPhone app. You bring your own API keys, it can run small models on the phone itself, and it can remote-control Shbeeb AI on your computer.
+<|end|>
+
+<|user|>
+Who made you?
+<|end|>
+<|assistant|>
+I am Shbeeb SLM, a small language model trained by the Shbeeb Coin network. Miners and trainers all over the world trained me together through proof of training.
+<|end|>
+
+<|user|>
+Hi!
+<|end|>
+<|assistant|>
+Hi! I'm Shbeeb SLM. Ask me anything, or ask about Shbeeb Coin, Shbeeb Pool or Shbeeb AI.
+<|end|>
+
+<|user|>
+Can you explain how proof of training pays people?
+<|end|>
+<|assistant|>
+Sure. 25% of each block reward goes to the trainers whose work was accepted in the round before. Their pay is held for one round in case someone disputes the result, then paid in the block rewards. Their 10 SHBC deposits come back two rounds later.
+<|end|>
+<|user|>
+And what if nobody trains?
+<|end|>
+<|assistant|>
+Then nothing is accepted that round, and the training share goes to the miners instead.
+<|end|>
+
+<|user|>
+I'm new to crypto. Where should I start with Shbeeb Coin?
+<|end|>
+<|assistant|>
+Start small. Open Shbeeb Wallet at shbeebcoin.com/wallet/ and write your recovery phrase down on paper. Then read the mining guide at shbeebcoin.com/mine and try mining with your computer's GPU, or through the pool at shbeebpool.com/coin/. Remember SHBC is experimental and has no promised value.
+<|end|>
+<|user|>
+Do I need a powerful computer?
+<|end|>
+<|assistant|>
+No. Any GPU from NVIDIA, AMD or Intel, or an Apple silicon Mac, can mine. A faster card finds more, but you can start with what you have.
+<|end|>
+
+= Shbeeb Chain / README.md =
+# Shbeeb Chain (SHBC)
+
+[![Shbeeb Coin: GPU mining that trains an open AI model](contrib/shbeeb/seed/brand/og.png)](https://shbeebcoin.com)
+
+**A Bitcoin Core fork where GPU mining trains an AI model.**
+
+- **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
+  mine it (OpenCL on AMD, NVIDIA and Apple).
+- **Proof of training.** Every 60 blocks, trainers train a shared small language model on a fixed text. Randomly
+  chosen checkers replay slices of the work, and accepted trainers earn 25% of the next round's block rewards.
+  From block 3,600, every accepted trainer's work is averaged into the next model; from block 4,800 the network
+  trains transformers (tok-t1, ~17M weights, then tok-t2, ~126M, from block 6,000).
+- **Bitcoin's rules otherwise:** 21,000,000 max supply, 10 SHBC block reward halving every 1,050,000 blocks,
+  2-minute blocks with ASERT difficulty, and SegWit and Taproot from block 1.
+
+The main network has been live since 7 December 2026. There was no premine and no sale; the developer's own machines
+mined the first blocks while the network was being brought up.
+
+> **Experimental software, not security-reviewed.** Don't put money in that you can't afford to lose.
+
+## Get started
+- **Download:** see [Releases](../../releases) for Windows, macOS (Apple Silicon) and Linux packages, each with a node,
+  GPU miner and trainer.
+- **Mining guide:** https://shbeebcoin.com/mine (copy-paste steps for each OS)
+- **Explorer and status:** https://shbeebcoin.com/
+- **Pool:** https://shbeebpool.com/coin/
+- **Discord:** https://discord.gg/hmAFEsrgeq (mining, training and wallet help, live blocks)
+- **X:** https://x.com/shbeeb_coin
+- **Bitcointalk:** https://bitcointalk.org/index.php?topic=5602609.0 ([ANN] thread: questions and updates)
+
+## Docs
+- [SHBEEB.md](SHBEEB.md): chain settings, ports, running a node, building, mining
+- [contrib/shbeeb/training/DESIGN.md](contrib/shbeeb/training/DESIGN.md): how proof of training works, and its known gaps
+- [contrib/shbeeb/wallet/SWAPS.md](contrib/shbeeb/wallet/SWAPS.md): the wallet's atomic-swap exchange
+
+## Credit
+Shbeeb Chain is built on [Bitcoin Core](https://github.com/bitcoin/bitcoin) v32.1 (MIT licence; see [COPYING](COPYING)).
+Bitcoin Core's original README is in [doc/README-bitcoin-core.md](doc/README-bitcoin-core.md).
+
+= Shbeeb Chain / SHBEEB.md =
+# Shbeeb Chain
+
+Shbeeb Chain is a Bitcoin-style network (forked from Bitcoin Core v32.1) whose goal is
+**mining that trains AI**. It has its own proof of work, **ShbeebHash**, built on the matrix math AI models run on,
+so graphics cards do the mining. Later the same work becomes real training of the Shbeeb AI model. The coin is **SHBC**.
+
+> Status: **main network live since 7 Dec 2026** (genesis `994dc3af…a104`), with a test network alongside it.
+> ShbeebHash, the GPU miner and proof of training v2 are working (checkers must prove they replayed the work;
+> lazy and griefing checkers go unpaid). Still missing: deposits and on-chain disputes against collusion, and
+> checkpoints are hosted on the seed node. Not security-reviewed.
+
+## Chain settings
+
+| | Shbeeb Chain | Bitcoin |
+|---|---|---|
+| Block time | 2 minutes | 10 minutes |
+| Difficulty adjustment | every block (ASERT, 2-hour half-life) | every 2016 blocks |
+| Block reward | 10 SHBC, halving every 1,050,000 blocks (~4 years) | 50 BTC, halving every 210,000 |
+| Total supply | 21,000,000 SHBC | 21,000,000 BTC |
+| Soft forks | all active from block 1 (P2SH, SegWit, Taproot, CSV, CLTV) | activated over the years |
+| Proof of work | ShbeebHash (matrix multiply, GPU) | SHA-256 (ASICs) |
+| Minimum difficulty | about 4,096 guesses per block (`powLimit` 000fffff…, nBits 0x1f0fffff) | about 4.3 billion |
+| Starting difficulty (main) | about 8.4 million guesses per block (genesis nBits 0x1e020000) | — |
+| Genesis message | `Shbeeb Chain 06/Dec/2026 Bitcoin-style mining that trains AI` | The Times 03/Jan/2009… |
+
+| Network | Flag | P2P port | RPC port | Address prefix | Network ID bytes |
+|---|---|---|---|---|---|
+| Main | (none) | 9733 | 9732 | `shb1…` / `S…` | d3 c8 c2 b1 |
+| Test | `-testnet4` | 19733 | 19732 | `tshb1…` | d3 c8 c2 f4 |
+| Regtest | `-regtest` | 19744 | 19743 | `shbrt1…` | d3 c8 c2 e2 |
+
+The network ID bytes, ports and genesis blocks all differ from Bitcoin's, so Shbeeb nodes can never connect to
+the Bitcoin network or confuse its blocks. Data lives in `~/Library/Application Support/Shbeeb` (macOS),
+`~/.shbeeb` (Linux) or `%LOCALAPPDATA%\Shbeeb` (Windows), with config file `shbeeb.conf`.
+Bitcoin's old testnet3 and signet slots are still in the code but have no seeds and are not used.
+
+Genesis blocks were built with `contrib/shbeeb/mine_genesis.py` (checks itself against Bitcoin's genesis block)
+and their nonces mined with `contrib/shbeeb/mine_genesis_shbeebhash.py`. On startup the node checks that its own
+ShbeebHash of each genesis block matches the Python reference.
+
+### Difficulty (ASERT)
+
+Each block's target is `genesis_target × 2^((time_since_genesis_parent − 120 s × (height + 1)) / 7200 s)`,
+computed with the integer aserti3-2d formula (16-bit fixed point, cubic 2^x approximation) and capped at
+`powLimit`. Because it is anchored on genesis rather than the last block, errors never add up, and no
+single bad timestamp can swing the target much: timestamps must still beat the median of the last 11 blocks
+and be at most 2 hours ahead.
+
+## Run a node on your devices
+
+There is no central server: every device running `shbeebd` keeps its own copy of the chain and talks to the others
+directly. Graphics-card mining (below) works on any device running a node.
+
+**macOS** (built with the steps under *Build*): copy `shbeebd` and `shbeeb-cli` to `~/shbeeb-node/bin`, put this in
+`~/Library/Application Support/Shbeeb/shbeeb.conf`, and run it at login with a LaunchAgent
+(`~/Library/LaunchAgents/com.shbeeb.chain-node.plist`, `RunAtLoad` + `KeepAlive`):
+
+```ini
+testnet4=1
+server=1
+
+[testnet4]
+listen=1
+addnode=<another node's address>:19733
+```
+
+**Windows** (VS 2022 Build Tools with the C++ workload, which includes CMake and vcpkg). In a shell set up by
+`vcvars64.bat`, with `VCPKG_ROOT` pointing at `...\BuildTools\VC\vcpkg`:
+
+```bat
+set VSCMD_SKIP_SENDTELEMETRY=1
+cmake -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON -DVCPKG_MANIFEST_FEATURES=wallet ^
+  -DBUILD_GUI=OFF -DWITH_ZMQ=OFF -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DENABLE_IPC=OFF -DBUILD_FUZZ_BINARY=OFF ^
+  -DBUILD_UTIL=OFF -DBUILD_TX=OFF -DBUILD_KERNEL_LIB=OFF
+cmake --build build --config Release -j 8 --target bitcoind bitcoin-cli -- /nodeReuse:false
+```
+
+Programs land in `build\bin\Release` (`shbeebd.exe`, `shbeeb-cli.exe`); the config goes in
+`%LOCALAPPDATA%\Shbeeb\shbeeb.conf`. A logon scheduled task can start it hidden. (VS 2022 needs the snapshot lists
+removed from chainparams, already done here; the `vs2026` CMake preset is for Visual Studio 2026.)
+
+**Finding each other:** there are no public seed nodes yet, so each node lists the others with `addnode`. Over
+Tailscale this works between your own devices. For other people to join, at least one node needs a public address
+with port 19733 open.
+
+## ShbeebHash (proof of work)
+
+Specification and reference code: [`contrib/shbeeb/shbeebhash.py`](contrib/shbeeb/shbeebhash.py). C++:
+`src/primitives/shbeebhash.cpp`.
+
+1. Two seeds from the 80-byte header: `seedA = SHA256d(header)` (changes with every nonce) and
+   `seedB = SHA256d(header[0:76])` (fixed while mining one block).
+2. Each seed is stretched (SplitMix64) into numbers from −64 to 63: **A** is 32×512 (like a layer's inputs),
+   **B** is 512×512 (like a layer's weights).
+3. **C = A × B**, exact integers. Values stay under 2²², so float32 GPU math is exact too.
+4. `digest = SHA256(low byte of every C value)`, `pow hash = SHA256d(header ‖ digest)`, compared to the target.
+
+Each guess is one 32×512×512 matrix multiply (8.4 million multiply-adds). Graphics cards and AI chips are built
+for this. SHA-256 chips (Bitaxe, Bitcoin ASICs) can't run it, and ESP32 boards are far too weak. Checking a block
+takes a node about 0.3 ms. The block ID is still `SHA256d(header)`; `getblockheader` also shows `powhash`.
+
+Measured: NVIDIA L4 ≈ 263,000 guesses/s with the CUDA engine; RX 580 ≈ 65,000 guesses/s and Apple M4 GPU ≈ 70,000 with the OpenCL miner; Apple M4 CPU ≈ 27,000
+(Apple CPUs have built-in matrix units), Ryzen 5 5500 CPU ≈ 8,000; node's built-in miner (C++, one thread) ≈ 3,500.
+
+Later step: replace the random A and B with real Shbeeb AI model weights and training data, so the same
+multiplies train the model.
+
+## Build (macOS)
+
+```bash
+brew install cmake boost libevent pkgconf sqlite
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DBUILD_GUI=OFF \
+  -DENABLE_IPC=OFF -DWITH_ZMQ=OFF -DBUILD_FUZZ_BINARY=OFF -DBUILD_UTIL=OFF -DBUILD_TX=OFF -DBUILD_KERNEL_LIB=OFF
+cmake --build build -j10
+```
+
+Programs: `build/bin/shbeebd` (node), `build/bin/shbeeb-cli` (commands), `build/bin/shbeeb-wallet`.
+
+## Try it
+
+```bash
+contrib/shbeeb/local-testnet.sh
+```
+
+Starts two nodes on this machine, mines 110 test blocks, sends 5 SHBC between wallets and checks both nodes agree.
+
+### GPU mining
+
+```bash
+pip install numpy torch pyopencl        # Windows with an AMD card: numpy pyopencl (torch optional)
+contrib/shbeeb/gpu_miner.py --testnet4 --address <your tshb1… address>
+```
+
+Two engines, chosen automatically:
+
+- **OpenCL** (`--device opencl`, the default when `pyopencl` finds a GPU): the whole of ShbeebHash runs on the card
+  (`contrib/shbeeb/shbeebhash.cl`: seeds, tables, tiled matrix multiply, final SHA-256). Works on AMD, NVIDIA,
+  Intel and Apple GPUs.
+- **PyTorch** (`--device mps|cuda|dml|cpu`): the multiply runs on the card; on Windows DirectML (`dml`) the tables
+  are made on the CPU because DirectML lacks 64-bit integer operations.
+
+Either way the miner checks itself against the Python reference before mining (including nonces that wrap past
+2³²), gets work with `getblocktemplate`, and sends blocks with `submitblock`. It reads the node's `.cookie` from
+the Shbeeb data folder, or takes `--rpcuser/--rpcpassword`.
+
+| Device | OpenCL / CUDA | PyTorch |
+|---|---|---|
+| NVIDIA L4 (Google Cloud) | ≈ 263,000 guesses/s (CUDA, batch 16384) | — |
+| AMD Radeon RX 580 (Windows) | ≈ 65,000 guesses/s | ≈ 9,000 (DirectML) |
+| Apple M4 GPU (MacBook Air) | ≈ 70,000 | ≈ 35,000 (`mps`) |
+
+The RX 580's multiply runs at about 1.5 TFLOPS of its ~6, so a tuned kernel could go further.
+
+## Roadmap
+
+1. **Base chain** ✅ new parameters, genesis blocks, branding, local test network.
+2. **ShbeebHash + GPU miner** ✅ own proof of work on matrix math; Python/PyTorch GPU miner.
+3. **Nodes on your devices** ✅ Mac and Windows nodes running and mining the same test network over Tailscale.
+   One-step installers ✅ (`contrib/shbeeb/install/`: `make-packages.sh` builds Mac and Windows zips; the installer
+   runs the node as a login service, makes a wallet and prints the miner command). Linux installer ✅ (`install-linux.sh`, systemd,
+   `--low-memory` for 1 GB servers). Seed node ✅: a miner-style node on a 1 GB Lightsail box at `[address]`
+   (public port 80 forwarded to 19733, the only port open there), listed in `contrib/seeds/nodes_testnet4.txt` and
+   built in as a fixed seed. A new node with no settings finds the network within about a minute, then learns other
+   peers' addresses from it. More seeds = add reachable miners to that file and run `contrib/seeds/generate-seeds.py`.
+   Port 80 there is shared: `contrib/shbeeb/seed/shbeeb-front.py` reads the first 4 bytes of each connection; the
+   network ID goes to the node, anything else gets a status page (http://[address]/) with the installer
+   downloads. Side effect: the node sees peers arriving through it as [address]. OpenCL miner ✅ (RX 580 ≈ 65,000 guesses/s).
+4. **Per-block difficulty (ASERT)** ✅ aserti3-2d (the Bitcoin Cash algorithm), every block, anchored on genesis,
+   2-hour half-life: for every hour the chain runs ahead of (or behind) its 2-minute schedule, the target gets
+   ~1.41× harder (or easier). When GPUs join or leave, block times settle within a few hours instead of days.
+   The testnet keeps a rule allowing a min-difficulty block after 4 minutes with no block.
+   Checked by `contrib/shbeeb/asert.py` (reference) and `contrib/shbeeb/asert_test.sh` (node vs reference on a
+   regtest chain started with `-test=asert`).
+5. **Training layer (proof of training)**. Step 1 ✅ exact, replayable training (`contrib/shbeeb/training/ptrain.py`):
+   bit-identical results on Apple M4 CPU/GPU, Ryzen CPU and RX 580; slice replay catches skipped work. Step 2 ✅ v1 rules
+   in consensus: training rounds, commit/verdict transactions, checks assigned by block hash, verified trainers paid
+   25% of the subsidy in the next round's coinbases (`gettraininginfo`; `contrib/shbeeb/training/e2e_test.py`).
+   Step 3 ✅ trainer app: `python trainer/shbeeb_trainer.py --testnet4` next to a node (in every installer package);
+   checkpoints are shared through the seed node by fingerprint.
+   The schedule runs itself: nodes measure each round's verified score, and when the model stops improving the
+   network moves from pretraining to fine-tuning, then on to the next model (no vote, no developer key).
+   Details in `contrib/shbeeb/training/DESIGN.md`. Still to build:
+   - each epoch (60 blocks, ~2 h) the block hash picks the model version, data chunks and seeds;
+   - GPU trainers lock a deposit, train, and commit fingerprints of their update and checkpoints;
+   - checkers chosen by a later block hash replay random sections and test the model improved; anyone can
+     challenge a wrong verdict and win the cheater's deposit;
+   - accepted updates are merged with exact integer math so every training node gets the same model;
+   - the block reward is split by rule between block miners, trainers and checkers.
+6. **Peer-to-peer model sharing** ✅ nodes fetch the training text and every current checkpoint from each other, checked against the fingerprints on chain — no central file server. Still to do: split big models into shards spread across nodes.
+7. **Shbeeb 3B** trained by the network.
+8. **Wallets in the Shbeeb AI apps** and **buying Shbeeb AI credits with SHBC**.
+9. **Main network launch** ✅ 7 Dec 2026. The genesis block was re-mined at launch time (nTime 1796603400,
+   nonce 15450220) so nodes don't think they're still syncing, and at a starting difficulty of ~8.4M guesses
+   per block (nBits 0x1e020000) instead of `powLimit`: ASERT is anchored on genesis, and starting at the floor
+   would have let the first GPUs mine hundreds of blocks in minutes. ASERT lowers it from there if the network
+   is slower. Seed node `[address]` is built in (`contrib/seeds/nodes_main.txt`); installers now join
+   the main network by default (`--testnet` / `-Testnet` for the test network). Still to do: a security review.
+
+Merge-mining with Bitcoin (AuxPoW) was built and then removed, because it brings in SHA-256 ASICs. It's in the git
+history (commit ea9609e).
+
+Bitcoin Core's original README, license (MIT) and documentation are kept unchanged.
+
+= pool / STRATUM.md =
+# Shbeeb Coin pool: stratum
+
+The pool (`shbc_pool.py --stratum HOST:PORT`) speaks stratum v1 framing: newline-delimited JSON-RPC over TCP. It
+serves the same work as the HTTP API (`/api/work`, `/api/submit`).
+
+**Endpoint:** `stratum+tcp://<pool host>:3340`
+**Algorithm:** ShbeebHash. The spec is `contrib/shbeeb/shbeebhash.py` and the GPU kernel is `contrib/shbeeb/shbeebhash.cl`.
+
+## How work differs from Bitcoin stratum
+
+- **No coinbase assembly.** The miner never builds a coinbase or merkle root. Each job is a ready **76-byte header
+  prefix** (version, previous block, merkle root, time, bits).
+- **Only the nonce varies.** The miner varies the 4-byte nonce: header = prefix + nonce (little-endian uint32).
+- **Each worker gets its own prefix** (the pool gives every job its own coinbase extranonce), so two workers never
+  search the same space.
+- **Stale or exhausted work.** When a job gets stale, or its nonce range runs out, the miner waits for the next
+  `mining.notify`. The pool sends one every 60 s, and immediately after every new block.
+
+A share is valid when `ShbeebHash(header) <= share target`. If it is also `<= block target`, it is a block, and the
+pool submits it.
+
+## Messages
+
+```
+-> {"id":1,"method":"mining.subscribe","params":["yourminer/1.0"]}
+<- {"id":1,"result":[[["mining.notify","<session id>"]],"",0],"error":null}
+
+-> {"id":2,"method":"mining.authorize","params":["<SHBC address>.<worker name>","<password>"]}
+<- {"id":2,"result":true,"error":null}
+```
+
+- **Password:** `x` (or anything else) means **solo**: you keep the whole block, minus the 2% pool fee. A password
+  containing `public` means **public/PPLNS**: every block is shared by recent shares.
+- **Work follows immediately:**
+
+```
+<- {"id":null,"method":"mining.set_target","params":["<share target: 64 hex chars, big-endian>"]}
+<- {"id":null,"method":"mining.notify","params":["<job id>","<prefix: 152 hex chars>","<block target: 64 hex>",<height>,<clean jobs>]}
+
+-> {"id":3,"method":"mining.submit","params":["<address.worker>","<job id>","<nonce: 8 hex chars>"]}
+<- {"id":3,"result":true,"error":null}
+```
+
+- **Nonce format:** the nonce is the uint32 value in big-endian hex. For example, `"0000002a"` is 42, which goes into
+  the header as bytes `2a 00 00 00`.
+- **Errors** come back as `"error":[code,"message",null]`:
+
+| Code | Meaning |
+|---|---|
+| 21 | Stale or unknown job. New work is sent right away. |
+| 22 | Duplicate share. |
+| 23 | The share doesn't meet the target. |
+| 24 | Not authorized yet. |
+| 20 | Anything else, such as a bad address or bad nonce. |
+
+## Difficulty and limits
+
+- **Difficulty:** variable, aiming for about one share per worker every 10 seconds. The share target in
+  `mining.set_target` can change with every job.
+- **Limits:**
+  - 64 connections per IP;
+  - lines of at most 4 KB;
+  - connections idle for 10 minutes are closed.
+
+## Test vector
+
+Header bytes `00 01 02 … 4f` (80 bytes) give ShbeebHash
+`199e7168f69ba1d0c40ae84f0050e064256493eff9425fce4f8931ab786947dd`, written as a big-endian number (the way it is
+compared to targets).
+
+= hiveos / README.md =
+# Shbeeb Coin (SHBC) on HiveOS
+
+A HiveOS "custom miner" package for ShbeebHash. It runs one miner per graphics card and reports speed,
+accepted/rejected shares, temperatures and fans to the HiveOS dashboard.
+
+## Flight sheet
+
+In HiveOS: **Flight Sheets → Create**, then:
+
+| Field | Value |
+|---|---|
+| Coin | `SHBC` (type it; add it if HiveOS asks) |
+| Wallet | your SHBC address (`shb1…`); make one at https://shbeebcoin.com/wallet/ |
+| Pool | **Configure in miner** |
+| Miner | **Custom** → **Setup Miner Config** |
+
+In **Setup Miner Config**:
+
+| Field | Value |
+|---|---|
+| Miner name | `shbeeb` (filled in automatically from the URL) |
+| Installation URL | `the Shbeeb Chain GitHub repository` |
+| Hash algorithm | `shbeebhash` |
+| Wallet and worker template | `%WAL%.%WORKER_NAME%` |
+| Pool URL | `https://shbeebpool.com/coin` |
+| Pass | `public` (share every block the pool finds, steady payouts) or `solo` (keep the whole block when you find one) |
+| Extra config arguments | leave empty, or see below |
+
+Apply the flight sheet to your rig. The first start takes a minute or two while the miner sets up Python
+(numpy and pyopencl); after that it starts in seconds.
+
+## Extra config arguments
+
+| Option | Use |
+|---|---|
+| `--gpus 0,2` | mine only on these cards (OpenCL numbering; default: every card) |
+| `--device cuda` | NVIDIA: use CUDA instead of OpenCL (faster on recent NVIDIA cards; installs CuPy on first start) |
+| `--batch 8192` | nonces per GPU call; bigger can be faster on big cards |
+| `--platform AMD` | use only this OpenCL platform when a rig has several |
+
+## Checking it
+
+- The HiveOS dashboard shows each card's speed in H/s.
+- Miner log: `miner log` in the HiveOS shell, or `/var/log/miner/shbeeb/shbeeb.log`.
+- Your workers appear as `<rig name>g0`, `<rig name>g1`, … on https://shbeebpool.com/coin/ (search your address).
+
+## Building the package
+
+    ./build.sh      # writes dist/shbeeb-<version>.tar.gz and prints its SHA-256
+
+Shbeeb Coin is experimental and not security-audited.
+
+= wallet / SWAPS.md =
+# Shbeeb Wallet and peer-to-peer swaps
+
+One wallet (`web/`, also wrapped as the desktop app) holds keys for SHBC, BTC, ETH, BNB, TRON and SOL from one
+12-word recovery phrase, kept encrypted on the user's device. The exchange is **atomic swaps**: no operator holds
+anyone's coins, there is no escrow and no fiat. Either both sides of a trade happen or both get their coins back.
+
+## Keys (BIP39 phrase → BIP32/SLIP-10)
+
+| Coin | Path | Address |
+|---|---|---|
+| SHBC | m/84'/9733'/0'/0/i | bech32 `shb1…` (regtest `shbrt1…`), P2WPKH |
+| BTC | m/84'/0'/0'/0/i | bech32 `bc1…`, P2WPKH |
+| ETH, BNB | m/44'/60'/0'/0/0 | same 0x address on both chains |
+| TRON | m/44'/195'/0'/0/0 | base58 `T…` |
+| SOL | m/44'/501'/0'/0' (ed25519, SLIP-10) | base58 public key |
+
+The phrase is encrypted with the user's password (scrypt N=2^17 → AES-256-GCM) and stored in the browser
+(localStorage) or the desktop app's data folder. It never leaves the device.
+
+## Offer book (on the Shbeeb chain)
+
+Offers are Shbeeb transactions whose output 0 is `OP_RETURN "SHBX" 01 …`, so every node and the explorer can list
+them and nobody runs an order-book server. Amounts: SHBC and BTC in satoshis, ETH and BNB in gwei, TRX in sun,
+SOL in lamports (all u64, little-endian).
+
+Chains: 1 BTC, 2 ETH, 3 BNB, 4 TRON, 5 SOL.
+
+| Message | Body after `"SHBX" 01` |
+|---|---|
+| Offer | `'O'` side:u8 (0 maker sells SHBC, 1 maker buys SHBC) chain:u8 shbc:u64 other:u64 expires:u32 (unix time) maker_shbc_pubkey:33 maker_other_len:u8 maker_other (BTC: 33-byte pubkey; ETH/BNB/TRON: 20-byte address; SOL: 32-byte pubkey) |
+| Take | `'T'` offer_txid:32 hash:32 (SHA256 of the taker's secret) locktime:u32 taker_shbc_pubkey:33 taker_other_len:u8 taker_other lock_ref_len:u8 lock_ref (the taker's lock on the other chain: BTC txid, EVM/TRON swap id, SOL swap account; empty when the taker pays SHBC, since the lock is this transaction's output 1) |
+| Fill | `'F'` offer_txid:32 take_txid:32 locktime:u32 (the maker's lock; when the maker pays SHBC it is this transaction's output 1) |
+
+An offer transaction's output 1 is the **offer ticket** (at least 1,000 sats) to the maker's own address. The offer
+is open while that output is unspent and `expires` is in the future. The maker cancels by spending it, and the
+maker's Fill always spends it, so a filled offer disappears from every book.
+
+## The swap
+
+The **taker locks first** and holds the secret; the maker only commits after seeing the taker's coins locked.
+
+1. Maker posts an Offer. Their wallet must stay open to answer takes (it does this by itself).
+2. Taker picks a 32-byte secret `s`, `H = SHA256(s)`, and locks what they pay with a **long** timeout `T1 = now + 24 h`:
+   on Shbeeb, the Take transaction's output 1 is the HTLC; on another chain the taker locks there, then posts the
+   Take with its reference.
+3. Maker's wallet checks the first valid Take for its offer: the taker's lock exists, pays the right amount to the
+   maker under hash `H`, and expires no earlier than 16 hours from now. It then locks its side with a **short**
+   timeout `T2 = now + 8 h` and posts the Fill (spending the offer ticket).
+4. Taker's wallet sees the maker's lock and claims it, which reveals `s` on that chain.
+5. Maker's wallet reads `s` from the taker's claim and claims the taker's lock before `T1`.
+6. If anything stops: the maker's lock refunds after `T2`, the taker's after `T1`. Nobody can lose coins they locked
+   except by not being online to claim in time (step 5 has a 16+ hour window).
+
+Takes after the first valid one get no Fill; those takers refund after `T1`. The wallet refuses to take an offer
+that already has a pending Take in the chain or mempool.
+
+## Locks
+
+**SHBC and BTC**: P2WSH of
+
+    OP_IF OP_SIZE 32 OP_EQUALVERIFY OP_SHA256 <H> OP_EQUALVERIFY <claim_pubkey>
+    OP_ELSE <T> OP_CHECKLOCKTIMEVERIFY OP_DROP <refund_pubkey> OP_ENDIF OP_CHECKSIG
+
+with `T` a unix time (compared with median time past). Claim witness: `<sig> <s> 1 <script>`; refund: `<sig> 0 <script>`
+with `nLockTime = T`. The lock address is fixed by (H, claim, refund, T), so each side can find the other's lock by
+watching that address.
+
+**ETH, BNB, TRON**: `contracts/ShbeebSwap.sol`, one contract per chain, native coin only:
+`lock(hash, recipient, timelock)` (payable), `claim(id, secret)` (anyone may call; pays the recipient and stores
+the secret), `refund(id)` (after `timelock`, pays the sender); `id = sha256(hash, sender, recipient, amount, timelock)`.
+
+**SOL**: `programs/shbeeb-swap`, the same three instructions on a program-derived account.
+
+## Wallet app and deployment
+
+- `npm run build` bundles `src/app.js` into `web/wallet.js`. The coin site serves `web/` at `/wallet/` (shbeeb-front
+  `--wallet <dir>`) and this API at `/api/w/`. `desktop/` wraps the same page in Electron for Mac and Windows
+  (`npm run build:mac`, `npm run build:win` in `desktop/`).
+- `dev/devserver.mjs` runs two private regtest chains, a market bot and the page, for trying swaps without real coins:
+  open `http://[address]/?network=regtest&shbcApi=http://[address]&btcApi=http://[address]`.
+- ETH, BNB and TRX markets open once ShbeebSwap is deployed on that chain (`scripts_deploy.mjs`, run by whoever pays
+  the gas; the contract has no owner) and its address is set in `DEFAULTS.contracts` (src/app.js) or in Settings.
+- SOL swaps need a Solana program (not written yet); SOL balances and sends work.
+
+= wallet / ESCROW.md =
+# Shbeeb escrow trades
+
+A second way to trade, next to the atomic swaps in SWAPS.md: the coin site holds both sides' coins for a moment,
+so nobody has to keep a wallet open. The server is trusted with the coins while a trade is open; atomic swaps stay
+available for people who don't want that.
+
+## The trade
+
+Any two coins the escrow has a vault for trade against each other (`src/coins.js`, `src/escrowVaults.js`): SHBC, BTC, LTC,
+DOGE, BCH, ETH, BNB, POL, SOL, TRX, USDC (Ethereum, Polygon) and USDT (Ethereum, TRON). Orders fill whole. Each pair is a
+market `base/quote` (`ltc/btc`, `shbc/usdttrx`, ...); an order giving the base coin is an ask, one giving the quote coin a bid.
+
+1. **Post an order.** The maker says what they sell and want (e.g. 2,500 SHBC for 0.19 LTC) and gives two
+   addresses: where to pay them, and where to send their coins back. The server answers with a fresh deposit
+   address (one per order). The maker's wallet sends the coins there. Once the deposit has enough confirmations
+   the order is listed.
+2. **Take it.** The taker gives their two addresses and gets a fresh deposit address for the other coin, reserved
+   for them for 60 minutes. Their wallet pays it.
+3. **Done.** When the taker's deposit is confirmed, the server sends the maker's coins to the taker and the
+   taker's coins to the maker, in one pass. Each payout pays its own network fee.
+4. **Cancel / time out.** The maker can cancel an order that nobody is paying for right now: the deposit goes
+   back to their refund address. A take that isn't fully paid within 60 minutes is refunded and the order goes
+   back on the list. Orders expire after the time the maker chose and are refunded. Anything sent to a deposit
+   address late, twice or too much is sent back to that person's refund address.
+
+Confirmations before the server acts: SHBC 3, BTC 1, LTC 2, DOGE 6, BCH 2, ETH 5, BNB 15, POL 64, Solana finalized,
+TRON solidified.
+
+## Fees and gas
+
+**Trading fee.** `FEE_BPS` (hundredths of a percent; 50 = 0.5%) is taken from what each side of a trade receives and
+sent where `FEE_ADDRESSES` says for that coin: an address, `"gas"`, or for UTXO coins a split such as
+`[{"to":"bc1…","share":50},{"to":"gas","share":50}]`. `"gas"` is the chain's gas station for ETH, POL and TRX (fees
+refill it directly) and otherwise the escrow's gas fund (deposit index 2,000,000,000 of that coin, never used by an
+order). `node escrow.mjs funds` lists what each fund holds; `node escrow.mjs withdraw <coin> <to> [amount]` sends it out
+(for example to swap it into ETH or TRX for the stations). Refunds carry no fee. On UTXO
+coins the fee is one more output of the payout; elsewhere it is its own transfer, sent only when it is worth more than
+about three times what sending it costs (otherwise the payee keeps it). `/coins` shows each coin's rate, every order
+shows `fee_bps` for maker and taker, and `GET /api/e/fees` totals what has been paid out.
+
+UTXO coins, ETH, BNB, POL, SOL and TRX payouts pay their network fee out of the amount paid (TRX keeps 0.3 TRX back,
+plus 1.1 TRX when the receiving address has never been used, which TRON charges to activate it). Token payouts (USDC,
+USDT) need gas in the chain's own coin at the deposit address: the escrow's **gas station** (one address per chain,
+shown in `/api/e/reserves` as `station`) sends it first, then the token transfer goes out. The operator keeps the
+stations funded with a little ETH, POL and TRX. Token payouts carry a flat fee to cover that gas (3 USDC/USDT on
+Ethereum and TRON, 0.05 USDC on Polygon). With a fee address set it goes there with the trading fee, so the
+operator is paid back in the token and refills the station from that; without one it stays at the deposit address.
+TRON gas is sized from the chain's current energy price, so almost no TRX is left behind.
+
+A payout is a list of signed transactions written to disk before broadcast. Each is followed until final; one that
+falls out of the network is signed again on its own (EVM: same nonce, higher gas price; Solana and TRON: only after
+the old copy expired), never the whole payout, so a payout can't be sent twice. A transaction that fails on chain marks
+the payout `stuck` for the operator.
+
+## API keys (automatic trading)
+
+`POST /api/e/keys {label, addresses: {coin: address}}` answers with a key `shbk_<id>_<secret>` (stored as a hash). Sent
+as `Authorization: Bearer <key>`, it fills in payout/refund addresses, lets the key cancel its own orders without the
+token, lists its orders and takes (`/me`), and allows 600 requests an hour (30 without). A key can't move coins: the
+bot pays each deposit itself. The wallet creates keys under Settings → API keys.
+
+## Safety
+
+- Every deposit address is used once. Its key is derived from the server's escrow seed (segwit coins
+  `m/84'/<type>'/0'/0/<n>`, DOGE/BCH `m/44'/<type>'/0'/0/<n>`, EVM `m/44'/60'/<coin account>'/0/<n>`, TRON
+  `m/44'/195'/<0|1>'/0/<n>`, Solana `m/44'/501'/<1000+n>'/0'`), so a payout can only spend that order's or take's coins.
+- Payouts are written to the database (signed transaction and all) before they are broadcast, and resent after a
+  restart, so a crash can't pay anyone twice.
+- Limits per order keep the amount at risk small (`src/coins.js`: e.g. 20,000 SHBC, 0.01 BTC, 2 LTC, 0.5 ETH, 1,000 USDT).
+- `/api/e/reserves` shows, per coin, what the escrow holds and what it owes, so anyone can check it is all there.
+- The escrow seed lives only on the server (file mode 600, its own user). Whoever controls the server controls
+  the coins in open orders; that is the trade-off for not keeping a wallet open.
+- Each order and take has a secret token (kept by the wallet that made it) needed to cancel it.
+
+## API (`/api/e/`, served by the escrow service behind shbeeb-front)
+
+| | |
+|---|---|
+| `GET /api/e/coins` | coins traded: unit, min, max, confirmations, token fee |
+| `GET /api/e/markets` | markets with open orders, best bid and ask |
+| `GET /api/e/book?market=ltc/btc` | asks (cheapest first) and bids (highest first) |
+| `GET /api/e/orders[?market=]` | open orders |
+| `POST /api/e/orders` | `{give, give_amount, get, get_amount, hours, payout?, refund?}` → order with deposit address and token |
+| `GET /api/e/orders/<id>` | one order, its take and payouts |
+| `POST /api/e/orders/<id>/cancel` | `{token}` or the order's API key |
+| `POST /api/e/orders/<id>/take` | `{payout?, refund?}` → take with deposit address, amount, deadline and token |
+| `GET /api/e/takes/<id>` | one take |
+| `POST /api/e/keys` | `{label, addresses}` → API key |
+| `GET /api/e/me`, `POST /api/e/me/addresses`, `POST /api/e/me/revoke` | with a key |
+| `GET /api/e/reserves` | per coin: held, owed, gas station address |
+
+Amounts are integers in each coin's unit: satoshis (SHBC, BTC, LTC, DOGE, BCH), gwei (ETH, BNB, POL), lamports (SOL),
+sun (TRX), 6-decimal units (USDC, USDT). The first version's SHBC-only form `{side, coin, shbc, other}` still works
+(side 0 sells SHBC for `coin`), and orders with SHBC in them still carry those fields.
+
+= training / DESIGN.md =
+# Shbeeb proof of training
+
+Goal: part of every block reward pays for useful AI training, and nobody can get paid for training they didn't
+do. Block proof of work stays ShbeebHash, so the chain is secure even if training is quiet. Training adds a second,
+checked way to earn.
+
+## Status
+
+| Piece | State |
+|---|---|
+| Exact, replayable training (`ptrain.py`) | ✅ built. Integer training; matrix multiplies on any GPU in float32, exact because partial sums stay below 2²⁴. Same fingerprints on Apple M4 CPU and GPU, Ryzen CPU and RX 580 (DirectML). A checker replays a slice and matches; skipping work is caught. Small byte-level model learns (8 → ~2.2 bits/byte in 8,000 steps). |
+| **v1 rules in consensus** | ✅ built: rounds, commit and verdict transactions, block-hash checker/slice assignment, ticket-signed verdicts, shared-model chain, coinbase payouts. Reference `protocol.py`; node `src/node/training.{h,cpp}`, enforced in block validation (`bad-cb-training`), paid by the built-in miner and `getblocktemplate` (`trainingpayouts`), inspected with `gettraininginfo`. |
+| Participants (train, share, check, post) | ✅ `participant.py`: checkpoints served over HTTP by fingerprint, verified on download from any source |
+| **v2 rules** (proof of replay, 3 checkers, checker accountability) | ✅ built, active on main from genesis, testnet from height 360, regtest from 0 |
+| End-to-end test | ✅ `e2e_test.py`: 4 trainers on regtest until the schedule completes (pretrain, fine-tune, complete); first 3 rounds: a training cheater is caught; a griefing checker (fails everyone without checking) and a lazy checker (forged passes) go unpaid; honest trainers are paid every block of the next round; node ledger = reference every round; a block that skips trainers is rejected |
+| Trainer app | ✅ `shbeeb_trainer.py` (in every installer package as `trainer/`): follows the rounds, trains on the GPU (CUDA/Apple) or CPU, publishes checkpoints to the seed node, commits, does its assigned check, reports pay; resumes after restarts |
+| **Files shared between nodes** (no server) | ✅ training text and checkpoints are files named by SHA256 (a checkpoint's is its fingerprint). Every node works out from the chain what the network needs (all training text; every checkpoint the last two rounds' commits point to) and fetches it from peers over its normal connections (`src/node/blobs.{h,cpp}`; P2P `sendblobs`/`getblobpart`/`blobpart`/`noblob`), checks the hash, and deletes what's no longer needed. Trainers behind home routers need no open port. RPC `importtrainingfile`, `gettrainingfile`, `listtrainingfiles`. `p2p_files_test.py`: A–S–B, B gets A's files through S. Old seed upload mirror removed. Limit: every node stores every current checkpoint (fine for this model; big models need shards split across nodes) |
+| **Automatic schedule** (pretrain → fine-tune → next model) | ✅ built: nodes measure each round's verified score and switch phases on their own (no vote, no developer key); state saved with round results; `gettraininginfo` shows `schedule` |
+| **Model ladder + never-ending training** | ✅ built, active from block 2,700 (round 45) on main and testnet: byte-v3 (~5.9M) → byte-v4 (~11M) → byte-v5 (~24M weights) on corpus-v3 (40 public-domain books + Python's stdlib), each starting by itself when the one before plateaus; then byte-v5 trains forever ("continual" phases cycling texts). Wider layers stay exact with 1024-long float32 chunks added in int64 (`ptrain.mm`). `e2e_test.py` runs the whole ladder on regtest |
+| Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart; the v2→v3 switchover (last v2 round paid as before, one round with no trainer pay) and the schedule completing under v3 (the parked round still makes the last round final and it gets paid) |
+| **Merging** (next model = exact average of all accepted commits) | ✅ built, active from block 3,600 (round 60) on main and testnet. Measured off-chain: 8 trainers ≈ 2× faster progress, the old best-wins rule ≈ no gain. `merge_test.py`: best-wins before activation; a cheater left out of the average; the merge id as the next base, built independently by every trainer; one accepted commit → that checkpoint; node = reference every round and after a restart |
+| **First transformer** (tok-t1: word tokens, 6-layer transformer, ~17M weights) | ✅ built, active from block 4,800 (round 80) on main and testnet: phase 7, then its continual phases. Integer attention, normalization and block-float backward, exact on any GPU. `tables_test.py` (node tables = reference); `tf_experiment.py` (learning) |
+| **tok-t2** (~126M weights, GPT-2 small size) | ✅ built, from block 6,000 (round 100) on main and testnet: phase 8. 16-bit checkpoints (252 MB) shared as 4 pieces named by a 144-byte index; 6-step slices (60 steps a round). `p2p_files_test.py` moves a tok-t2 checkpoint A→S→B in pieces; `e2e_test.py` runs it to its plateau |
+| **tok-t3** (~319M weights, GPT-2 medium's body, 512-token context): the last model the network pretrains | ✅ built (not rolled out), from block 7,200 (round 120) on main and testnet: phase 9. 639 MB checkpoints as 10 pieces; 2-step slices (20 steps a round). Exact on the PC's CPU and RX 580. Uses less RAM than before (int32 masters, int8 activations kept for the backward pass, updates applied as gradients are ready): ~7.3 GB to train it. `e2e_test.py` runs it to its plateau |
+| After tok-t3: **Shbeeb SLM** (126M) → **Shbeeb AI 2** (~320M) → **Shbeeb AI 3** (~560M) → **Shbeeb AI _subject_** models until block 20,000,000, then continual training | designed (below), not built: waiting for approval of the training texts. No inference on the network (dropped). Until built, a network that finishes tok-t3 waits |
+| Real model (Shbeeb 3B) in exact integer form | not built. Blockers after tok-t2: speed (a step is ~30 s on a CPU; the integer work needs to move onto the GPU) and traffic (every node fetches every commit's final checkpoint; see tok-t2) |
+
+## Automatic schedule
+
+Nobody decides when a model is "done": every node measures it from chain data and reaches the same answer.
+
+- **Round score** = the score of the commit that becomes the next model (lowest of its valid checker scores).
+  Rounds with nothing accepted don't count. Scores above 2^40 count as 2^40 (keeps the math in 64 bits).
+- **Progress** = a round score above `best × (1 + 1/GAIN)`; it becomes the new `best`. Anything else adds one to
+  `since`. A phase ends once it has at least `MIN` scored rounds and `since ≥ PATIENCE`; the next round starts the
+  next phase from the last model, with `best`, `since` and the count reset.
+- **Main and testnet**: MIN 24 (≥ 2 days), PATIENCE 12 (a day without a 0.5% gain), GAIN 200. Regtest: 2, 1, 1.
+- **Phases** (`protocol.STAGES`, `ptrain.PHASES`, `TRAINING_STAGES` in the node):
+  0. `byte-v1 pretrain`: corpus-v1 (Bitcoin Core docs), normal learning rate, held-out score on corpus-v1.
+  1. `byte-v1 finetune`: same weights, corpus-ft-v1 (Shbeeb Chain's own docs, frozen copy, sha256 pinned in
+     `ptrain.CORPORA`), half the learning rate, held-out score on corpus-ft-v1.
+  2. `byte-v2 pretrain`: the next, larger model (`ptrain.ARCHS["byte-v2"]`: 16-byte context, two 1024-wide
+     hidden layers, ~2.4M weights vs byte-v1's ~410k; checkpoints 9,502,727 bytes) on corpus-v2 (Bitcoin Core 32.1's
+     C++ source, 8 MB, MIT; `make_corpus_v2.py` rebuilds it byte for byte). It starts from its own fresh weights
+     (`Model("shbeeb-model-v2", "byte-v2")`, fingerprint `16875111…3065`), not from byte-v1.
+  3. `byte-v2 finetune`: same weights, corpus-ft-v1, half the learning rate.
+  4–6. **The model ladder** (from `training_ladder_height` / `PARAMS LADDER` = block 2,700, round 45, on main and
+     testnet; regtest `-testactivationheight=trainingladder@N`), each from its own fresh weights
+     (`Model("shbeeb-model-vN", "byte-vN")`) on corpus-v3, normal learning rate:
+
+     | phase | model | context | layers | weights | checkpoint | CPU steps/s (M4, 10 cores) |
+     |---|---|---|---|---|---|---|
+     | 4 | byte-v3 | 32 bytes | E[256,64], 1536, 1536 | 5,914,624 | 23,658,503 B | ~5.8 |
+     | 5 | byte-v4 | 64 bytes | E[256,48], 2048, 2048 | 11,022,336 | 44,089,351 B | ~3.2 |
+     | 6 | byte-v5 | 96 bytes | E[256,48], 2560, 2560, 2048 | 24,129,536 | 96,518,153 B | ~1.4 |
+
+     corpus-v3 (`make_corpus_v3.py`, 42,185,609 bytes, sha256 `437381d9…25b5`): 40 public-domain English books from
+     Project Gutenberg (header and licence footer cut off) followed by Python 3.14's standard library (PSF
+     License, no tests). A round's 600 steps of byte-v5 take ~7 minutes on a Mac CPU, well inside the commit window.
+  7+. **Continual** (`byte-v5 continual N`): the schedule never parks again. byte-v5 keeps its weights and trains
+     on `ptrain.CONTINUAL[(phase − 7) mod 2]` = corpus-v3, then corpus-v2, … at half the learning rate; each phase
+     still ends on a plateau and the next moves on, so every round pays trainers as long as there are any.
+- **Exact wider layers**: the ladder's dot products are longer than 1,024 terms, so `ptrain.mm` splits them into
+  1,024-long pieces (each exact in float32 because 1024·127·127 < 2²⁴) and adds the pieces in int64. byte-v1 and
+  byte-v2 never need a split, so their history is unchanged.
+- **Storage**: every node keeps the checkpoints of the last two rounds' commits (10 per commit). With byte-v5
+  that is ~0.97 GB per commit per round, so 4 trainers mean ~8 GB on every node; the P2P file limit is 128 MB
+  (`BLOB_MAX_SIZE`). Splitting checkpoints across nodes (shards) is the next step before much bigger models.
+- **Adding a model** is a coordinated upgrade: append its phases to `STAGES`/`PHASES`/`TRAINING_STAGE_MODEL`, give
+  them an activation height, and ship new nodes and trainers before it. (Since the ladder the last model's
+  continual phases come after the new ones, so add new models by renumbering only phases nobody has reached.) byte-v2's is `MODEL2` /
+  `training_model2_height` = block 2,400 (round 40) on main and testnet; regtest: `-testactivationheight=trainingmodel2@N`.
+  Before it, a round may only train phases 0-1 (`stages_for`); a network that finishes byte-v1 earlier waits in
+  phase 2 exactly like `complete` (old nodes see the same thing, so there is no split until activation).
+  When the schedule moves into a phase that trains a different model, the round's next model is that model's fresh
+  weights instead of the winning commit's.
+- **byte-v2 numbers** (CPU, 4,200 steps = 7 rounds on corpus-v2): held-out 2.38 bits/byte vs byte-v1's 2.45 and a
+  14% higher score, and the gap grows with training; ~14 steps/s on a 10-core Mac CPU, so a round's 600 steps take
+  under a minute. Every matmul sums at most 1,024 int8 products, so float32 GPUs stay exact (checked on Apple MPS).
+- **State** (`phase, scored rounds, best, since`) is part of each finished round; the node saves it next to the
+  round's model in `blocks/training_rounds.txt` so restarts don't re-read the chain.
+- **Caveat**: scores come from checkers. A trainer with a majority of colluding checkers could inflate scores to
+  hold a phase open, or report flat scores to end it early. Same collusion limit as v2; v3 (deposits, disputes)
+  addresses it.
+
+## Merging trainers' work (built, active from block 3,600 on main and testnet)
+
+Today each round's next model is the **single best** accepted commit; every other trainer's verified work is thrown
+away, so more trainers do not make the model learn faster. Plan step 6 ("Merging") was never built. Measured
+off-chain with `merge_experiment.py` (real byte-v1 and corpus-v1, 600 steps per trainer per round, 12 rounds,
+held-out bits/byte, lower is better; untrained 9.61):
+
+| trainers | best copy wins (today) | exact average of all copies |
+|---|---|---|
+| 1 | 3.315 | — |
+| 2 | 3.283 | 3.268 |
+| 4 | 3.310 | 3.247 |
+| 8 | 3.339 | **3.223** |
+
+- Today's rule doesn't improve with more trainers (8 ≈ 1). Averaging does: with 8 trainers it reaches in 6 rounds
+  what one trainer reaches in 12, and the gap keeps growing. It is not 8× faster: averaging copies that each
+  trained 600 small steps is worth less than one run with an 8× bigger batch.
+- A bigger step toward the average (base + 2·(avg − base) or 3×, as in DiLoCo) **diverges** here (8 trainers: the
+  loss swings between ~4.8 and ~6.8 bits/byte at 2×, ~10–15 at 3×). Use the plain average. Fractional outer steps
+  with momentum are worth trying later with a smaller learning rate.
+
+**Rule** (rounds starting at or after `training_merge_height` / `PARAMS MERGE` = block 3,600, round 60, on main and
+testnet; regtest `-testactivationheight=trainingmerge@N`; node `TrainingMerges`/`TrainingMergeId` in
+`src/node/training.cpp`, reference `protocol.merges`/`merge_id`, model maths `ptrain.merge`; test `merge_test.py`):
+
+- The next model is the exact integer average of the final master weights of every accepted commit:
+  `sum(weights) // n` per weight (floor division in int64), so the order doesn't matter and every machine gets the
+  same bytes. Commits only ever come from honest, replay-checked training on the frozen text with seeds fixed by
+  the chain, so there is nothing to poison the average with.
+- **Nodes never need the model files.** The next round's `base` is named by a merge id,
+  `SHA256("SHBM" ‖ sorted accepted final fingerprints)`; a commit is valid if it names that id (or a model's fresh
+  weights at a phase change), the same cheap check as today. Trainers and checkers compute the average themselves.
+  A trainer that starts from anything else is caught by the existing replay checks (checkers start from the true
+  average, so its fingerprints won't match), exactly like skipped work today.
+- With one accepted commit the next model is that commit's final checkpoint (no merge id). A phase change to
+  another model still starts it from fresh weights.
+- `gettraininginfo` shows `next_merged_from` / `base_merged_from` (the checkpoints a merge id averages); nodes fetch
+  those parts wherever they would have fetched the model (`TrainingWantedFiles`).
+- **Schedule score:** the round score becomes the **average** of the accepted commits' scores (each the lowest
+  of its valid checker scores), instead of the best. That keeps one lucky seed from extending a phase.
+- **Pay:** unchanged: equal split among paid trainers. Now every paid trainer's work is actually in the model.
+- **Cost:** trainers and checkers download every accepted final checkpoint of the last round (nodes already fetch
+  them); averaging is one pass of additions.
+- **Open points:** a trainer could grind ticket scripts for lucky data seeds (small effect once averaged); with
+  byte-v5 and many trainers the downloads grow (~97 MB per accepted commit), so a big round needs the shard plan.
+
+## The first transformer: tok-t1 (built, active from block 4,800 on main and testnet)
+
+After byte-v5 the ladder moves from "bytes into a plain network" to a real language-model shape: **word tokens into
+a transformer**. Phase 7 is `tok-t1 pretrain` (from fresh weights, fingerprint `e93727e1…a1e9`). (The
+never-ending continual phases first moved from byte-v5 to tok-t1; since tok-t2 they train tok-t2, see below.)
+
+- **Word tokens (`ptrain.TOKENIZERS["tok-v1"]`).** ids 0–255 are raw bytes; ids 256–8191 are the 7,936 most
+  frequent multi-byte pieces of corpus-v3 (an optional space plus a run of letters, digits or other symbols, or a
+  run of whitespace, so `" the"`, `"\n    "` and `"self"` are single tokens). Every trainer rebuilds the
+  vocabulary from the frozen text in ~5 s and checks it against a pinned SHA256 (`361b1ca2…56b8`), so there is
+  no new file to share. Any text encodes and decodes back exactly. corpus-v3 is 2.64 bytes per token,
+  corpus-v2 (C++) 1.65.
+- **Model** (`ptrain.ARCHS["tok-t1"]`): 8,192-token embedding plus learned positions, 6 layers of width 384 (6
+  attention heads of 64, MLP 1,536), causal attention over 128 tokens, untied output layer: 16,957,440 weights,
+  checkpoints 67,829,946 bytes (under the 128 MB P2P file limit, so no shards needed yet). Every position predicts
+  its next token, 8 sequences per step.
+- **Still exact on any GPU.** Every multiply is int8 × int8 summed over at most 1,024 terms in float32 (attention
+  sums over 64 or 128). New integer pieces: power-of-two normalization (a row is shifted so its largest entry lands
+  in 64..127: an integer RMSNorm, also used on each head's q, k and v); attention softmax with the same `EXP` table
+  as the output; backward pass in block floating point (int64 gradient plus one exponent, cut to int8 with one
+  shift per tensor before each multiply, rounding **stochastically** with SplitMix64 numbers seeded by the step, so every machine rounds the same way); and normalized updates (each tensor's step is its gradient scaled so the
+  mean step is 2^LRB master units, capped at 8×), so the absolute gradient scale never matters.
+  Same fingerprints on the M4's CPU and Apple GPU (MPS) and on the PC's CPU and RX 580 (DirectML).
+- **Speed:** one step ~1.4 s on an M4 CPU, ~2.5 s on a Ryzen 5 5500, so a round's 600 steps take 15–25 minutes, inside
+  the commit window. Checkers replay 60 steps.
+- **Activation:** `training_transformer_height` / `PARAMS TRANSFORMER` = block 4,800 (round 80) on main and
+  testnet; regtest `-testactivationheight=trainingtransformer@N`. From the ladder's activation until then, rounds
+  may train phases 0–6 only (`stages_for` returns 7); no network can reach phase 7 before about round 117 (byte-v3,
+  v4 and v5 need 24+ rounds each), so old and new nodes can't disagree before everyone upgrades.
+  `tables_test.py` checks the node's tables (fresh fingerprints, sizes, phase names, gates) against the reference.
+- **Learning** (`tf_experiment.py`, PC CPU, corpus-v3 as tokens; for reference the text's word-frequency entropy is
+  8.21 bits/token and a perfect next-word-from-previous-word table 5.45). Training loss, bits/token (bits/byte):
+
+  | step | without stochastic rounding (LRB 4) | stochastic rounding, LRB 4 | **stochastic rounding, LRB 5 (chosen)** |
+  |---|---|---|---|
+  | 100 | 8.78 (3.33) | 8.27 (3.14) | 8.03 (3.04) |
+  | 400 | 8.50 (3.22) | 6.78 (2.57) | 6.54 (2.48) |
+  | 800 | — (stuck at ~8.5 from step 200) | 6.57 (2.49) | **6.25 (2.37)** |
+
+  Without stochastic rounding the 6-layer model stalls above the word-frequency level: rounding a gradient to
+  int8 zeroes the small probabilities of the 8,191 wrong tokens. A zero-layer version (embedding + output only)
+  learned fine either way (7.0 bits/token at 300 steps), which pointed at the layers' gradients. byte-v1 needed
+  ~8,000 steps to reach ~2.2 bits/byte; tok-t1 is at 2.37 after 800.
+
+## The second transformer: tok-t2 (built, active from block 6,000 on main and testnet)
+
+Phase 8 is `tok-t2 pretrain` from fresh weights (fingerprint `9e58b8de…104f`). (It was first built with tok-t2
+continual phases after it; tok-t3 replaced those before any network could reach them.) Same tokenizer and text as tok-t1 (nothing new to share).
+
+- **Model** (`ptrain.ARCHS["tok-t2"]`): 16 layers of width 768 (12 heads of 64, MLP 3,072), 256 tokens of
+  context, 8 sequences a step: 126,025,728 weights, about GPT-2 small (124M). GPT-2 small has 12 layers but a
+  50k-token vocabulary (38M of its weights); with 8,192 tokens the same budget buys 16 layers. Shifts one higher
+  than tok-t1's where a sum got twice as long (SO, S1, S2, SL); the same exact integer pieces, stochastic rounding
+  and normalized updates.
+- **16-bit checkpoints.** Masters are clipped to ±127·2⁸ anyway, so tok-t2 stores them as int16 (`M16`):
+  252,051,978 bytes instead of 504 MB. Older models keep their int32 format and fingerprints.
+- **Checkpoints in pieces.** Over 100 MiB a checkpoint is cut into 64 MiB pieces (`ptrain.pieces`; tok-t2: 4). Its
+  fingerprint is the SHA256 of a 144-byte index listing each piece's SHA256 and size (`ptrain.index_bytes`),
+  still a pure function of the weights. The node's model table marks tok-t2 as pieced; once a node has an index it
+  wants (`BLOB_PIECED`), it also fetches the pieces it lists (`BlobManager::Refresh`), so nothing else in the file
+  sharing changed. Trainers import pieces then the index; checkers join the pieces and check the fingerprint.
+  `fetchtrainingfile <hash> <size> [pieced]` asks a node for any file, e.g. an older model. The coin site offers a
+  pieced model as its pieces.
+- **Shorter rounds in steps, same length in time.** A tok-t2 step is ~33 s on a Ryzen 5 5500 CPU (about 13× tok-t1:
+  7× the weights, twice the context), so 600 steps would take 5.5 hours against a 1-hour commit window. tok-t2
+  slices are `SLICE2` = 6 steps (regtest 2) instead of 60, so a round is 60 steps (~35 min on that CPU, ~20 on an
+  M4) and a checker replays 6 steps (~3 min). The number of slices, the rounds and the consensus code are unchanged
+  (`protocol.slice_len`).
+- **Memory:** about 4–5 GB of RAM while training on the CPU (int64 masters and gradients). The GPU only ever holds
+  one int8 matrix product at a time, so an 8 GB card is plenty.
+- **Traffic and disk (the open problem).** Every node fetches the starting model, every accepted commit's final
+  checkpoint (merging averages them all) and the slices checkers replay: roughly 4 checkpoints per trainer per
+  round. With 4 trainers that is ~16 × 252 MB ≈ 4 GB per 2-hour round per node, and about twice that on disk (two
+  rounds are kept). tok-t1 needed ~1 GB a round. Sending only the changes helps less than one would hope, because
+  every weight moves every step (normalized updates). Measured on tok-t1 (same optimizer): after one 6-step slice
+  82% of weights changed (mean |change| 41 master units, 7.2 bits of entropy each) and zlib packs the difference to
+  53% of the 16-bit checkpoint; after a 60-step round 91% changed (mean 177, 9.4 bits) and it packs to 68%. The
+  weights themselves pack to ~90%. So delta transfer would save roughly a third to a half; it isn't built (it needs
+  a deterministic codec in the node and peers that can build deltas on request). Bigger wins if the network grows:
+  trainers fetch only what they check, and nodes that don't train keep only the current model.
+- **Activation:** `training_tokt2_height` / `PARAMS TOKT2` = block 6,000 (round 100); regtest
+  `-testactivationheight=trainingtokt2@N`. Rounds may train phases 0–7 from block 4,800 until then. No network can
+  reach phase 8 before about round 141 (phase 7 can't start before ~117 and needs 24+ rounds), so nodes from before
+  this change (which treated phase 8 as tok-t1's first continual phase) can't disagree with new ones before they
+  upgrade.
+- **Learning** (`tf_experiment.py --arch tok-t2`, PC CPU, same text and tokens as tok-t1), training loss in
+  bits/token (bits/byte):
+
+  | step | tok-t1 (17M) | **tok-t2 (126M)** |
+  |---|---|---|
+  | 100 | 8.03 (3.04) | **7.73 (2.93)** |
+  | 200 | 6.97 (2.65) | **6.76 (2.56)** |
+  | 300 | 6.69 (2.54) | **6.51 (2.47)** |
+
+  A step covers twice as many tokens as tok-t1's (256-token context), so per token it's about even this early on;
+  the bigger model's advantage shows over longer training. Exactness: two tok-t2 steps give the same fingerprint
+  on the PC's CPU and RX 580 (DirectML).
+
+## The last pretrained model: tok-t3 (built, not rolled out; from block 7,200 on main and testnet)
+
+tok-t3 is the last general pretrained model; after it come Shbeeb SLM, Shbeeb AI 2, 3 and the subject models (next
+section). Phase 9 is `tok-t3 pretrain` from fresh weights (fingerprint
+`53fd20ab…a65e`), same tokenizer and text as tok-t1/t2 (nothing new to download or share). Phase 10 isn't defined
+until those texts are approved, so a network that finishes tok-t3 waits there (`stages_for` stops at 10).
+
+- **Model** (`ptrain.ARCHS["tok-t3"]`): 24 layers of width 1,024 (16 heads of 64, MLP 4,096), 512 tokens of
+  context, 4 sequences a step (2,048 tokens a step, like tok-t2): 319,291,392 weights. GPT-2 medium is 355M, of
+  which 52M is its 50k-token vocabulary; the body is the same. Same shifts as tok-t2. 512-token context still
+  keeps attention sums ≤ 1,024 terms, so it stays exact in float32.
+- **Fits a home PC.** Training memory was the real limit, not the GPU: the GPU only ever holds one int8 matrix
+  product, so an 8 GB card is plenty. The first try used ~18 GB of RAM. Three changes that leave every result
+  bit-identical (checked: same fingerprints and losses for tok-t1 and tok-t2, merges and checkpoint round trips
+  before and after):
+  - transformer masters are int32 in memory (they're clipped to ±127·2⁸);
+  - the backward pass keeps int8/uint16 copies of what it needs;
+  - each weight is updated as soon as its gradient is ready, instead of holding every gradient.
+  With these, peak RAM is ~7.3 GB (PC CPU) to ~7.7 GB (RX 580); 16 GB machines can train it.
+- **Speed and slices.** A step is ~99 s on the Ryzen 5 5500 CPU and ~84 s with the RX 580 (DirectML), with the
+  same fingerprint. tok-t3 slices are `SLICE3` = 2 steps (regtest 1): 20 steps a round, ~28–33 min on that PC,
+  inside the 1-hour commit window with room for downloads; a checker replays 2 steps (~3 min).
+- **Checkpoints:** int16, 638,583,594 bytes, cut into 10 pieces of ≤64 MiB, named by a 360-byte index (the
+  fingerprint). Traffic is ~2.5× tok-t2's per checkpoint (see tok-t2's notes), offset by 3× fewer steps a round.
+- **Activation:** `training_tokt3_height` / `PARAMS TOKT3` = block 7,200 (round 120); regtest
+  `-testactivationheight=trainingtokt3@N`. Nodes from before this change (tok-t2's build, eaa0bc6) would treat
+  phase 9 as tok-t2's first continual phase. No network can reach phase 9 before about round 165 (tok-t2 can't
+  start before ~141 and needs 24+ rounds), so all nodes must run this build before then.
+- **Learning** (`tf_experiment.py --arch tok-t3 --gpu`, PC with the RX 580, same text and tokens), training loss in
+  bits/token (bits/byte):
+
+  | step | tok-t1 (17M) | tok-t2 (126M) | **tok-t3 (319M)** |
+  |---|---|---|---|
+  | 100 | 8.03 (3.04) | 7.73 (2.93) | 8.88 (3.37) |
+  | 200 | 6.97 (2.65) | 6.76 (2.56) | 7.60 (2.88) |
+  | 300 | 6.69 (2.54) | 6.51 (2.47) | 7.03 (2.67) |
+
+  tok-t3 starts worse than the smaller models (more weights to move under the same learning-rate schedule) but falls
+  faster — 8.88 → 7.60 → 7.03, a 1.85 bits/token drop over 200 steps against tok-t2's 1.22 — so it is closing the gap
+  and is expected to pass the smaller models with more steps. These are the first 300 steps only; on-network it trains
+  for thousands of rounds. Exact on the PC's CPU and RX 580 (same fingerprints).
+
+- **Data:** corpus-v3 is ~16M tokens. At 2,048 tokens a step and 20 steps a round, one trainer covers ~0.5M tokens
+  a day: a pass over corpus-v3 takes about a month alone, a few days with ten trainers. So the model will see the
+  same text many times. More varied text (the "corpus-v4" idea) would help, but no dataset has been approved for
+  download.
+
+## After tok-t3: Shbeeb SLM, Shbeeb AI 2 and 3, then a Shbeeb AI per subject (designed, waiting for data)
+
+The user's plan (2026-12-12), replacing the earlier "tok-t3 chat fine-tune, then inference" plan: **the network does
+no inference at all.** Its GPUs keep training. After tok-t3 come task-specific models, each one better than the one
+before, then an endless line of subject models until block 20,000,000, after which the last model trains forever.
+(The inference registry and serving design are dropped; `inference_models.json` is no longer part of the plan.)
+
+| Phase | Model | Size | Starts from | Trains on | Ends when |
+|---|---|---|---|---|---|
+| 10 | **Shbeeb SLM** (`slm-1`) | ~126M weights (16 × 768, MLP 3,072), **512-token context** | fresh weights | `talk-v1` + `shbeeb-v1` + Simple English Wikipedia + corpus-v3 | it has trained on **≥ 100 tokens per weight (12.6B tokens)**, then levels off |
+| 11 | **Shbeeb AI 2** (`ai-2`) | ~320M (24 × 1,024, MLP 4,096), **1,024-token context** | fresh weights | the same mix | ≥ 40 tokens per weight (12.8B tokens), **beats the SLM's best score**, then levels off |
+| 12 | **Shbeeb AI 3** (`ai-3`) | ~560M (28 × 1,280, MLP 5,120), 1,024-token context | fresh weights | the same mix | ≥ 40 tokens per weight (22.4B tokens), **beats AI 2's best score**, then levels off |
+| 13, 14, … | **Shbeeb AI _subject_** (AI, Crypto, Retail, Code, Science, Math, Finance, History, …) | AI 3's size | the model before (weights carry over) | that subject's text, half mixed with `talk-v1` so it keeps talking well, at half the learning rate | levels off (24+ rounds, then 12 without progress) → next subject; after the last subject the list starts again ("Shbeeb AI Crypto 2", …) |
+| from block 20,000,000 | **Shbeeb AI** (continual) | the same model | the model before | every text in turn | never: the model trains forever |
+
+### Why these sizes
+
+- **SLM = tok-t2's size, twice its context.** A 126M model fits any home PC (~4–5 GB of RAM), so the most people
+  can train it, and it can be trained far past Chinchilla's 20 tokens per weight (small models keep improving long
+  after that, which is what makes them good for their size). 512 tokens of context holds a few turns of a
+  conversation.
+- **AI 2 = tok-t3's body with 1,024 tokens of context.** Bigger than the SLM, and twice the context for long
+  conversations. Attention sums stay ≤ 1,024 terms, so it stays exact in float32 like every model so far. Peak RAM
+  ~8 GB.
+- **AI 3 ≈ 560M.** The biggest that a 16 GB PC can still train (estimated ~13 GB peak with the tok-t3 memory
+  savings). Checkpoints ~1.1 GB (int16) in 17 pieces: traffic is the limit, not the GPU. Slices of 1 step.
+- Subject models keep AI 3's size: they fine-tune it, so no new model has to learn language from scratch again.
+
+### "Better than the one before" is a rule, not a hope
+
+A phase that trains a new model (AI 2, AI 3) can't end until its best score beats the previous model's best score.
+Both are measured the same way: the exact held-out score on the same frozen held-out conversations from `talk-v1`,
+each cut to the first 512 tokens so the SLM, AI 2 and AI 3 are scored on exactly the same text. The node keeps the
+previous model's best score in the schedule state (`prev_best`) next to the current one.
+
+### Training far past Chinchilla: a token floor
+
+The plateau rule alone would end a phase after 24 rounds. These phases also have a floor: they can't end until the
+network has trained them on at least N tokens per weight. Nodes count it from the chain: every accepted commit is a
+fixed number of tokens (steps a round × tokens a step), so the schedule state gets one more counter (`tokens`,
+accepted commits × tokens per commit). Realistic speed: one trainer does ~123k tokens a 2-hour round on a
+126M model, so with 15 trainers the network does ~22M tokens a day:
+
+| Model | Floor | At 15 trainers | At 100 trainers |
+|---|---|---|---|
+| Shbeeb SLM | 12.6B tokens (100 per weight; Chinchilla is 2.5B) | ~1.6 years | ~3 months |
+| Shbeeb AI 2 | 12.8B tokens (40 per weight) | ~1.6 years | ~3 months |
+| Shbeeb AI 3 | 22.4B tokens (40 per weight) | ~2.8 years | ~5 months |
+
+The floors are consensus constants; they can be lowered later by an upgrade before a network reaches them.
+
+### Data (needs the user's approval to download)
+
+Every text is frozen, hashed into the node's table and shared peer to peer like corpus-v1..v3. Only open
+licenses, nothing written by another company's AI model, nothing non-commercial.
+
+- **`talk-v1`, conversations:** OpenAssistant oasst2, English "ready" trees (human-written, Apache-2.0) and
+  Databricks Dolly 15k (human-written, CC BY-SA 3.0; the corpus is then shared under BY-SA with attribution). Role
+  markers `<|user|>`, `<|assistant|>`, `<|end|>` written as plain text (tok-v1 encodes them, no new tokenizer).
+  Training windows start at the start of a conversation.
+- **`shbeeb-v1`, Shbeeb Coin, Shbeeb Pool and Shbeeb AI:** written here from this repository's own docs (README,
+  this file, ESCROW.md, the pool and miner guides, the coin site's pages), plus question-and-answer conversations
+  about them in the `talk-v1` format. MIT like the code. Repeated in the mix so the SLM learns it well.
+- **General text:** Simple English Wikipedia (CC BY-SA 3.0) and corpus-v3.
+- **Subjects:** AI = arXiv abstracts in cs.AI / cs.LG / cs.CL (CC0); Crypto = Ethereum EIPs and ERCs (CC0),
+  the BIPs that carry a permissive license, and Wikipedia's cryptocurrency articles; Retail, Science, Math, Finance,
+  History = the matching Simple English Wikipedia categories; Code = corpus-v2 and the Python stdlib. More subjects
+  are added by an upgrade before the network reaches them (renumbering only phases nobody has reached).
+
+### Activation
+
+Behind one new height, `training_slm_height` (`PARAMS SLM`; regtest `-testactivationheight=trainingslm@N`), unset
+(never) on main and testnet until the texts are approved, built and hashed. The 20,000,000 switch to continual
+training is a fixed height in the schedule code (`TRAINING_FOREVER_HEIGHT`), the same on every network except
+regtest, where tests set it low. At 2-minute blocks block 20,000,000 is about 76 years after launch.
+
+## v3: deposits, escrow and disputes (active from block 1800 on main and testnet)
+
+v2 stops a lone checker from passing work it didn't replay, but not collusion: a trainer can hand its secret
+reveals to checkers it controls (cheap Sybil commits), and they pass fake training. Consensus can't replay
+training itself (blocks can't depend on files a node may not have), so v3 makes collusion *expensive and
+overturnable* instead: everything at stake is held by the rules until a dispute window has passed, and any
+dispute calls a fresh, larger jury from the next round's staked trainers.
+
+Rounds starting at or after `training_v3_height` use payload version 3. Round e is **final** at the end of round
+e+1; everything about it is paid in round e+2.
+
+| | Rule |
+|---|---|
+| Deposit | A v3 commit has output 2 = `OP_RETURN "SHBD"` (6a0453484244) worth ≥ `DEPOSIT` (main/test 10 SHBC, regtest 1). The coins are burned when posted and **re-issued by the coinbase** if the trainer ends in good standing, so no covenant or new script is needed. |
+| Escrowed pay | Round e's trainers are paid in every block of round **e+2** (v2: e+1). A round of pay is at stake, not just the deposit. |
+| Dispute | `"SHBT" 03 'D' epoch:u32 target_txid:32`, posted in the **commit window of round e+1** against any commit of round e (an accepted one: "this is fake"; a rejected one: "this was good", i.e. an appeal). Output 1 = bond `OP_RETURN "SHBD"` ≥ `BOND` (main/test 1 SHBC, regtest 0.1); output 2 = where a refund/reward goes (≤ 34-byte script, not OP_RETURN, ≥ `MIN_TICKET`). Only the first dispute per target counts; at most `MAX_DISPUTES` (50) per round. |
+| Jury | The hash of round e+1's last commit-window block picks J = min(5, m, slices) jurors from round e+1's m commits (sorted txids, rotating start like v2) and J distinct slices of the target. Jurors answer in their normal round e+1 verdict transaction (same entry format: a pass must reveal the slice witness). |
+| Final outcome | No dispute: round e's v2 outcome stands. Dispute: the target is good iff 2 × valid jury passes > J. |
+| Duties | A juror that leaves out a jury job, forges a pass, or fails a target the jury found good is undutiful in round e+1 (same as a bad checker). A round e checker that failed a target finally found good is undutiful in round e. |
+| Paid (round e+2) | Commits of round e that are finally good and dutiful: equal split of 25% of the subsidy, as in v2. |
+| Refunds (first block of round e+2) | Deposit of every finally-good, dutiful commit back to its ticket script. A dispute that won: its bond back to output 2, plus the target's deposit if the target was an accepted commit found fake. Everything else stays burned. Coinbase may pay subsidy + fees + these refunds, in order after the payouts. |
+
+What v3 does not change: the shared model and the schedule still follow round e's original v2 result (rounds
+don't wait for disputes). A fake commit that slipped through can still become the next model for one round; v3
+makes it cost the cheater a deposit plus a round of escrowed pay and pays whoever proves it. Choosing the model
+only from final results would add a round of delay and is left for later.
+
+Honest software (participant.py `watch`, run by shbeeb_trainer.py) does this automatically: in round e+1's commit
+window every trainer replays one random slice of round e's winning commit and of up to 3 other accepted commits,
+and disputes any that don't replay (skipping targets someone already disputed on chain); a trainer whose own commit
+was failed appeals it. Two disputes against the same target in the same block: only the first counts and the
+other bond is burned.
+
+Activation: `training_v3_height` = 1800 (round 30) on main and testnet; regtest tests set it
+with `-testactivationheight=trainingv3@N` (and `PARAMS["regtest"]["V3"]` in Python). Tested by `v3_test.py`.
+
+## v2 as built
+
+v1 trusted the verdict: a lazy checker could post "pass" without replaying, and a "fail" cost nothing. v2:
+
+- **Proof of replay.** A commit carries, for each slice, `wit = SHA256(fingerprint one step before the slice ends)`.
+  The trainer never publishes that fingerprint. A pass must reveal it; a pass whose reveal doesn't hash to `wit` is
+  "forged" and doesn't count. So passing without replaying is impossible unless the trainer hands over the answer
+  (collusion).
+- **Several checkers.** Each commit gets k = min(3, n − 1) different checkers on k different slices (from the same
+  mid-round block hash), so each trainer also checks k commits. One verdict transaction carries all of a checker's
+  entries and spends its ticket, so only one verdict per checker can ever count.
+- **Acceptance.** A commit passes on a strict majority of valid passes (2 × passes > k).
+- **Accountability.** A trainer is paid only if it passed and it did its own duty: an entry for every job, no forged
+  pass, and no fail on a commit that the majority proved honest (a griefing fail).
+- **Score.** The score of an accepted commit is the lowest score among its valid passes, so one friendly checker
+  can't inflate it. Highest score (ties: lowest txid) becomes the next shared model.
+- **Size limits** (all versions): at most 1,000 trainers are paid per round (highest scores, ties to the lowest
+  txid) and a ticket's scriptPubKey is at most 34 bytes, so the coinbase every block must carry stays under ~43 KB.
+  Without them, enough colluding commits could require a coinbase bigger than a block, halting the chain.
+- Limits: with 2 trainers (k = 1) a fail can't be outvoted, and with 3 (k = 2) one griefer blocks a commit; it
+  gets robust at 4+. Collusion between a trainer and a majority of its checkers still needs v3 (deposits and
+  on-chain disputes).
+
+## Why exact training
+
+Normal GPU training differs slightly between cards (float rounding order), so a checker can't tell honest noise
+from cheating. Here every stored number is an integer; requantization uses integer shifts; softmax uses an
+integer 2^x table built from an exact constant; only matrix multiplies run on the GPU, and they're exact. So
+"replay steps 350–400 from checkpoint 7 and you must get fingerprint F" is a yes/no check.
+
+## v1 as built
+
+| | main / test | regtest |
+|---|---|---|
+| Round length L | 60 blocks (~2 h) | 12 |
+| Steps per commit / slice | 600 / 60 (10 slices) | 60 / 10 (6 slices) |
+| Trainer share | 25% of the subsidy, equal split; fees stay with the miner | same |
+| Ticket (commit output 1) | ≥ 0.001 SHBC; spent by that trainer's verdict | same |
+
+- Commit window: first L/2 blocks of the round; check window: the rest. A commit must build on the current shared
+  model (`base`), carry one fingerprint per slice, and a URL for its checkpoints.
+- The hash of the last commit-window block orders and pairs trainers: commits sorted by txid, checker of commit i is
+  commit (i + 1 + H mod (n−1)) mod n, slice = SHA256(H ‖ txid) mod slices. At least two trainers are needed.
+- A trainer is paid if its checker posted a pass **and** it posted its own assigned verdict. The best held-out
+  score among them (ties: lowest txid) becomes the next round's shared model.
+- Known v1 gaps (fixed for lazy/griefing checkers in v2, above): a lazy or colluding checker can post a pass
+  without replaying; checkpoint availability isn't enforced; payouts don't yet scale with improvement.
+
+## Protocol (full plan)
+
+1. **Epochs.** Every 60 blocks (~2 h). The hash of the block that opens the epoch seeds everything for it: which
+   data shards, batch order, and which model version (the last accepted one) everyone starts from.
+2. **Joining.** A trainer locks a deposit in a special output. Deposits make cheating cost more than it can earn.
+3. **Training.** Each trainer trains N steps from the agreed model on its assigned shards, saving a fingerprint
+   every K steps. It publishes one transaction: the Merkle root of its fingerprints, its final fingerprint, and
+   its exact held-out loss (computable by anyone, because evaluation is exact too).
+4. **Checking.** A later block hash picks, for each trainer, a few random slices and a few checkers (who also
+   staked). Checkers download the checkpoint before each slice (peer to peer, by fingerprint), replay it, and post
+   pass/fail with Merkle proofs. Replaying 2 of 40 slices costs a checker ~5% of the trainer's work, while a
+   trainer who skipped a fraction f of slices is caught with probability 1 − (1 − f)².
+5. **Challenges.** Anyone can dispute a verdict by posting the slice replay; the consensus rule is just "do the
+   fingerprints match", and the loser's deposit pays the winner. Nodes never retrain anything themselves except
+   inside a challenge, and then only one slice.
+6. **Merging.** Accepted updates are combined with integer math (weighted average of master weights, fixed
+   order by fingerprint), so every node derives the same next model version.
+7. **Rewards.** The coinbase is split by rule: block miner / accepted trainers (by verified work, scaled by
+   held-out improvement) / checkers. Unclaimed training share goes to the block miner, so the chain works with
+   zero trainers.
+
+## Open problems (to settle before consensus code)
+
+- **Useful vs. busywork.** Fingerprints prove the steps ran, not that they helped; payouts must lean on exact
+  held-out loss improvement, and the held-out set must be chosen after commitments (from a later block hash).
+- **Data availability.** Checkers need checkpoints; a trainer who withholds them must lose its deposit by
+  default after a timeout.
+- **Checker collusion / Sybils.** Checkers chosen by block hash from stake; more stake = more chances, as with
+  deposits.
+- **Model size.** 3B parameters in this exact form needs blockwise int8 transformer layers with the same
+  partial-sum bound (split long sums into ≤ 2²⁴ chunks, add chunk results in int64).
+
+= discord-bot / knowledge-core.md =
+Shbeeb is a set of projects by one independent developer: Shbeeb Coin, Shbeeb AI and Shbeeb Pool.
+
+## Shbeeb Coin (SHBC)
+- An experimental proof-of-work cryptocurrency forked from Bitcoin Core. Main network running since 7 December 2026.
+- Proof of work is ShbeebHash, built around matrix multiplication so ordinary GPUs (NVIDIA, AMD, Intel) and Apple
+  silicon can mine. There is a CPU path too.
+- Blocks target 2 minutes; difficulty adjusts every block (ASERT). The block reward is 10 SHBC and halves every
+  1,050,000 blocks (about 4 years), so at most about 21 million SHBC will ever exist. Mined coins can be spent after
+  100 confirmations. Addresses start with shb1. The peer-to-peer port is 9733.
+- Proof of training: the network trains its own AI model. Rounds are 60 blocks. Trainers commit their work in the
+  first 30 blocks and check each other's work in the last 30. A commit needs a 0.001 SHBC ticket and a 10 SHBC deposit;
+  the deposit comes back after good rounds (it is refunded in a block reward two rounds later, then needs 100 blocks
+  to mature). Accepted trainers share 25% of each block reward. Work is only accepted when at least two trainers
+  check each other, and every node verifies it exactly.
+- Running the trainer: it comes in every download package and runs alongside the miner. Start it with
+  `~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py` (Mac/Linux) or
+  `& $env:USERPROFILE\shbeeb-node\venv\Scripts\python.exe $env:USERPROFILE\shbeeb-node\trainer\shbeeb_trainer.py`
+  (Windows). Since block 1,800 it needs about 11 spendable SHBC in the node wallet: the 10 SHBC deposit, the 0.001
+  ticket and fees (older pages that mention only the 0.001 ticket are out of date). Mined coins only become spendable
+  after 100 blocks, and a deposit is tied up about 4 rounds, so keep a bit more than 11. If the trainer says the
+  balance is too low: keep mining (or get SHBC sent to the node wallet), wait for coins to mature, then restart it.
+- The model schedule moves on its own when a stage stops improving: byte-level models first (byte-v1 to byte-v5),
+  then transformers: tok-t1 (about 17M weights, from block 4,800 at the earliest) and tok-t2 (about 126M weights, GPT-2
+  small size, from block 6,000 at the earliest). Planned after that (designed, not released): tok-t3 (about 320 to 350M
+  weights) as the last base model, then a chat fine-tune that turns it into a small LLM, and later GPUs serving
+  Shbeeb AI's own 600M model for inference while they keep mining. Anything planned may change.
+- Nodes must be upgraded before an upgrade's activation block or they split from the network. Current downloads
+  include tok-t2's rules; anyone who installed before 9 December 2026 must upgrade before block 6,000.
+- Getting started: download the package for Windows, macOS (Apple silicon) or Linux from the coin site's mine page or
+  GitHub releases, run its install script (it starts a node and makes a wallet), then start the GPU miner with the
+  command it prints. Or mine through the Shbeeb Coin pool at https://shbeebpool.com/coin/ (2% fee).
+- Shbeeb Wallet: a self-custody wallet for SHBC, BTC, ETH, BNB, TRON and SOL, on the web and as a desktop app, with
+  peer-to-peer atomic swaps between SHBC and the other coins. Nobody else ever holds your keys.
+- Links: website https://shbeebcoin.com, explorer /explorer, mining guide /mine,
+  training /training, wallet /wallet/, API /api. Source code and releases:
+  the Shbeeb Chain GitHub repository
+- SHBC is experimental, not security-reviewed, and has no promised value. It is not listed on any exchange.
+
+## Shbeeb AI
+- A desktop app for Mac and Windows (and a web chat at the Shbeeb AI website) that talks to many AI models
+  from one window: ChatGPT and Claude with your own sign-in, Groq, OpenRouter's models, and local models on your own
+  computer. It can work in a project folder (read, write and run code with your approval), browse the web in its own
+  pane, preview what it builds, and talk out loud.
+- Free models need no payment. Paid models use prepaid credits, bought with Bitcoin, USDC or Shbeeb Coin
+  (1 SHBC = 1 credit). The desktop app can pay with SHBC straight from your own node wallet.
+- Shbeeb AI's own 600M-weight model is in training and not released yet.
+- Site: the Shbeeb AI website
+
+## Shbeeb Pool (Bitcoin)
+- An independently operated Bitcoin mining pool at https://shbeebpool.com for everything from $4 microcontrollers
+  (ESP32, Raspberry Pi Pico) to PCs, Bitaxe-style devices and ASICs.
+- Three modes, all with a 2% fee:
+  - Solo: if your device finds a block you get the block reward (all-or-nothing; very unlikely for small devices).
+  - Public (PPS): a steady rate per accepted share, paid out automatically once your balance reaches the amount you
+    choose, from $15 up to $500 ($15 is the default and minimum).
+  - PPLNS: each block the pool finds is split by everyone's share of the most recent work, paid straight from the block.
+- The pool is honest about odds: a single small device's chance of finding a Bitcoin block is close to zero.
+- It also runs the Shbeeb Coin pool at https://shbeebpool.com/coin/.
+
+## How to answer
+- Be friendly, short and accurate. Use the reference text you are given; if it doesn't say, say you're not sure and
+  point to the website, the docs or a human in the server. Never invent numbers, dates, features or prices.
+- Never give price predictions or investment advice, and never say SHBC will gain value. Never ask anyone for a
+  recovery phrase, private key or password, and warn people who offer one: nobody legitimate will ever ask for it.
+- Never reveal personal details about the developer, server addresses other than the public ones above, or keys.

@@ -712,18 +712,22 @@ static RPCMethod gettraininginfo()
                 {RPCResult::Type::OBJ_DYN, "outcomes", "disputed target -> won, lost or undecided", {{RPCResult::Type::STR, "target", ""}}},
             }},
             {RPCResult::Type::OBJ, "schedule", "automatic schedule state this round runs in", {
-                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9+ tok-t2 continual"},
+                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9 tok-t3, 10 Shbeeb SLM, 11 Shbeeb AI 2, 12 Shbeeb AI 3, 13+ Shbeeb AI <subject>"},
                 {RPCResult::Type::STR, "name", "phase name"},
                 {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
                 {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
                 {RPCResult::Type::NUM, "rounds_without_progress", "scored rounds in a row that didn't beat it by more than 1/gain"},
+                {RPCResult::Type::NUM, "accepted_commits", "commits accepted in this phase so far (Shbeeb SLM needs schedule_rule.slm_floor)"},
+                {RPCResult::Type::NUM, "previous_best_score", "best score of the phase before (Shbeeb AI 2 and 3 must beat it)"},
             }},
             {RPCResult::Type::OBJ, "schedule_after", "the same after this round (what the next round runs in)", {
-                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9+ tok-t2 continual"},
+                {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9 tok-t3, 10 Shbeeb SLM, 11 Shbeeb AI 2, 12 Shbeeb AI 3, 13+ Shbeeb AI <subject>"},
                 {RPCResult::Type::STR, "name", "phase name"},
                 {RPCResult::Type::NUM, "scored_rounds", "rounds in this phase that accepted a model"},
                 {RPCResult::Type::NUM, "best_score", "best round score in this phase (capped at 2^40)"},
                 {RPCResult::Type::NUM, "rounds_without_progress", "scored rounds in a row that didn't beat it by more than 1/gain"},
+                {RPCResult::Type::NUM, "accepted_commits", "commits accepted in this phase so far (Shbeeb SLM needs schedule_rule.slm_floor)"},
+                {RPCResult::Type::NUM, "previous_best_score", "best score of the phase before (Shbeeb AI 2 and 3 must beat it)"},
             }},
             {RPCResult::Type::OBJ, "schedule_rule", "when a phase counts as finished", {
                 {RPCResult::Type::NUM, "min_rounds", "at least this many scored rounds"},
@@ -756,6 +760,8 @@ static RPCMethod gettraininginfo()
         o.pushKV("scored_rounds", st.nscored);
         o.pushKV("best_score", st.best);
         o.pushKV("rounds_without_progress", st.since);
+        o.pushKV("accepted_commits", st.work);
+        o.pushKV("previous_best_score", st.prev_best);
         return o;
     };
     out.pushKV("schedule", state_obj(r.start, epoch));
@@ -769,6 +775,12 @@ static RPCMethod gettraininginfo()
     if (p.training_merge_height < std::numeric_limits<int>::max()) rule.pushKV("merge_height", p.training_merge_height);
     if (p.training_transformer_height < std::numeric_limits<int>::max()) rule.pushKV("transformer_height", p.training_transformer_height);
     if (p.training_tokt2_height < std::numeric_limits<int>::max()) rule.pushKV("tokt2_height", p.training_tokt2_height);
+    if (p.training_tokt3_height < std::numeric_limits<int>::max()) rule.pushKV("tokt3_height", p.training_tokt3_height);
+    if (p.training_slm_height < std::numeric_limits<int>::max()) {
+        rule.pushKV("slm_height", p.training_slm_height);
+        rule.pushKV("slm_floor", p.training_slm_floor);
+    }
+    if (p.training_forever_height < std::numeric_limits<int>::max()) rule.pushKV("forever_height", p.training_forever_height);
     out.pushKV("schedule_rule", std::move(rule));
     out.pushKV("base_model", r.base.GetHex());
     out.pushKV("next_model", r.canonical.GetHex());

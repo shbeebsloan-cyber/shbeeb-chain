@@ -119,8 +119,9 @@ def main():
 
     log(f"shbeeb-trainer on {chain}, wallet '{wallet}', training on {backend.name}; checkpoints and training text "
         f"are shared peer to peer by the node ({rpc('listtrainingfiles')['dir']})")
+    nsl = p["STEPS"] // p["SLICE"]
     log(f"rounds are {L} blocks: commit in the first {half}, check in the rest; {p['STEPS']} steps per round "
-        f"({P.slice_len(P.CONTINUAL, p) * (p['STEPS'] // p['SLICE'])} for {', '.join(P.BIG_MODELS)})")
+        f"({', '.join(str(p[k] * nsl) + ' for ' + m for m, k in P.BIG_MODELS.items())})")
     last, last_phase, active = None, None, False
     while True:
         try:

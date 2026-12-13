@@ -14,8 +14,9 @@ byte-v2 upgrade's activation (round MODEL2_ROUND), then byte-v2 (the 6x larger m
 and fine-tune, then a wait for the model ladder's activation (round LADDER_ROUND), then byte-v3, byte-v4 and byte-v5
 (each from its own fresh weights, on corpus-v3), then (from round TRANSFORMER_ROUND) tok-t1, the first transformer,
 on corpus-v3 as word tokens, then a wait for tok-t2's activation (round TOKT2_ROUND), then tok-t2 (~126M weights,
-checkpoints shared as pieces, shorter slices), then tok-t2's never-ending continual phases (the test stops once the
-first continual phase has ended and the second, on the next text, has started).
+checkpoints shared as pieces, shorter slices), then a wait for tok-t3's activation (round TOKT3_ROUND), then tok-t3
+(~319M weights, the last pretrained model, 10 pieces, 1-step slices on regtest). The test stops once tok-t3 has
+levelled off: phase 10 (the chat fine-tune) isn't defined yet, so the network then waits.
 Also: payouts in the next round's coinbases, the model improves, the node's ledger matches the reference in every
 round, a block that skips the trainers is rejected, and the node's own miner pays them.
 
@@ -46,7 +47,8 @@ RPCPORT, P2PPORT = 29752, 29753
 MODEL2_ROUND = 15               # byte-v2 phases may train from this round (regtest rounds are 12 blocks)
 LADDER_ROUND = 26               # the model ladder (byte-v3..v5) may train from this round
 TRANSFORMER_ROUND = 30          # tok-t1 may train from this round
-TOKT2_ROUND = 36                # tok-t2 and the continual phases may train from this round
+TOKT2_ROUND = 36                # tok-t2 may train from this round
+TOKT3_ROUND = 42                # tok-t3 may train from this round
 
 
 def rpc_for(datadir, wallet=None):
@@ -109,6 +111,7 @@ def main():
     P.PARAMS["regtest"]["LADDER"] = LADDER_ROUND * P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["TRANSFORMER"] = TRANSFORMER_ROUND * P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["TOKT2"] = TOKT2_ROUND * P.PARAMS["regtest"]["L"]
+    P.PARAMS["regtest"]["TOKT3"] = TOKT3_ROUND * P.PARAMS["regtest"]["L"]
     rpc = rpc_for(d)
 
     def restart():
@@ -119,7 +122,8 @@ def main():
                                  f"-testactivationheight=trainingmodel2@{P.PARAMS['regtest']['MODEL2']}",
                                  f"-testactivationheight=trainingladder@{P.PARAMS['regtest']['LADDER']}",
                                  f"-testactivationheight=trainingtransformer@{P.PARAMS['regtest']['TRANSFORMER']}",
-                                 f"-testactivationheight=trainingtokt2@{P.PARAMS['regtest']['TOKT2']}"])
+                                 f"-testactivationheight=trainingtokt2@{P.PARAMS['regtest']['TOKT2']}",
+                                 f"-testactivationheight=trainingtokt3@{P.PARAMS['regtest']['TOKT3']}"])
         for _ in range(120):
             try:
                 rpc("getblockcount")
@@ -161,21 +165,23 @@ def main():
         phase_scores, seen, waited = {}, [], set()
         e = first
         while True:
-            assert e < first + 70, f"schedule never reached continual training: {seen}"
+            assert e < first + 80, f"schedule never got past tok-t3: {seen}"
             cheats, modes, expect = plan[e - first] if e - first < len(plan) else (set(), {}, list(people))
             assert P.version_for(e, ledger.p) == 2
             mine_to(e * L - 1)                                   # tip = last block before round e
             st = ledger.state_for(e)
             phase = st["phase"]
-            if phase > P.CONTINUAL:                              # the first continual phase ended: done
+            if phase >= 10:                                      # tok-t3 levelled off; Shbeeb SLM isn't activated here
+                assert phase == 10 and P.stages_for(e, ledger.p) == 10, (phase, P.stages_for(e, ledger.p))
                 break
             seen.append(phase)
-            # tok-t2 rounds: two trainers (its checkpoints are 252 MB each; four trainers' would need ~30 GB of disk)
+            # tok-t2/t3 rounds: two trainers (checkpoints of 252 / 639 MB; four trainers' would need far more disk)
             trainers = people if P.model_of(phase) not in P.BIG_MODELS else {w: people[w] for w in ("alice", "bob")}
             if e - first >= len(plan):
                 expect = sorted(trainers)
             free = shutil.disk_usage(d).free
-            assert free > 6e9, f"only {free / 1e9:.1f} GB of disk left: stopping before it fills up"
+            need = 6e9 + 4 * len(trainers) * P_TRAIN.checkpoint_size(P.model_of(phase))   # ~2 rounds of 6 slices kept
+            assert free > need, f"only {free / 1e9:.1f} GB of disk left (want {need / 1e9:.1f}): stopping before it fills up"
             if e > first:
                 # every block of round e pays round e-1's accepted trainers (checked on the real coinbase)
                 if node_rules and e == first + 1:
@@ -196,7 +202,7 @@ def main():
                       f"{each / P.COIN} SHBC each")
             if phase >= P.stages_for(e, ledger.p):            # its upgrade isn't active yet: wait
                 upgrade = (MODEL2_ROUND if phase < 4 else LADDER_ROUND if phase < 7 else TRANSFORMER_ROUND if phase < 8
-                           else TOKT2_ROUND)
+                           else TOKT2_ROUND if phase < 9 else TOKT3_ROUND)
                 assert all(p.train_and_commit(e, urls) is None for p in people.values())
                 mine_to((e + 1) * L - 1)
                 info = ledger.round(e)
@@ -216,17 +222,13 @@ def main():
             t = time.time()
             for p in trainers.values():
                 p.train_and_commit(e, urls)
-            if phase in (2, 4, 5, 6, 7, 8) and phase not in phase_scores:   # a new model's first round: fresh weights
+            if phase in (2, 4, 5, 6, 7, 8, 9) and phase not in phase_scores:   # a new model's first round: fresh weights
                 m = P.model_of(phase)
                 assert ledger.model_for(e) == P.init_fp(m)
                 print(f"  {m} starts from fresh weights {P.init_fp(m)[:12]}; its checkpoints are "
                       f"{P_TRAIN.checkpoint_size(m):,} bytes"
                       + (f" in {len(P_TRAIN.pieces(bytes(P_TRAIN.checkpoint_size(m))))} pieces" if P_TRAIN.pieced(m) else "")
                       + f"; {P.slice_len(phase, ledger.p)} steps per slice")
-            if phase == P.CONTINUAL and phase not in phase_scores:    # continual: keeps the last model's weights
-                assert ledger.model_for(e) not in (P.init_fp(P.STAGES[-1][0]), ledger.round(e - 1)["base"])
-                print(f"  {P.phase_name(phase)}: {P.STAGES[-1][0]} keeps training from its own weights on "
-                      f"corpus-{P_TRAIN.phase_spec(phase)[0]}")
             print(f"round {e} [{P.phase_name(phase)}]: {len(trainers)} trainers trained {P.slice_len(phase, ledger.p) * (ledger.p['STEPS'] // ledger.p['SLICE'])} steps each from model "
                   f"{ledger.model_for(e)[:12]} and committed ({time.time() - t:.1f}s)"
                   + (f"; {', '.join(sorted(cheats))} skipped half" if cheats else "")
@@ -256,24 +258,29 @@ def main():
                     assert st_ == info["result"][c["txid"]]["jobs"], (st_, info["result"][c["txid"]])
                 assert nv["next_model"] == info["canonical"]
                 for key, ref in (("schedule", info["start"]), ("schedule_after", nxt)):
-                    got = {k: nv[key][k] for k in ("phase", "scored_rounds", "best_score", "rounds_without_progress")}
+                    got = {k: nv[key][k] for k in ("phase", "scored_rounds", "best_score", "rounds_without_progress",
+                                                   "accepted_commits", "previous_best_score")}
                     assert got == {"phase": ref["phase"], "scored_rounds": ref["nscored"], "best_score": ref["best"],
-                                   "rounds_without_progress": ref["since"]}, (key, got, ref)
+                                   "rounds_without_progress": ref["since"], "accepted_commits": ref["work"],
+                                   "previous_best_score": ref["prev_best"]}, (key, got, ref)
             phase_scores.setdefault(phase, []).append(max(info["result"][t]["score"] for t in info["accepted"]))
             e += 1
         if node_rules:
             print("node's own ledger (gettraininginfo) agreed with the reference in every round, schedule included")
-        assert seen[0] == 0 and set(seen) == set(range(P.CONTINUAL + 1)) and seen == sorted(seen), seen
-        assert LADDER_ROUND in waited and TOKT2_ROUND in waited, waited
+        assert seen[0] == 0 and set(seen) == set(range(10)) and seen == sorted(seen), seen
+        assert LADDER_ROUND in waited and TOKT2_ROUND in waited and TOKT3_ROUND in waited, waited
         mine_to(e * L)                                           # round e's first block: the round has started
         if node_rules:
             nv = rpc("gettraininginfo", e)
-            assert nv["schedule"]["name"] == P.phase_name(P.CONTINUAL + 1) == "tok-t2 continual 2", nv["schedule"]
-            assert nv["schedule"]["active"] and nv["schedule_rule"]["ladder_height"] == LADDER_ROUND * L, nv
+            assert nv["schedule"]["name"] == P.phase_name(10) == "Shbeeb SLM", nv["schedule"]
+            assert not nv["schedule"]["active"], nv["schedule"]          # waits for Shbeeb SLM's activation
+            assert nv["schedule_rule"]["ladder_height"] == LADDER_ROUND * L, nv
             assert nv["schedule_rule"]["transformer_height"] == TRANSFORMER_ROUND * L, nv
             assert nv["schedule_rule"]["tokt2_height"] == TOKT2_ROUND * L, nv
+            assert nv["schedule_rule"]["tokt3_height"] == TOKT3_ROUND * L, nv
         print(f"phases by round: {seen} (0-1 byte-v1, 2-3 byte-v2, 4-6 the ladder byte-v3/v4/v5, 7 tok-t1, 8 tok-t2, "
-              f"{P.CONTINUAL} tok-t2 continual 1, now continual 2) - switched automatically, waited for activations at rounds {sorted(waited)}")
+              f"9 tok-t3; now phase 10, Shbeeb SLM, waiting for its activation) - switched automatically, waited for "
+              f"activations at rounds {sorted(waited)}")
         print(f"best held-out score per round, by phase (held-out text changes each round): {phase_scores}")
         assert phase_scores[0][-1] > phase_scores[0][0], phase_scores
         # a restart keeps the same schedule (saved round results)

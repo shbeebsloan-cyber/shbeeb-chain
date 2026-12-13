@@ -116,15 +116,16 @@ class Participant:
         self.missing = []            # checkpoints the last non-final check() was still waiting for
         self.pending_wait = 20       # seconds a non-final check waits for a missing checkpoint before retrying later
 
-    def data(self, phase):
-        """(train, held-out, extra lr shift) for a schedule phase; loaded once."""
-        name, lr_extra = ptrain.phase_spec(phase)
-        if name not in self._data:   # by text, not phase: the ladder and continual phases reuse big texts
-            corpus = ptrain.corpus_of(name)
+    def data(self, phase, e=0):
+        """(train, held-out, extra lr shift) for a schedule phase in round e; loaded once."""
+        forever = P.forever(e, self.ledger.p)
+        name, lr_extra = ptrain.phase_spec(phase, forever)
+        if name not in self._data:   # by text, not phase: the ladder and subject phases reuse big texts
             tok = ptrain.ARCHS.get(P.model_of(phase), {}).get("TOK")
             tok_path = self.store.file(ptrain.CORPORA[ptrain.TOKENIZERS[tok]["SOURCE"]][1], "training text") if tok else None
-            self._data[name] = ptrain.phase_data(phase, self.store.file(ptrain.CORPORA[corpus][1], "training text"),
-                                                 tok_path)[:2]
+            where = lambda c: self.store.file(ptrain.CORPORA[c][1], "training text")
+            self._data.clear()       # one text at a time: the mixes are big
+            self._data[name] = ptrain.phase_data(phase, where, tok_path, forever)[:2]
         return (*self._data[name], lr_extra)
 
     def model(self, fp, wait=None):
@@ -151,11 +152,11 @@ class Participant:
         addr = self.rpc("getnewaddress", label)
         return self.rpc("getaddressinfo", addr)["scriptPubKey"]
 
-    def _replay(self, start_model, seed, s, v2, phase=0, cheat=False):
+    def _replay(self, start_model, seed, s, v2, phase=0, cheat=False, e=0):
         """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint).
         cheat=True replays the way a cheater trains (half the slice), as a colluding checker would."""
         sl = P.slice_len(phase, self.ledger.p)
-        data, _, lr = self.data(phase)
+        data, _, lr = self.data(phase, e)
         if cheat:
             ptrain.train(start_model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
             fp = start_model.fingerprint()
@@ -187,11 +188,11 @@ class Participant:
         sl = P.slice_len(phase, p)
         for s in range(p["STEPS"] // p["SLICE"]):
             if self.cheat:                                  # skips half of every slice
-                data, _, lr = self.data(phase)
+                data, _, lr = self.data(phase, e)
                 ptrain.train(model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
                 reveal = model.fingerprint()
             else:
-                reveal, _ = self._replay(model, seed, s, True, phase)
+                reveal, _ = self._replay(model, seed, s, True, phase, e=e)
             fps.append(self.store.put(model))
             wits.append(P.witness(reveal))                  # the reveal itself is never published
         payload = P.encode_commit(e, base_fp, fps, self.store.url, wits if v2 else None, ver if v2 else None)
@@ -228,7 +229,7 @@ class Participant:
             self.why[(target, s)] = f"checkpoint {start_fp[:12]} was never available from any peer"
             return False, 0, None                           # checkpoints withheld to the end: fail
         reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],
-                                   cheat=mode == "collude")
+                                   cheat=mode == "collude", e=e)
         ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
         if not ok:
             self.why[(target, s)] = "replay did not match the committed result"
@@ -236,7 +237,7 @@ class Participant:
         score = 0
         if ok and score_it:
             final = self.store.get(c["fps"][-1])
-            score = ptrain.score(final, self.backend, self.data(info["phase"])[1], f"{info['mid_hash']}:heldout",
+            score = ptrain.score(final, self.backend, self.data(info["phase"], info["epoch"])[1], f"{info['mid_hash']}:heldout",
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 

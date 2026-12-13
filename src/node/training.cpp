@@ -49,11 +49,17 @@ void LoadSaved(BlockManager& blockman) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex
     std::ifstream f{SavedPath(blockman).std_path()};
     std::string line;
     while (std::getline(f, line)) {
-        // "end_hash model phase nscored best since"; older two-field lines are ignored (recomputed).
+        // "end_hash model phase nscored best since [work prev_best]"; older two-field lines are ignored (recomputed).
+        // Six-field lines come from builds before work/prev_best; they only matter from phase 10, which those builds
+        // could never reach, so a six-field line in phase 10 or later is ignored (recomputed) too.
         std::istringstream in{line};
         std::string end, model;
         TrainingState st;
         if (!(in >> end >> model >> st.phase >> st.nscored >> st.best >> st.since)) continue;
+        if (!(in >> st.work >> st.prev_best)) {
+            if (st.phase >= 10) continue;
+            st.work = st.prev_best = 0;
+        }
         auto e = uint256::FromHex(end);
         auto m = uint256::FromHex(model);
         if (e && m && st.phase >= 0 && st.phase < TRAINING_UNLIMITED) g_saved[*e] = {*m, st};
@@ -65,16 +71,19 @@ void Save(BlockManager& blockman, const uint256& end, const uint256& canonical, 
 {
     if (!g_saved.emplace(end, std::pair{canonical, st}).second) return;
     std::ofstream f{SavedPath(blockman).std_path(), std::ios::app};
-    f << end.GetHex() << ' ' << canonical.GetHex() << ' ' << st.phase << ' ' << st.nscored << ' ' << st.best << ' ' << st.since << '\n';
+    f << end.GetHex() << ' ' << canonical.GetHex() << ' ' << st.phase << ' ' << st.nscored << ' ' << st.best << ' ' << st.since
+      << ' ' << st.work << ' ' << st.prev_best << '\n';
 }
 
-/** Mirrors advance(). round_score is nullopt when nothing was accepted. */
-TrainingState Advance(const TrainingState& in, std::optional<uint64_t> round_score, const Consensus::Params& p, int nstages)
+} // namespace
+
+TrainingState TrainingAdvance(const TrainingState& in, std::optional<uint64_t> round_score, size_t naccepted, int e, const Consensus::Params& p, int nstages)
 {
     if (in.phase >= nstages || !round_score) return in;
     const uint64_t s = std::min(*round_score, TRAINING_SCORE_CAP);
     TrainingState st = in;
     ++st.nscored;
+    st.work = std::min<uint64_t>(st.work + naccepted, TRAINING_SCORE_CAP);
     // s and best are <= 2^40 and gain is small, so neither product overflows.
     if (s * uint64_t(p.training_plateau_gain) > st.best * uint64_t(p.training_plateau_gain + 1)) {
         st.best = s;
@@ -82,9 +91,16 @@ TrainingState Advance(const TrainingState& in, std::optional<uint64_t> round_sco
     } else {
         ++st.since;
     }
-    if (st.nscored >= p.training_plateau_min && st.since >= p.training_plateau_patience) st = TrainingState{in.phase + 1};
+    const bool forever{int64_t{e} * p.training_epoch >= p.training_forever_height};
+    if (st.nscored >= p.training_plateau_min && st.since >= p.training_plateau_patience && !forever &&
+        (!TrainingHasFloor(st.phase) || st.work >= uint64_t(p.training_slm_floor)) &&
+        (!TrainingBeatsPrevious(st.phase) || st.best > st.prev_best)) {
+        st = TrainingState{.phase = in.phase + 1, .prev_best = st.best};
+    }
     return st;
 }
+
+namespace {
 
 // Display (RPC) byte order <-> uint256.
 std::vector<unsigned char> Display(const uint256& h) { return {std::make_reverse_iterator(h.end()), std::make_reverse_iterator(h.begin())}; }
@@ -513,7 +529,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
         r.canonical = best ? r.commits[*best].fps.back() : base;
         if (best) round_score = best_score;
     }
-    r.state = Advance(start, round_score, p, TrainingStagesFor(e, p));
+    r.state = TrainingAdvance(start, round_score, TrainingMerges(e, p) ? r.accepted.size() : 1, e, p, TrainingStagesFor(e, p));
     if (r.state.phase != start.phase && TrainingModelOf(r.state.phase) != TrainingModelOf(start.phase)) {
         r.canonical = ModelInit(TrainingModelOf(r.state.phase), p); // the next phase trains another model: fresh weights
         r.merged.clear();
@@ -528,9 +544,12 @@ std::string TrainingPhaseName(int phase)
 {
     static constexpr const char* NAMES[TRAINING_STAGES]{"byte-v1 pretrain", "byte-v1 finetune", "byte-v2 pretrain",
         "byte-v2 finetune", "byte-v3 pretrain", "byte-v4 pretrain", "byte-v5 pretrain", "tok-t1 pretrain",
-        "tok-t2 pretrain"};
+        "tok-t2 pretrain", "tok-t3 pretrain", "Shbeeb SLM", "Shbeeb AI 2", "Shbeeb AI 3"};
+    // mirrors protocol.SUBJECTS / phase_name
+    static constexpr const char* SUBJECTS[]{"AI", "Crypto", "Retail", "Code", "Science", "Math", "Finance", "History"};
     if (phase >= 0 && phase < TRAINING_STAGES) return NAMES[phase];
-    return strprintf("tok-t2 continual %d", phase - TRAINING_STAGES + 1);
+    const int k{phase - TRAINING_STAGES}, n{int(std::size(SUBJECTS))};
+    return strprintf("Shbeeb AI %s", SUBJECTS[k % n]) + (k / n > 0 ? strprintf(" %d", k / n + 1) : "");
 }
 
 int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0, TRAINING_STAGES - 1)]; }
@@ -538,7 +557,8 @@ int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0
 int TrainingStagesFor(int epoch, const Consensus::Params& p)
 {
     const int64_t h{int64_t{epoch} * p.training_epoch};
-    return h >= p.training_tokt2_height       ? TRAINING_UNLIMITED : h >= p.training_transformer_height ? 8 :
+    return h >= p.training_slm_height ? TRAINING_UNLIMITED : h >= p.training_tokt3_height ? 10 : h >= p.training_tokt2_height ? 9 :
+           h >= p.training_transformer_height ? 8 :
            h >= p.training_ladder_height      ? 7 : h >= p.training_model2_height ? 4 : 2;
 }
 
@@ -661,7 +681,10 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
     // checkpoint is kept and served if we have it (a trainer's own node has them all) but not fetched, which
     // keeps traffic about half of "everything" with big models.
     std::map<uint256, uint32_t> out;
-    for (const TrainingText& t : TRAINING_TEXT) out[uint256::FromHex(t.sha256).value()] = t.size;
+    for (const TrainingText& t : TRAINING_TEXT) {
+        if (t.after_tokt3 && (!tip || int64_t{tip->nHeight} + TRAINING_TEXT_LEAD < p.training_slm_height)) continue;
+        out[uint256::FromHex(t.sha256).value()] = t.size;
+    }
     if (p.training_epoch <= 0 || !tip) return out;
     const int e = tip->nHeight / p.training_epoch;
     const int nslices = p.training_slices;

@@ -108,6 +108,9 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
     if (opts.training_merge_height) consensus.training_merge_height = *opts.training_merge_height;
     if (opts.training_transformer_height) consensus.training_transformer_height = *opts.training_transformer_height;
     if (opts.training_tokt2_height) consensus.training_tokt2_height = *opts.training_tokt2_height;
+    if (opts.training_tokt3_height) consensus.training_tokt3_height = *opts.training_tokt3_height;
+    if (opts.training_slm_height) consensus.training_slm_height = *opts.training_slm_height;
+    if (opts.training_forever_height) consensus.training_forever_height = *opts.training_forever_height;
 
     for (const auto& [deployment_pos, version_bits_params] : opts.version_bits_parameters) {
         consensus.vDeployments[deployment_pos].nStartTime = version_bits_params.start_time;
@@ -153,7 +156,11 @@ public:
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
-        consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) and continual phases from round 100
+        consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
+        consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
+        consensus.training_slm_height = std::numeric_limits<int>::max(); // Shbeeb SLM and after: not scheduled yet
+        consensus.training_slm_floor = 102'720;        // 100 tokens/weight x 126,222,336 / 122,880 tokens a commit
+        consensus.training_forever_height = 20'000'000; // from here the model trains forever, no more phases
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -337,7 +344,11 @@ public:
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
-        consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) and continual phases from round 100
+        consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
+        consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
+        consensus.training_slm_height = std::numeric_limits<int>::max(); // Shbeeb SLM and after: not scheduled yet
+        consensus.training_slm_floor = 102'720;        // 100 tokens/weight x 126,222,336 / 122,880 tokens a commit
+        consensus.training_forever_height = 20'000'000; // from here the model trains forever, no more phases
         consensus.training_deposit = 10 * COIN;
         consensus.training_bond = 1 * COIN;
 
@@ -541,6 +552,10 @@ public:
         consensus.training_merge_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingmerge@N
         consensus.training_transformer_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtransformer@N
         consensus.training_tokt2_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtokt2@N
+        consensus.training_tokt3_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtokt3@N
+        consensus.training_slm_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingslm@N
+        consensus.training_slm_floor = 3;
+        consensus.training_forever_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingforever@N
         consensus.training_deposit = 1 * COIN;
         consensus.training_bond = COIN / 10;
         consensus.training_plateau_min = 2;             // tests run through every phase in a few rounds

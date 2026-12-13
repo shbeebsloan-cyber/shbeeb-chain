@@ -50,6 +50,12 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
             options.training_transformer_height = *height;
         } else if (deployment_name == "trainingtokt2") {
             options.training_tokt2_height = *height;
+        } else if (deployment_name == "trainingtokt3") {
+            options.training_tokt3_height = *height;
+        } else if (deployment_name == "trainingslm") {
+            options.training_slm_height = *height;
+        } else if (deployment_name == "trainingforever") {
+            options.training_forever_height = *height;
         } else if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
             options.activation_heights[*buried_deployment] = *height;
         } else {

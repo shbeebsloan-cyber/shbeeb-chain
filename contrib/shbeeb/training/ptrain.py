@@ -51,7 +51,26 @@ ARCHS = {
     # checkpoints store masters as int16 (they're clipped to +-127 << MASTER anyway), and are cut into pieces.
     "tok-t2": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=256, D=768, H=12, F=3072, L=16, B=8,
                    SZ=11, SO=10, S1=9, S2=10, SL=11, LRB=5, SR=1, M16=1),
+    # tok-t3: ~319M weights, the last model the network pretrains. GPT-2 medium's body (24 layers of width 1024, 16
+    # heads of 64, MLP 4,096) with the 8,192-token vocabulary, and twice tok-t2's context. 4 sequences of 512 tokens
+    # a step: the same 2,048 tokens per step as tok-t2.
+    "tok-t3": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=512, D=1024, H=16, F=4096, L=24, B=4,
+                   SZ=11, SO=10, S1=9, S2=10, SL=11, LRB=5, SR=1, M16=1),
+    # After tok-t3 (DESIGN.md "After tok-t3"): models for conversations, each better than the one before.
+    # Shbeeb SLM: tok-t2's body (~126M) with 512 tokens of context, 4 sequences a step (2,048 tokens, like tok-t2).
+    "slm-1": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=512, D=768, H=12, F=3072, L=16, B=4,
+                  SZ=11, SO=10, S1=9, S2=10, SL=11, LRB=5, SR=1, M16=1),
+    # Shbeeb AI 2: tok-t3's body (~320M) with 1,024 tokens of context (attention sums stay <= CHUNK terms), 2 a step.
+    "ai-2": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=1024, D=1024, H=16, F=4096, L=24, B=2,
+                 SZ=11, SO=10, S1=9, S2=10, SL=11, LRB=5, SR=1, M16=1),
+    # Shbeeb AI 3 (~570M): 28 layers of width 1,280 (20 heads of 64, MLP 5,120), 1,024 tokens, 2 a step. Also the
+    # model every subject phase and the never-ending phases keep training.
+    "ai-3": dict(KIND="tf", TOK="tok-v1", V=8192, CTX=1024, D=1280, H=20, F=5120, L=28, B=2,
+                 SZ=11, SO=10, S1=9, S2=10, SL=11, LRB=5, SR=1, M16=1),
 }
+# Models scored on the same held-out windows (SCORE_SHAPE tokens x sequences, from the same text) so the schedule
+# can require each to beat the one before (protocol.BEAT_PREVIOUS).
+SCORE_SHAPE = {"slm-1": (512, 4), "ai-2": (512, 4), "ai-3": (512, 4)}
 CHUNK = 1024                           # longest float32 dot product (exact: 1024 * 127 * 127 < 2^24)
 # old names, for byte-v1
 CTX, EMB, HID = 8, 64, 512
@@ -107,7 +126,7 @@ class Model:
     def __init__(self, seed, arch="byte-v1"):
         def init(name, shape, amp):
             r = splitmix(seed_from(seed, name), int(np.prod(shape)))
-            return ((r % np.uint64(2 * amp + 1)).astype(np.int64) - amp).reshape(shape) << MASTER
+            return (((r % np.uint64(2 * amp + 1)).astype(np.int64) - amp).reshape(shape) << MASTER).astype(_mdt(arch))
         self.arch = arch
         self.m = {k: init(k, shape, init_amp(arch, k)) for k, shape in shapes(arch)}
 
@@ -252,6 +271,12 @@ PIECE = 64 << 20                       # pieced checkpoints travel as files of a
 WHOLE_MAX = 100 << 20                  # checkpoints up to this size (all models through tok-t1) are one file
 
 
+def _mdt(arch):
+    """In-memory master type: transformers clip masters to +-127 << MASTER, so int32 holds them (half the RAM);
+    byte models keep int64. The values, and so every fingerprint, are the same either way."""
+    return np.int32 if ARCHS[arch].get("KIND") == "tf" else np.int64
+
+
 def _dtype(arch):
     return "<i2" if ARCHS[arch].get("M16") else "<i4"
 
@@ -305,7 +330,7 @@ def from_bytes(data):
         assert data[off:off + len(k)] == k.encode(), "not a checkpoint"
         off += len(k)
         n = int(np.prod(shape)) * int(dt[-1])
-        m.m[k] = np.frombuffer(data[off:off + n], dtype=dt).astype(np.int64).reshape(shape)
+        m.m[k] = np.frombuffer(data[off:off + n], dtype=dt).astype(_mdt(arch)).reshape(shape)
         off += n
     assert off == len(data), "not a checkpoint"
     return m
@@ -337,7 +362,7 @@ def load(path):
         names = set(z.files)
         arch = next(a for a in ARCHS if {k for k, _ in shapes(a)} == names)
         m = Model.__new__(Model)
-        m.arch, m.m = arch, {k: z[k].astype(np.int64) for k in names}
+        m.arch, m.m = arch, {k: z[k].astype(_mdt(arch)) for k in names}
     return m
 
 
@@ -497,7 +522,7 @@ class _W:
 
     def __call__(self, name):
         if name not in self.c:
-            self.c[name] = self.model.w(name)
+            self.c[name] = self.model.w(name).astype(np.int8)     # int8 keeps a big model's view small
         return self.c[name]
 
 
@@ -509,7 +534,7 @@ def tf_forward(model, backend, tok, keep=False, W=None):
     D, H = a["D"], a["H"]
     dh = D // H
     causal = np.tril(np.ones((T, T), dtype=bool))
-    r = W("E")[tok] + W("P")[:T][None]                   # residual stream [B, T, D], int
+    r = W("E")[tok].astype(np.int64) + W("P")[:T][None]                   # residual stream [B, T, D], int
     saved = []
     for i in range(a["L"]):
         x, sx = nrm(r)
@@ -530,8 +555,10 @@ def tf_forward(model, backend, tok, keep=False, W=None):
         h = np.clip(sh(mm(backend, y2, W(f"L{i}.W1")), a["S1"]), 0, 127)
         r = r + sh(mm(backend, h, W(f"L{i}.W2")), a["S2"]).reshape(B, T, D)
         if keep:
-            saved.append(dict(x2=x2, sx=sx, q=q, sq=sq, k=k, sk=sk, v=v, sv=sv, p=p, p8=p8, o=o, o8=o8,
-                              y2=y2, sy=sy, h=h))
+            i8 = np.int8                                     # compact copies: same values, less memory
+            saved.append(dict(x2=x2.astype(i8), sx=sx, q=q.astype(i8), sq=sq, k=k.astype(i8), sk=sk,
+                              v=v.astype(i8), sv=sv, p=p.astype(np.uint16), p8=p8.astype(i8),
+                              olive=np.abs(o) < 127, o8=o8.astype(i8), y2=y2.astype(i8), sy=sy, h=h.astype(i8)))
     f, sf = nrm(r)
     f2 = f.reshape(B * T, D)
     z = sh(mm(backend, f2, W("Wout")), a["SL"])                 # [B*T, V]
@@ -545,7 +572,17 @@ def _update(model, name, G, lrb):
     G = sh(G, int(bitlen(int(np.abs(G).max()))) - 30)
     mean = int(np.abs(G).sum()) // G.size
     U = np.clip(sh(G, int(mean).bit_length() - lrb), -(8 << lrb), 8 << lrb)
-    model.m[name] = np.clip(model.m[name] - U, -(127 << MASTER), 127 << MASTER)
+    model.m[name] = np.clip(model.m[name] - U, -(127 << MASTER), 127 << MASTER).astype(_mdt(model.arch))
+
+
+class _Apply:
+    """grads[name] = G updates weight name right away (updates are independent of each other, and the backward pass
+    only reads the int8 view taken before any update, so this equals updating them all at the end)."""
+    def __init__(self, model, lrb):
+        self.model, self.lrb = model, lrb
+
+    def __setitem__(self, name, G):
+        _update(self.model, name, G, self.lrb)
 
 
 def tf_step(model, backend, data, seed, n, lr_extra=0):
@@ -566,14 +603,14 @@ def tf_step(model, backend, data, seed, n, lr_extra=0):
     rows = np.arange(B * T)
     tgt = target.reshape(-1)
     g[rows, tgt] -= 1 << 15                                            # d loss / d logits (any common scale)
-    grads = {}
+    grads = _Apply(model, a["LRB"] - lr_extra)       # each weight is updated as soon as its gradient is known
     d8, s = q8(g, k())
     grads["Wout"] = mm(backend, f2.T, d8)
     df = mm(backend, d8, W("Wout").T)                            # exponent s - SL
     G, e = rows_back(df.reshape(B, T, D), sf)
     dr = fit((G, e + s - a["SL"]))
     for i in reversed(range(a["L"])):
-        c = saved[i]
+        c = saved.pop()                                                # layer i; freed once done
         # MLP: r += (relu(y W1 >> S1) W2) >> S2
         d8, s = q8(dr[0], k())
         d8 = d8.reshape(B * T, D)
@@ -591,7 +628,7 @@ def tf_step(model, backend, data, seed, n, lr_extra=0):
         es = dr[1] + s - a["SO"]
         grads[f"L{i}.Wo"] = mm(backend, c["o8"].T, d8)
         do = mm(backend, d8, W(f"L{i}.Wo").T).reshape(B, T, H, dh).transpose(0, 2, 1, 3)
-        do = do * (np.abs(c["o"]) < 127)
+        do = do * c["olive"]
         do8, so = q8(do, k())
         eo = es + so - 7                                               # exponent of do8 as d(p8 v)
         dp8 = _BMM.run(backend, do8, c["v"].transpose(0, 1, 3, 2))    # [B, H, T, T]
@@ -620,11 +657,9 @@ def tf_step(model, backend, data, seed, n, lr_extra=0):
     dE = np.zeros(model.m["E"].shape, dtype=np.int64)
     np.add.at(dE, tok.reshape(-1), G)
     grads["E"] = dE
-    grads["P"] = np.zeros(model.m["P"].shape, dtype=np.int64)
-    grads["P"][:T] = dr[0].sum(axis=0)
-    lrb = a["LRB"] - lr_extra
-    for name in sorted(grads):
-        _update(model, name, grads[name], lrb)
+    dP = np.zeros(model.m["P"].shape, dtype=np.int64)
+    dP[:T] = dr[0].sum(axis=0)
+    grads["P"] = dP
     pt = p[rows, tgt]
     return float(np.mean(-np.log2(np.maximum(pt, 1) / (1 << 15))))
 
@@ -632,6 +667,8 @@ def tf_step(model, backend, data, seed, n, lr_extra=0):
 def tf_score(model, backend, data, seed, batches):
     """Exact held-out score: sum of the integer probability (2^15 scale) of the right next token at every position."""
     a = ARCHS[model.arch]
+    if model.arch in SCORE_SHAPE:   # the same windows for every model that must beat the one before
+        a = dict(a, CTX=SCORE_SHAPE[model.arch][0], B=SCORE_SHAPE[model.arch][1])
     total = 0
     for n in range(batches):
         tok, target = tf_batch(data, seed, n, a)
@@ -735,6 +772,34 @@ CORPORA = {   # name -> (file, sha256); frozen: every trainer must have exactly 
     "ft-v1": ("corpus-ft-v1.txt", "14a159713d8c76d059a1c52b66f963da183cdfea19164b36c55765092143733d"),   # fine-tune text: Shbeeb Chain's own docs (MIT)
     "v2": ("corpus-v2.txt", "cc66ce54eed83c2ebd02299d0de6b84c4b08b7813805eead179c213d89ffd188"),   # Bitcoin Core 32.1 C++ source (MIT); make_corpus_v2.py rebuilds it
     "v3": ("corpus-v3.txt", "437381d9c95a852542fb9c2f8146ec6574c54b68533cae1c07b79f16c41b25b5"),   # 40 public-domain books + Python 3.14 stdlib (PSF); make_corpus_v3.py
+    # After tok-t3 (make_corpus_v4.py builds these from pinned downloads; only corpus-shbeeb-v1.txt is in git, the
+    # rest come from peers like checkpoints)
+    "shbeeb-v1": ("corpus-shbeeb-v1.txt", "b8ba7c20ab4e823fbc58710862914e7a38214a47a031de3de665fe177c47631c"),   # Shbeeb docs + Q&A (MIT)
+    "talk-v1": ("corpus-talk-v1.txt", "1445f4310320fb92ed3e9948fdec41b5c293afc22aaac4a91fd1957a3936cc9c"),   # oasst2 (Apache-2.0) + Dolly 15k (CC BY-SA 3.0)
+    "wiki-v1": ("corpus-wiki-v1.txt", "9a521f1505d8ce716bd35220c6be37880def948569fe661657c8830471448c4a"),   # Simple English Wikipedia (CC BY-SA 3.0)
+    "ai-v1": ("corpus-ai-v1.txt", "fa17f5a5a5b467bc311c3b4d2adb5d3146dcdf97152cc872f4ea1d5d0647309b"),   # arXiv AI/ML/NLP abstracts (CC0)
+    "crypto-v1": ("corpus-crypto-v1.txt", "54d01e1615e3aa3258875092d9de6ca94b5bc902bf963871b7b9c1ac35d6cedc"),   # Ethereum EIPs/ERCs (CC0) + Wikipedia
+    "retail-v1": ("corpus-retail-v1.txt", "27efa07ecbdc3781e8305498aece75c0f9c1ac34b1caeba9a3af3f35872bf9bf"),   # Wikipedia (CC BY-SA 3.0)
+    "science-v1": ("corpus-science-v1.txt", "0067eea79b1c24ea722ee7b1b042f953e7ef77eacc1228293762d97b773b41fd"),
+    "math-v1": ("corpus-math-v1.txt", "469e01f71b9438a4d5a45d763be62d31bc9861b32a986fdd0041017301f6ae48"),
+    "finance-v1": ("corpus-finance-v1.txt", "409ddcd191479433c33d8815122c251d1c850eacfde5663a82e672256297223e"),
+    "history-v1": ("corpus-history-v1.txt", "5f9e779d7dceb6cab107c404873d17b1e92c83094bb969fc16fbda9321ba4c0c"),
+}
+# Mixed texts (phase data "mix:<name>"): (corpus, times) in order, as word tokens. Training windows come from the
+# training parts laid end to end (a text listed n times is n times as likely); the held-out text is each corpus's
+# held-out part once. Shbeeb SLM, AI 2 and AI 3 all train on MIXES["talk"], so they are scored on the same held-out
+# text, in the same windows (SCORE_SHAPE): that is what lets AI 2 and AI 3 be required to beat the model before.
+_SUBJ = [("talk-v1", 1), ("shbeeb-v1", 20)]   # what each subject is mixed with: about half conversations
+MIXES = {
+    "talk": [("talk-v1", 2), ("shbeeb-v1", 100), ("wiki-v1", 1), ("v3", 1)],
+    "AI": [("ai-v1", 1)] + _SUBJ, "Crypto": [("crypto-v1", 3), ("shbeeb-v1", 30)] + _SUBJ,
+    "Retail": [("retail-v1", 30)] + _SUBJ, "Code": [("v2", 7), ("v3", 1)] + _SUBJ,
+    "Science": [("science-v1", 10)] + _SUBJ, "Math": [("math-v1", 24)] + _SUBJ,
+    "Finance": [("finance-v1", 34)] + _SUBJ, "History": [("history-v1", 3)] + _SUBJ,
+    # from block 20,000,000 (protocol.forever): every text, conversations twice
+    "forever": [("talk-v1", 2), ("shbeeb-v1", 50), ("wiki-v1", 1), ("v3", 1), ("v2", 1), ("ai-v1", 1),
+                ("crypto-v1", 1), ("retail-v1", 1), ("science-v1", 1), ("math-v1", 1), ("finance-v1", 1),
+                ("history-v1", 1)],
 }
 # The automatic schedule (protocol.STAGES): phase -> (corpus, extra learning-rate shift).
 # An entry's optional third item is a tokenizer: the text is trained on as word tokens (transformer models).
@@ -742,9 +807,13 @@ PHASES = [("v1", 0), ("ft-v1", 1),       # byte-v1: pretrain; then fine-tune at 
           ("v2", 0), ("ft-v1", 1),       # byte-v2: the same, on the bigger text
           ("v3", 0), ("v3", 0), ("v3", 0),   # the model ladder: byte-v3, byte-v4, byte-v5 on books + code
           ("v3", 0, "tok-v1"),           # tok-t1: the first transformer, on the same text as word tokens
-          ("v3", 0, "tok-v1")]           # tok-t2: ~126M weights, the same text and tokens
-# After the ladder the last model trains forever (protocol.CONTINUAL): phase PHASES + k uses CONTINUAL[k % len].
-CONTINUAL = [("v3", 1, "tok-v1"), ("v2", 1, "tok-v1")]
+          ("v3", 0, "tok-v1"),           # tok-t2: ~126M weights, the same text and tokens
+          ("v3", 0, "tok-v1"),           # tok-t3: ~319M weights, the last pretrained model
+          ("mix:talk", 0, "tok-v1"),     # Shbeeb SLM
+          ("mix:talk", 0, "tok-v1"),     # Shbeeb AI 2
+          ("mix:talk", 0, "tok-v1")]     # Shbeeb AI 3
+# Phases PHASES + k (protocol.CONTINUAL): Shbeeb AI <subject>, protocol.SUBJECTS[k % len], at half the learning
+# rate; from protocol.forever on, MIXES["forever"].
 
 
 def load_corpus(name="v1", path=None):
@@ -758,23 +827,45 @@ def load_corpus(name="v1", path=None):
     return np.frombuffer(data, dtype=np.uint8).astype(np.int64)
 
 
-def phase_spec(phase):
-    """(data name, extra learning-rate shift) a schedule phase trains with. The data name is a CORPORA name, or
-    "corpus+tokenizer" for word-token phases (corpus_of gives the text)."""
-    e = PHASES[phase] if phase < len(PHASES) else CONTINUAL[(phase - len(PHASES)) % len(CONTINUAL)]
+def phase_spec(phase, forever=False):
+    """(data name, extra learning-rate shift) a schedule phase trains with. The data name is a CORPORA name,
+    "corpus+tokenizer" for word-token phases, or "mix:<MIXES name>+tokenizer" (texts_of gives the texts).
+    forever: the round is at or past protocol.forever's height."""
+    import protocol
+    if forever:
+        e = ("mix:forever", 1, "tok-v1")
+    elif phase < len(PHASES):
+        e = PHASES[phase]
+    else:
+        e = ("mix:" + protocol.SUBJECTS[(phase - len(PHASES)) % len(protocol.SUBJECTS)], 1, "tok-v1")
     return (e[0] + "+" + e[2] if len(e) > 2 else e[0]), e[1]
 
 
+def texts_of(name):
+    """The CORPORA texts behind a phase_spec data name."""
+    c = name.partition("+")[0]
+    return list(dict.fromkeys(x for x, _ in MIXES[c[4:]])) if c.startswith("mix:") else [c]
+
+
 def corpus_of(name):
-    """The CORPORA text behind a phase_spec data name."""
+    """The CORPORA text behind a single-text phase_spec data name."""
     return name.partition("+")[0]
 
 
-def phase_data(phase, path=None, tok_path=None):
-    """(train data, held-out data, extra learning-rate shift) for a schedule phase. path: where its text is;
-    tok_path: where the tokenizer's source text is (word-token phases)."""
-    name, lr_extra = phase_spec(phase)
+def phase_data(phase, path=None, tok_path=None, forever=False):
+    """(train data, held-out data, extra learning-rate shift) for a schedule phase. path: where its text is (or a
+    function corpus -> path, for mixes); tok_path: where the tokenizer's source text is (word-token phases)."""
+    name, lr_extra = phase_spec(phase, forever)
     corpus, _, tok = name.partition("+")
+    if corpus.startswith("mix:"):
+        where = path if callable(path) else (lambda c: None)
+        train, held = [], []
+        for c, times in MIXES[corpus[4:]]:
+            tr, he = split_corpus(load_tokens(c, tok, where(c), tok_path).astype(np.int32))
+            train += [tr] * times
+            held.append(he)
+        return np.concatenate(train), np.concatenate(held), lr_extra
+    path = path(corpus) if callable(path) else path
     data = load_tokens(corpus, tok, path, tok_path) if tok else load_corpus(corpus, path)
     train, held = split_corpus(data)
     return train, held, lr_extra

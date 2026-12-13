@@ -60,12 +60,25 @@ in a row without progress. Then the next round starts the next phase from the la
   phase 8  pretrain  tok-t2 (~126M weights, 256 tokens of context, GPT-2 small size), the same text and tokens.
                      Its rounds are shorter in steps (SLICE2 steps per slice instead of SLICE; a step is ~13x the
                      work), and its checkpoints travel as pieces (ptrain.index_bytes)
-  phase 9+ continual tok-t2 keeps training forever, cycling ptrain.CONTINUAL texts at half the learning rate
-           (a phase still ends on a plateau; the next one moves to the next text). The schedule never parks again.
+  phase 9  pretrain  tok-t3 (~319M weights, 512 tokens of context, GPT-2 medium's body), the last model the network
+                     pretrains, the same text and tokens; SLICE3 steps per slice (a step is ~2.5x tok-t2's)
+  After tok-t3 (DESIGN.md "After tok-t3"; no inference, the network only trains), on ptrain.MIXES texts:
+  phase 10 Shbeeb SLM  slm-1 (~126M weights, 512 tokens of context), from fresh weights, on conversations, Shbeeb
+                     Coin/Pool/AI text and general text. It can't end before FLOOR accepted commits (100 tokens
+                     per weight on main: far past Chinchilla's 20)
+  phase 11 Shbeeb AI 2 ai-2 (~320M, 1,024 tokens), fresh weights, the same text; can't end until its best score
+                     beats the SLM's (BEAT_PREVIOUS: all three are scored on the same held-out windows)
+  phase 12 Shbeeb AI 3 ai-3 (~573M, 1,024 tokens), fresh weights; can't end until it beats AI 2
+  phase 13 and up (CONTINUAL): Shbeeb AI <subject>, SUBJECTS in turn and then again ("Shbeeb AI Crypto 2"), each
+                     fine-tuning the model before (ai-3's weights carry over) on that subject's text mixed with the
+                     conversations, at half the learning rate.
+  From height PARAMS[...]["FOREVER"] (block 20,000,000 on main and testnet) no phase ever ends again: the model
+  keeps training forever, on every text in turn (ptrain.FOREVER).
 Phases 2 and 3 exist only for rounds starting at or after PARAMS[...]["MODEL2"] (the byte-v2 upgrade), phases 4-6
-only from PARAMS[...]["LADDER"], phase 7 only from PARAMS[...]["TRANSFORMER"], phase 8 and up only from
-PARAMS[...]["TOKT2"]. A network that gets to a phase before its upgrade waits there like "complete"
-(no commits count, nothing is paid) until the activation height.
+only from PARAMS[...]["LADDER"], phase 7 only from PARAMS[...]["TRANSFORMER"], phase 8 only from
+PARAMS[...]["TOKT2"], phase 9 only from PARAMS[...]["TOKT3"], phases 10 and up only from PARAMS[...]["SLM"]. A
+network that gets to a phase before its upgrade waits there like "complete" (no commits count, nothing is paid)
+until the activation height.
 When the schedule moves to a phase that trains a different model, the next round starts from that model's fresh
 weights (Model(MODEL_SEEDS[model], model)) instead of the last model.
 """
@@ -85,46 +98,73 @@ COIN = 100_000_000
 NEVER = 1 << 31                 # activation height not set yet
 PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
+                     TOKT3=7200, SLICE3=2,
+                     SLM=NEVER, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
-                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6),
+                     V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
+                     TOKT3=7200, SLICE3=2,
+                     SLM=NEVER, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
-                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2),
+                     V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
+                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
-    # trainingtransformer@N, trainingtokt2@N
+    # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N
+    # FLOOR (accepted commits before Shbeeb SLM's phase may end): main = 100 tokens per weight x 126,222,336
+    # weights / 122,880 tokens a commit = 102,720 exactly; regtest 3.
 }
 # index = phase; ptrain.PHASES says how to train each. Frozen: append only, as a coordinated upgrade.
 STAGES = [("byte-v1", "pretrain"), ("byte-v1", "finetune"), ("byte-v2", "pretrain"), ("byte-v2", "finetune"),
           ("byte-v3", "pretrain"), ("byte-v4", "pretrain"), ("byte-v5", "pretrain"), ("tok-t1", "pretrain"),
-          ("tok-t2", "pretrain")]
-CONTINUAL = len(STAGES)         # first never-ending phase: the last model keeps training (ptrain.CONTINUAL texts)
-UNLIMITED = 1 << 30             # stages_for once the ladder is active: every phase may train
+          ("tok-t2", "pretrain"), ("tok-t3", "pretrain"), ("slm-1", "talk"), ("ai-2", "talk"), ("ai-3", "talk")]
+TITLES = {10: "Shbeeb SLM", 11: "Shbeeb AI 2", 12: "Shbeeb AI 3"}   # display names of the phases after tok-t3
+BEAT_PREVIOUS = {11, 12}        # phases that can't end until their best score beats the phase before's (prev_best)
+FLOOR_PHASES = {10}             # phases that can't end before PARAMS FLOOR accepted commits (work)
+SUBJECTS = ["AI", "Crypto", "Retail", "Code", "Science", "Math", "Finance", "History"]   # phases CONTINUAL + k
+CONTINUAL = len(STAGES)         # first subject phase: the last model (ai-3) keeps training, a subject at a time
+UNLIMITED = 1 << 30             # stages_for value meaning every phase may train (not used since tok-t3)
 MODEL_SEEDS = {"byte-v1": "shbeeb-model-v1", "byte-v2": "shbeeb-model-v2", "byte-v3": "shbeeb-model-v3",
                "byte-v4": "shbeeb-model-v4", "byte-v5": "shbeeb-model-v5", "tok-t1": "shbeeb-model-t1",
-               "tok-t2": "shbeeb-model-t2"}   # fresh weights of each model
+               "tok-t2": "shbeeb-model-t2", "tok-t3": "shbeeb-model-t3", "slm-1": "shbeeb-model-slm1",
+               "ai-2": "shbeeb-model-ai2", "ai-3": "shbeeb-model-ai3"}   # fresh weights of each model
+# Fingerprints of the big models' fresh weights (tables_test.py recomputes them; computing ai-3's takes ~40 s and
+# ~5 GB, so nobody should have to just to recognise a fingerprint).
+INIT_FPS = {"slm-1": "5ff03f5f9fc4e0309ff7f126ef394eb05ea6bc9257ef0001d0cd99a03d449b35",
+            "ai-2": "dd977184c6fa9b9d2922dc2463fba7b9ab59c36376a13abe43bdc9e531f0a92f",
+            "ai-3": "3c9ca0ff319da6fa9e3f0339e08c9423918ae82b16087a3724601a0b26af9e3b"}
 SCORE_CAP = 1 << 40             # scores above this count as this in the schedule math (keeps it in 64 bits)
-START_STATE = {"phase": 0, "nscored": 0, "best": 0, "since": 0}
+START_STATE = {"phase": 0, "nscored": 0, "best": 0, "since": 0, "work": 0, "prev_best": 0}
+# work: accepted commits in this phase so far; prev_best: the best score of the phase before (0 for phase 0)
 
 
 def phase_name(phase):
     if phase >= CONTINUAL:
-        return f"{STAGES[-1][0]} continual {phase - CONTINUAL + 1}"
+        k, n = (phase - CONTINUAL) % len(SUBJECTS), (phase - CONTINUAL) // len(SUBJECTS) + 1
+        return f"Shbeeb AI {SUBJECTS[k]}" + (f" {n}" if n > 1 else "")
+    if phase in TITLES:
+        return TITLES[phase]
     return f"{STAGES[phase][0]} {STAGES[phase][1]}"
 
 
 def stages_for(e, p):
     """How many phases round e may train (the rest wait for their upgrade's activation height)."""
     h = e * p["L"]
-    return (UNLIMITED if h >= p["TOKT2"] else 8 if h >= p["TRANSFORMER"] else 7 if h >= p["LADDER"]
-            else 4 if h >= p["MODEL2"] else 2)
+    return (UNLIMITED if h >= p["SLM"] else 10 if h >= p["TOKT3"] else 9 if h >= p["TOKT2"] else 8 if h >= p["TRANSFORMER"]
+            else 7 if h >= p["LADDER"] else 4 if h >= p["MODEL2"] else 2)
 
 
-BIG_MODELS = ("tok-t2",)         # models whose slices are SLICE2 steps long
+def forever(e, p):
+    """From height FOREVER on no phase ends: the model trains forever on every text (ptrain.FOREVER)."""
+    return e * p["L"] >= p["FOREVER"]
+
+
+BIG_MODELS = {"tok-t2": "SLICE2", "tok-t3": "SLICE3", "slm-1": "SLICE2", "ai-2": "SLICE3",
+              "ai-3": "SLICE4"}   # models with shorter slices: model -> PARAMS key
 
 
 def slice_len(phase, p):
     """Steps per slice in a phase (a round is nslices slices; nslices never changes)."""
-    return p["SLICE2"] if model_of(phase) in BIG_MODELS else p["SLICE"]
+    return p[BIG_MODELS[model_of(phase)]] if model_of(phase) in BIG_MODELS else p["SLICE"]
 
 
 def merges(e, p):
@@ -143,26 +183,32 @@ def model_of(phase):
     return STAGES[min(phase, CONTINUAL - 1)][0]
 
 
-def advance(state, round_score, p, nstages=UNLIMITED):
-    """State after a round that ran in state["phase"] with nstages phases available. round_score is None if nothing
-    was accepted."""
+def advance(state, round_score, p, nstages=UNLIMITED, naccepted=1, e=0):
+    """State after round e that ran in state["phase"] with nstages phases available. round_score is None if nothing
+    was accepted; naccepted: how many commits were accepted."""
+    state = dict(START_STATE, **state)
     if state["phase"] >= nstages or round_score is None:
-        return dict(state)
+        return state
     s = min(round_score, SCORE_CAP)
-    st = dict(state, nscored=state["nscored"] + 1)
+    st = dict(state, nscored=state["nscored"] + 1, work=min(state["work"] + naccepted, SCORE_CAP))
     if s * p["GAIN"] > st["best"] * (p["GAIN"] + 1):
         st["best"], st["since"] = s, 0
     else:
         st["since"] += 1
-    if st["nscored"] >= p["MIN"] and st["since"] >= p["PATIENCE"]:
-        st = dict(START_STATE, phase=st["phase"] + 1)
+    ph = st["phase"]
+    if (st["nscored"] >= p["MIN"] and st["since"] >= p["PATIENCE"] and not forever(e, p)
+            and (ph not in FLOOR_PHASES or st["work"] >= p["FLOOR"])
+            and (ph not in BEAT_PREVIOUS or st["best"] > st["prev_best"])):
+        st = dict(START_STATE, phase=ph + 1, prev_best=st["best"])
     return st
 GENESIS_MODEL_SEED = MODEL_SEEDS["byte-v1"]
 _init_fps = {}
 
 
-def init_fp(model):
-    """Fingerprint of a model's fresh weights (the start of its first phase)."""
+def init_fp(model, compute=False):
+    """Fingerprint of a model's fresh weights (the start of its first phase). compute: build them (tables_test)."""
+    if not compute and model in INIT_FPS:
+        return INIT_FPS[model]
     if model not in _init_fps:
         import ptrain
         _init_fps[model] = ptrain.Model(MODEL_SEEDS[model], model).fingerprint()
@@ -512,7 +558,7 @@ class Ledger:
         else:
             canonical = commits[best]["fps"][-1] if best else base
             round_score = score[best] if best else None
-        state = advance(start, round_score, self.p, stages_for(e, self.p))
+        state = advance(start, round_score, self.p, stages_for(e, self.p), len(accepted) if merges(e, self.p) else 1, e)
         if state["phase"] != start["phase"] and model_of(state["phase"]) != model_of(start["phase"]):
             canonical = init_fp(model_of(state["phase"]))     # next phase trains another model: start it fresh
             merged = []

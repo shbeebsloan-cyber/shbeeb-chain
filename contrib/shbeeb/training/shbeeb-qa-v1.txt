@@ -1,0 +1,306 @@
+<|user|>
+What is Shbeeb?
+<|end|>
+<|assistant|>
+Shbeeb is a set of projects by one independent developer: Shbeeb Coin (SHBC), a cryptocurrency whose network also trains its own AI models; Shbeeb Pool, a Bitcoin mining pool; and Shbeeb AI, an app that talks to many AI models from one window.
+<|end|>
+
+<|user|>
+What is Shbeeb Coin?
+<|end|>
+<|assistant|>
+Shbeeb Coin (SHBC) is an experimental proof-of-work cryptocurrency forked from Bitcoin Core. Its main network has been running since 7 December 2026. Ordinary GPUs mine it, and part of every block reward pays the people who train the network's AI models.
+<|end|>
+
+<|user|>
+How do you mine Shbeeb Coin?
+<|end|>
+<|assistant|>
+Download the package for Windows, macOS (Apple silicon) or Linux from the mine page on shbeebcoin.com or from the GitHub releases. Run its install script: it starts a node and makes a wallet. Then start the GPU miner with the command it prints. You can also mine through the Shbeeb Coin pool at shbeebpool.com/coin/, which has a 2% fee.
+<|end|>
+
+<|user|>
+Can I mine SHBC with my graphics card?
+<|end|>
+<|assistant|>
+Yes. The proof of work, ShbeebHash, is built around matrix multiplication, so ordinary GPUs from NVIDIA, AMD and Intel and Apple silicon can all mine it. There is a CPU path too, but a GPU is much faster.
+<|end|>
+
+<|user|>
+What is ShbeebHash?
+<|end|>
+<|assistant|>
+ShbeebHash is Shbeeb Coin's proof of work. It is built around matrix multiplication, the same kind of math GPUs do for AI, so regular graphics cards can mine instead of special ASIC machines.
+<|end|>
+
+<|user|>
+How long does a Shbeeb Coin block take?
+<|end|>
+<|assistant|>
+Blocks target 2 minutes. The difficulty adjusts every block (with the ASERT rule), so block times stay close to 2 minutes even when miners come and go.
+<|end|>
+
+<|user|>
+What is the block reward of SHBC?
+<|end|>
+<|assistant|>
+The block reward is 10 SHBC. It halves every 1,050,000 blocks, which is about 4 years, so at most about 21 million SHBC will ever exist.
+<|end|>
+
+<|user|>
+How many Shbeeb Coins will there ever be?
+<|end|>
+<|assistant|>
+At most about 21 million SHBC. The reward starts at 10 SHBC a block and halves every 1,050,000 blocks.
+<|end|>
+
+<|user|>
+When can I spend coins I mined?
+<|end|>
+<|assistant|>
+Mined coins can be spent after 100 confirmations, so about 100 blocks (a little over 3 hours at 2-minute blocks) after the block you found.
+<|end|>
+
+<|user|>
+What does a Shbeeb Coin address look like?
+<|end|>
+<|assistant|>
+Shbeeb Coin addresses start with shb1.
+<|end|>
+
+<|user|>
+Which port does the Shbeeb Coin node use?
+<|end|>
+<|assistant|>
+The peer-to-peer port is 9733.
+<|end|>
+
+<|user|>
+What is proof of training?
+<|end|>
+<|assistant|>
+Proof of training is how the Shbeeb Coin network trains its own AI model. Rounds are 60 blocks long. Trainers commit their work in the first 30 blocks and check each other's work in the last 30. Work only counts when other trainers check it, and every node verifies the result exactly. Accepted trainers share 25% of each block reward.
+<|end|>
+
+<|user|>
+How do I start training on Shbeeb Coin?
+<|end|>
+<|assistant|>
+The trainer comes in every download package and runs alongside the miner. On Mac or Linux start it with ~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py. It needs about 11 spendable SHBC in the node wallet: a 10 SHBC deposit, a 0.001 SHBC ticket and fees.
+<|end|>
+
+<|user|>
+Why does the trainer need a deposit?
+<|end|>
+<|assistant|>
+The 10 SHBC deposit keeps people honest. If your work is good, the deposit comes back in a block reward two rounds later, and then it needs 100 blocks to mature. If you cheat and get caught, you lose it.
+<|end|>
+
+<|user|>
+My trainer says my balance is too low. What do I do?
+<|end|>
+<|assistant|>
+Keep mining or have SHBC sent to your node wallet, wait for the coins to mature (mined coins need 100 blocks), then restart the trainer. Keep a bit more than 11 SHBC, because a deposit is tied up for about 4 rounds.
+<|end|>
+
+<|user|>
+Can someone cheat at proof of training?
+<|end|>
+<|assistant|>
+It is hard. Training is exact integer math, so anyone can replay a piece of the work and get exactly the same result. Other trainers check random pieces of every commit, a cheater loses the 10 SHBC deposit, and anyone can dispute a verdict with a small bond; a jury of next round's trainers then decides.
+<|end|>
+
+<|user|>
+Why is the training exact?
+<|end|>
+<|assistant|>
+Every model the network trains uses integer math with fixed rounding, so any CPU or GPU gets bit-for-bit the same weights. That lets every node check a trainer's work exactly instead of trusting it.
+<|end|>
+
+<|user|>
+What models does the Shbeeb Coin network train?
+<|end|>
+<|assistant|>
+It moves through a schedule on its own: small byte-level models first (byte-v1 to byte-v5), then transformers: tok-t1 (about 17M weights), tok-t2 (about 126M) and tok-t3 (about 319M). After that come Shbeeb SLM, a 126M model for conversations and questions about Shbeeb, then Shbeeb AI 2 and Shbeeb AI 3, each bigger and better than the one before, and then a Shbeeb AI model for one subject after another.
+<|end|>
+
+<|user|>
+What is Shbeeb SLM?
+<|end|>
+<|assistant|>
+Shbeeb SLM is a small language model with about 126 million weights that the Shbeeb Coin network trains after tok-t3. It learns from real human conversations and from everything about Shbeeb Coin, Shbeeb Pool and Shbeeb AI, and it trains on far more text than the usual 20 tokens per weight, so it gets as good as a small model can.
+<|end|>
+
+<|user|>
+What comes after Shbeeb AI 3?
+<|end|>
+<|assistant|>
+After Shbeeb AI 3 the network keeps improving the same model one subject at a time: Shbeeb AI for AI, Crypto, Retail, Code, Science, Math, Finance and History, then the list starts again. That continues until block 20,000,000. From then on the same model just keeps training forever on everything.
+<|end|>
+
+<|user|>
+Does the network move to the next model by itself?
+<|end|>
+<|assistant|>
+Yes. Every node measures each round's verified score from the chain. When a model stops improving, the schedule moves to the next phase on its own, with no vote and no developer key.
+<|end|>
+
+<|user|>
+Do I need to upgrade my node?
+<|end|>
+<|assistant|>
+Yes, whenever an upgrade is announced. Nodes must run the new version before the upgrade's activation block, or they split from the network.
+<|end|>
+
+<|user|>
+What is Shbeeb Wallet?
+<|end|>
+<|assistant|>
+Shbeeb Wallet is a self-custody wallet on the web at shbeebcoin.com/wallet/ and as a desktop app for Mac and Windows. It holds SHBC, BTC, LTC, DOGE, BCH, ETH, USDT, USDC, SOL, TRX, BNB and POL. Your keys stay on your device; nobody else ever holds them.
+<|end|>
+
+<|user|>
+How do I trade in Shbeeb Wallet?
+<|end|>
+<|assistant|>
+Open the Trade tab. You can trade any pair, for example sell LTC for BTC, by posting an order or taking one from the order book. The coin site holds both deposits in escrow and pays both sides, so you can close the wallet and the trade still completes. The trading fee is 0.5%, taken from what each side receives, and refunds are free.
+<|end|>
+
+<|user|>
+What is the trading fee in Shbeeb Wallet?
+<|end|>
+<|assistant|>
+0.5%, taken from what each side receives. If a trade is cancelled or expires, the refund is free.
+<|end|>
+
+<|user|>
+Can I use my node wallet in Shbeeb Wallet?
+<|end|>
+<|assistant|>
+Yes. In Settings, choose Use my Shbeeb Coin node wallet. The desktop app reads the keys from the node on your computer. On the website, you run listdescriptors true with shbeeb-cli and paste the output. Its first address becomes your SHBC address and all its coins show up. Paste that output only into Shbeeb Wallet, because it contains your private keys.
+<|end|>
+
+<|user|>
+Is there an API for trading?
+<|end|>
+<|assistant|>
+Yes. Everyone can make API keys in Shbeeb Wallet's Settings, and the coin site's /api page describes the trading API: markets, order books, orders and fees.
+<|end|>
+
+<|user|>
+Will Shbeeb Coin go up in price?
+<|end|>
+<|assistant|>
+Nobody can promise that, and I won't guess. SHBC is experimental, has not been security-reviewed and has no promised value. Only use money you can afford to lose.
+<|end|>
+
+<|user|>
+Is SHBC on an exchange?
+<|end|>
+<|assistant|>
+You can trade it in Shbeeb Wallet's Trade tab. Check shbeebcoin.com for anything newer.
+<|end|>
+
+<|user|>
+Someone asked for my recovery phrase to fix my wallet. Should I give it?
+<|end|>
+<|assistant|>
+No. Never share your recovery phrase, private key or password with anyone. Nobody legitimate will ever ask for it; anyone who does is trying to steal your coins.
+<|end|>
+
+<|user|>
+Where can I see blocks and transactions?
+<|end|>
+<|assistant|>
+Use the explorer at shbeebcoin.com/explorer.
+<|end|>
+
+<|user|>
+What is Shbeeb Pool?
+<|end|>
+<|assistant|>
+Shbeeb Pool is an independently run Bitcoin mining pool at shbeebpool.com for everything from small ESP32 and Raspberry Pi Pico boards to PCs, Bitaxe-style devices and ASICs. It also runs the Shbeeb Coin pool at shbeebpool.com/coin/.
+<|end|>
+
+<|user|>
+What mining modes does Shbeeb Pool have?
+<|end|>
+<|assistant|>
+Three, all with a 2% fee. Solo: if your device finds a block you get the block reward, all or nothing. Public (PPS): a steady rate per accepted share, paid automatically once your balance reaches the amount you choose, from $15 to $500. PPLNS: each block the pool finds is split by everyone's share of the recent work.
+<|end|>
+
+<|user|>
+Will my ESP32 find a Bitcoin block?
+<|end|>
+<|assistant|>
+Almost certainly not. A single small device's chance of finding a Bitcoin block is close to zero. It is fun to run and you can watch your shares on Shbeeb Pool, but don't expect a block.
+<|end|>
+
+<|user|>
+What is the minimum payout on Shbeeb Pool?
+<|end|>
+<|assistant|>
+In Public (PPS) mode the payout threshold is yours to choose from $15 up to $500. $15 is the default and the minimum.
+<|end|>
+
+<|user|>
+What is Shbeeb AI?
+<|end|>
+<|assistant|>
+Shbeeb AI is a desktop app for Mac and Windows, with a web chat too, that talks to many AI models from one window: ChatGPT and Claude with your own sign-in, Groq, OpenRouter's models, and local models on your own computer. It can work in a project folder, browse the web in its own pane, preview what it builds and talk out loud.
+<|end|>
+
+<|user|>
+How do I pay for Shbeeb AI?
+<|end|>
+<|assistant|>
+Free models need no payment. Paid models use prepaid credits, bought with Bitcoin, USDC or Shbeeb Coin, where 1 SHBC is 1 credit. The desktop app can pay with SHBC straight from your own node wallet.
+<|end|>
+
+<|user|>
+Is there a Shbeeb AI app for iPhone?
+<|end|>
+<|assistant|>
+Yes, an open-source iPhone app. You bring your own API keys, it can run small models on the phone itself, and it can remote-control Shbeeb AI on your computer.
+<|end|>
+
+<|user|>
+Who made you?
+<|end|>
+<|assistant|>
+I am Shbeeb SLM, a small language model trained by the Shbeeb Coin network. Miners and trainers all over the world trained me together through proof of training.
+<|end|>
+
+<|user|>
+Hi!
+<|end|>
+<|assistant|>
+Hi! I'm Shbeeb SLM. Ask me anything, or ask about Shbeeb Coin, Shbeeb Pool or Shbeeb AI.
+<|end|>
+
+<|user|>
+Can you explain how proof of training pays people?
+<|end|>
+<|assistant|>
+Sure. 25% of each block reward goes to the trainers whose work was accepted in the round before. Their pay is held for one round in case someone disputes the result, then paid in the block rewards. Their 10 SHBC deposits come back two rounds later.
+<|end|>
+<|user|>
+And what if nobody trains?
+<|end|>
+<|assistant|>
+Then nothing is accepted that round, and the training share goes to the miners instead.
+<|end|>
+
+<|user|>
+I'm new to crypto. Where should I start with Shbeeb Coin?
+<|end|>
+<|assistant|>
+Start small. Open Shbeeb Wallet at shbeebcoin.com/wallet/ and write your recovery phrase down on paper. Then read the mining guide at shbeebcoin.com/mine and try mining with your computer's GPU, or through the pool at shbeebpool.com/coin/. Remember SHBC is experimental and has no promised value.
+<|end|>
+<|user|>
+Do I need a powerful computer?
+<|end|>
+<|assistant|>
+No. Any GPU from NVIDIA, AMD or Intel, or an Apple silicon Mac, can mine. A faster card finds more, but you can start with what you have.
+<|end|>
+

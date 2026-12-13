@@ -91,7 +91,8 @@ def main():
             assert nv["accepted"] == info["accepted"], (nv["accepted"], info["accepted"])
             assert nv.get("next_merged_from", []) == info["merged"], (nv.get("next_merged_from"), info["merged"])
             for k, rk in (("phase", "phase"), ("nscored", "scored_rounds"), ("best", "best_score"),
-                          ("since", "rounds_without_progress")):
+                          ("since", "rounds_without_progress"), ("work", "accepted_commits"),
+                          ("prev_best", "previous_best_score")):
                 assert nv["schedule_after"][rk] == info["state"][k], (k, nv["schedule_after"], info["state"])
             # the next round's first block pays this round's accepted trainers: node template = reference
             mine_to((e + 1) * L)
@@ -112,7 +113,7 @@ def main():
         finals = sorted(info["commits"][t]["fps"][-1] for t in info["accepted"])
         assert info["merged"] == finals and info["canonical"] == P.merge_id(finals)
         scores = [info["result"][t]["score"] for t in info["accepted"]]
-        assert info["state"] == P.advance(info["start"], sum(scores) // 3, p, P.stages_for(M, p)), info["state"]
+        assert info["state"] == P.advance(info["start"], sum(scores) // 3, p, P.stages_for(M, p), 3, M), info["state"]
         merged = ptrain.merge((people["alice"].store.get(f) for f in finals), 3)
         for k in merged.m:                                   # floor of the exact average, weight by weight
             parts = [people["alice"].store.get(f).m[k] for f in finals]

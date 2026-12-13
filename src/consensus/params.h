@@ -149,6 +149,14 @@ struct Params {
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */
     int training_tokt2_height{std::numeric_limits<int>::max()};
+    /** First height whose round may train tok-t3 (phase 9, ~319M weights), the last pretrained model. */
+    int training_tokt3_height{std::numeric_limits<int>::max()};
+    /** First height whose round may train the phases after tok-t3: Shbeeb SLM, AI 2, AI 3, then the subjects. */
+    int training_slm_height{std::numeric_limits<int>::max()};
+    /** Accepted commits Shbeeb SLM's phase needs before it may end (100 tokens per weight on main). */
+    int training_slm_floor{0};
+    /** From this height no schedule phase ends: the model trains forever (block 20,000,000 on main and testnet). */
+    int training_forever_height{std::numeric_limits<int>::max()};
     /** v3: minimum commit deposit and dispute bond (burned to OP_RETURN "SHBD", re-issued by the coinbase). */
     CAmount training_deposit{0};
     CAmount training_bond{0};

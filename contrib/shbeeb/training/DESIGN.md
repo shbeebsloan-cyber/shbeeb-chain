@@ -20,7 +20,9 @@ checked way to earn.
 | Deposits and slashing, disputes of verdicts | ✅ v3 built in the node and reference, active from block 1800 (round 30) on main and testnet: burned-and-refunded deposits, a round of escrowed pay, disputes decided by a jury from the next round. `v3_test.py`: cheater with colluding checkers loses the deposit to the disputer; griefed trainer wins an appeal and is paid, griefers aren't; frivolous dispute loses its bond; refunds in the first coinbase of round e+2; over-paying or refund-skipping blocks rejected; node = reference, also after a restart; the v2→v3 switchover (last v2 round paid as before, one round with no trainer pay) and the schedule completing under v3 (the parked round still makes the last round final and it gets paid) |
 | **Merging** (next model = exact average of all accepted commits) | ✅ built, active from block 3,600 (round 60) on main and testnet. Measured off-chain: 8 trainers ≈ 2× faster progress, the old best-wins rule ≈ no gain. `merge_test.py`: best-wins before activation; a cheater left out of the average; the merge id as the next base, built independently by every trainer; one accepted commit → that checkpoint; node = reference every round and after a restart |
 | **First transformer** (tok-t1: word tokens, 6-layer transformer, ~17M weights) | ✅ built, active from block 4,800 (round 80) on main and testnet: phase 7, then its continual phases. Integer attention, normalization and block-float backward, exact on any GPU. `tables_test.py` (node tables = reference); `tf_experiment.py` (learning) |
-| **tok-t2** (~126M weights, GPT-2 small size) | ✅ built, from block 6,000 (round 100) on main and testnet: phase 8, then its continual phases (9+). 16-bit checkpoints (252 MB) shared as 4 pieces named by a 144-byte index; 6-step slices (60 steps a round). `p2p_files_test.py` moves a tok-t2 checkpoint A→S→B in pieces; `e2e_test.py` runs it through its continual phases |
+| **tok-t2** (~126M weights, GPT-2 small size) | ✅ built, from block 6,000 (round 100) on main and testnet: phase 8. 16-bit checkpoints (252 MB) shared as 4 pieces named by a 144-byte index; 6-step slices (60 steps a round). `p2p_files_test.py` moves a tok-t2 checkpoint A→S→B in pieces; `e2e_test.py` runs it to its plateau |
+| **tok-t3** (~319M weights, GPT-2 medium's body, 512-token context): the last model the network pretrains | ✅ built (not rolled out), from block 7,200 (round 120) on main and testnet: phase 9. 639 MB checkpoints as 10 pieces; 2-step slices (20 steps a round). Exact on the PC's CPU and RX 580. Uses less RAM than before (int32 masters, int8 activations kept for the backward pass, updates applied as gradients are ready): ~7.3 GB to train it. `e2e_test.py` runs it to its plateau |
+| After tok-t3: **Shbeeb SLM** (126M) → **Shbeeb AI 2** (~320M) → **Shbeeb AI 3** (~573M) → **Shbeeb AI _subject_** models until block 20,000,000, then the same model trains forever | ✅ built (texts, models, node + reference schedule, tests), **not scheduled**: `training_slm_height` is unset on main and testnet, so a network that finishes tok-t3 waits. No inference on the network (dropped) |
 | Real model (Shbeeb 3B) in exact integer form | not built. Blockers after tok-t2: speed (a step is ~30 s on a CPU; the integer work needs to move onto the GPU) and traffic (every node fetches every commit's final checkpoint; see tok-t2) |
 
 ## Automatic schedule
@@ -173,8 +175,8 @@ never-ending continual phases first moved from byte-v5 to tok-t1; since tok-t2 t
 
 ## The second transformer: tok-t2 (built, active from block 6,000 on main and testnet)
 
-Phase 8 is `tok-t2 pretrain` from fresh weights (fingerprint `9e58b8de…104f`); the continual phases (9+) keep
-training tok-t2 forever. Same tokenizer and text as tok-t1 (nothing new to share).
+Phase 8 is `tok-t2 pretrain` from fresh weights (fingerprint `9e58b8de…104f`). (It was first built with tok-t2
+continual phases after it; tok-t3 replaced those before any network could reach them.) Same tokenizer and text as tok-t1 (nothing new to share).
 
 - **Model** (`ptrain.ARCHS["tok-t2"]`): 16 layers of width 768 (12 heads of 64, MLP 3,072), 256 tokens of
   context, 8 sequences a step: 126,025,728 weights, about GPT-2 small (124M). GPT-2 small has 12 layers but a
@@ -225,24 +227,156 @@ training tok-t2 forever. Same tokenizer and text as tok-t1 (nothing new to share
   the bigger model's advantage shows over longer training. Exactness: two tok-t2 steps give the same fingerprint
   on the PC's CPU and RX 580 (DirectML).
 
-## After the last model: serving (planned, not built)
+## The last pretrained model: tok-t3 (built, not rolled out; from block 7,200 on main and testnet)
 
-When the final model in the schedule (the 1T model) completes, the schedule's last phase becomes **serve**
-instead of parking: the network's GPUs hold the model and answer inference, and the training share of the block
-reward pays them.
+tok-t3 is the last general pretrained model; after it come Shbeeb SLM, Shbeeb AI 2, 3 and the subject models (next
+section). Phase 9 is `tok-t3 pretrain` from fresh weights (fingerprint
+`53fd20ab…a65e`), same tokenizer and text as tok-t1/t2 (nothing new to download or share). Phase 10 isn't defined
+until those texts are approved, so a network that finishes tok-t3 waits there (`stages_for` stops at 10).
 
-- **Sharding.** 1T parameters is ~1 TB at 8 bits (~500 GB at 4 bits), far more than one GPU. The model is cut into
-  layer shards; each GPU holds one or more shards, every shard is held by several GPUs, and a request runs through a
-  chain of GPUs that together hold every layer (pipeline-parallel, like Petals). A 24 GB card holds ~20 GB of
-  shards, so one full copy needs ~25–50 such cards; the network keeps many copies.
-- **Proof of storage.** Each round a block hash picks random byte ranges of random shards; holders must answer with
-  data that matches the shard's fingerprint (already on chain from training). No answer, no pay.
-- **Proof of inference.** Because the model's math is exact integers, a checker can recompute any one layer of any
-  request bit-for-bit and compare. Random spot checks, same pattern as training checks.
-- **Pay.** Serving GPUs split the 25% share by shards held and requests answered and checked.
-- **Expect.** Across home internet each pipeline hop adds latency, so a 1T model would answer at a few tokens per
-  second per request; many requests run in parallel.
-- Needs first: the real large models in exact integer form, peer-to-peer shard storage (step 6 of SHBEEB.md).
+- **Model** (`ptrain.ARCHS["tok-t3"]`): 24 layers of width 1,024 (16 heads of 64, MLP 4,096), 512 tokens of
+  context, 4 sequences a step (2,048 tokens a step, like tok-t2): 319,291,392 weights. GPT-2 medium is 355M, of
+  which 52M is its 50k-token vocabulary; the body is the same. Same shifts as tok-t2. 512-token context still
+  keeps attention sums ≤ 1,024 terms, so it stays exact in float32.
+- **Fits a home PC.** Training memory was the real limit, not the GPU: the GPU only ever holds one int8 matrix
+  product, so an 8 GB card is plenty. The first try used ~18 GB of RAM. Three changes that leave every result
+  bit-identical (checked: same fingerprints and losses for tok-t1 and tok-t2, merges and checkpoint round trips
+  before and after):
+  - transformer masters are int32 in memory (they're clipped to ±127·2⁸);
+  - the backward pass keeps int8/uint16 copies of what it needs;
+  - each weight is updated as soon as its gradient is ready, instead of holding every gradient.
+  With these, peak RAM is ~7.3 GB (PC CPU) to ~7.7 GB (RX 580); 16 GB machines can train it.
+- **Speed and slices.** A step is ~99 s on the Ryzen 5 5500 CPU and ~84 s with the RX 580 (DirectML), with the
+  same fingerprint. tok-t3 slices are `SLICE3` = 2 steps (regtest 1): 20 steps a round, ~28–33 min on that PC,
+  inside the 1-hour commit window with room for downloads; a checker replays 2 steps (~3 min).
+- **Checkpoints:** int16, 638,583,594 bytes, cut into 10 pieces of ≤64 MiB, named by a 360-byte index (the
+  fingerprint). Traffic is ~2.5× tok-t2's per checkpoint (see tok-t2's notes), offset by 3× fewer steps a round.
+- **Activation:** `training_tokt3_height` / `PARAMS TOKT3` = block 7,200 (round 120); regtest
+  `-testactivationheight=trainingtokt3@N`. Nodes from before this change (tok-t2's build, eaa0bc6) would treat
+  phase 9 as tok-t2's first continual phase. No network can reach phase 9 before about round 165 (tok-t2 can't
+  start before ~141 and needs 24+ rounds), so all nodes must run this build before then.
+- **Learning** (`tf_experiment.py --arch tok-t3 --gpu`, PC with the RX 580, same text and tokens), training loss in
+  bits/token (bits/byte):
+
+  | step | tok-t1 (17M) | tok-t2 (126M) | **tok-t3 (319M)** |
+  |---|---|---|---|
+  | 100 | 8.03 (3.04) | 7.73 (2.93) | 8.88 (3.37) |
+  | 200 | 6.97 (2.65) | 6.76 (2.56) | 7.60 (2.88) |
+  | 300 | 6.69 (2.54) | 6.51 (2.47) | 7.03 (2.67) |
+
+  tok-t3 starts worse than the smaller models (more weights to move under the same learning-rate schedule) but falls
+  faster — 8.88 → 7.60 → 7.03, a 1.85 bits/token drop over 200 steps against tok-t2's 1.22 — so it is closing the gap
+  and is expected to pass the smaller models with more steps. These are the first 300 steps only; on-network it trains
+  for thousands of rounds. Exact on the PC's CPU and RX 580 (same fingerprints).
+
+- **Data:** corpus-v3 is ~16M tokens. At 2,048 tokens a step and 20 steps a round, one trainer covers ~0.5M tokens
+  a day: a pass over corpus-v3 takes about a month alone, a few days with ten trainers. So the model will see the
+  same text many times. More varied text (the "corpus-v4" idea) would help, but no dataset has been approved for
+  download.
+
+## After tok-t3: Shbeeb SLM, Shbeeb AI 2 and 3, then a Shbeeb AI per subject (built, not scheduled)
+
+The user's plan (2026-12-12), replacing the earlier "tok-t3 chat fine-tune, then inference" plan: **the network does
+no inference at all.** Its GPUs keep training. After tok-t3 come task-specific models, each one better than the one
+before, then an endless line of subject models until block 20,000,000, after which the last model trains forever.
+(The inference registry and serving design are dropped; `inference_models.json` is no longer part of the plan.)
+
+| Phase | Model | Size | Starts from | Trains on | Ends when |
+|---|---|---|---|---|---|
+| 10 | **Shbeeb SLM** (`slm-1`) | 126,222,336 weights (16 × 768, MLP 3,072), **512-token context** | fresh weights | `MIXES["talk"]`: `talk-v1` ×2, `shbeeb-v1` ×100, `wiki-v1`, corpus-v3 | it has trained on **≥ 100 tokens per weight (12.6B tokens = 102,720 accepted commits)**, then levels off |
+| 11 | **Shbeeb AI 2** (`ai-2`) | 319,815,680 (24 × 1,024, MLP 4,096), **1,024-token context** | fresh weights | the same mix | **beats the SLM's best score**, then levels off |
+| 12 | **Shbeeb AI 3** (`ai-3`) | 572,784,640 (28 × 1,280, MLP 5,120), 1,024-token context | fresh weights | the same mix | **beats AI 2's best score**, then levels off |
+| 13, 14, … | **Shbeeb AI _subject_** (AI, Crypto, Retail, Code, Science, Math, Finance, History, …) | AI 3's size | the model before (weights carry over) | that subject's text, half mixed with `talk-v1` so it keeps talking well, at half the learning rate | levels off (24+ rounds, then 12 without progress) → next subject; after the last subject the list starts again ("Shbeeb AI Crypto 2", …) |
+| from block 20,000,000 | **Shbeeb AI** (continual) | the same model | the model before | every text in turn | never: the model trains forever |
+
+### Why these sizes
+
+- **SLM = tok-t2's size, twice its context.** A 126M model fits any home PC (~4–5 GB of RAM), so the most people
+  can train it, and it can be trained far past Chinchilla's 20 tokens per weight (small models keep improving long
+  after that, which is what makes them good for their size). 512 tokens of context holds a few turns of a
+  conversation.
+- **AI 2 = tok-t3's body with 1,024 tokens of context.** Bigger than the SLM, and twice the context for long
+  conversations. Attention sums stay ≤ 1,024 terms, so it stays exact in float32 like every model so far. Peak RAM
+  ~8 GB.
+- **AI 3 ≈ 573M.** About the biggest a 16 GB PC can still train (estimated ~13 GB peak with the tok-t3 memory
+  savings; not measured yet). Checkpoints 1,145,570,234 bytes (int16) in 18 pieces: traffic is the limit, not the
+  GPU. Slices of 1 step (`SLICE4`), so a round is 10 steps.
+- Subject models keep AI 3's size: they fine-tune it, so no new model has to learn language from scratch again.
+
+### "Better than the one before" is a rule, not a hope
+
+A phase that trains a new model (AI 2, AI 3) can't end until its best score beats the previous model's best score.
+Both are measured the same way: the exact held-out score on the same frozen held-out conversations from `talk-v1`,
+each cut to the first 512 tokens so the SLM, AI 2 and AI 3 are scored on exactly the same text. The node keeps the
+previous model's best score in the schedule state (`prev_best`) next to the current one.
+
+### Training far past Chinchilla: a token floor
+
+The plateau rule alone would end a phase after 24 rounds. Shbeeb SLM also has a floor: it can't end until the
+network has trained it on at least 100 tokens per weight. Nodes count it from the chain: every accepted commit is
+a fixed number of tokens (10 slices × 6 steps × 2,048 tokens = 122,880), so the schedule state counts accepted
+commits in the phase (`work`, `accepted_commits` in `gettraininginfo`) and the floor is 100 × 126,222,336 /
+122,880 = **102,720 commits** exactly (`training_slm_floor` / `PARAMS FLOOR`). With 15 trainers (~12 rounds a day)
+that is about 1.6 years; with 100 trainers about 3 months.
+
+AI 2 and AI 3 have no token floor, only "beat the model before". A floor in tokens per weight would be far longer
+for them, because their rounds are fewer steps: one trainer does ~41k tokens a round on AI 2 and ~20k on AI 3, so
+even Chinchilla's 20 tokens per weight would take AI 3 about 8 years at 15 trainers. Beating the SLM already makes
+them train long; they keep training after that until they level off. A floor can be added by an upgrade before a
+network reaches them.
+
+### Data (downloads approved by the user 2026-12-12)
+
+Every text is frozen, hashed into the node's table and shared peer to peer like corpus-v1..v3. Only open
+licenses, nothing written by another company's AI model, nothing non-commercial.
+
+- **`talk-v1`, conversations:** OpenAssistant oasst2, English "ready" trees (human-written, Apache-2.0) and
+  Databricks Dolly 15k (human-written, CC BY-SA 3.0; the corpus is then shared under BY-SA with attribution). Role
+  markers `<|user|>`, `<|assistant|>`, `<|end|>` written as plain text (tok-v1 encodes them, no new tokenizer).
+  Training windows are random, like every phase (starting them at conversation starts is a possible refinement).
+  oasst2 trees give every root-to-leaf path of kept, human-written English messages, so a conversation's opening is
+  seen once per branch.
+- **`shbeeb-v1`, Shbeeb Coin, Shbeeb Pool and Shbeeb AI:** written here from this repository's own docs (README,
+  SHBEEB.md, this file, ESCROW.md, SWAPS.md, the pool and HiveOS guides, the Discord bot's knowledge text), plus
+  question-and-answer conversations
+  about them in the `talk-v1` format. MIT like the code. Repeated in the mix so the SLM learns it well.
+- **General text:** Simple English Wikipedia (CC BY-SA 3.0) and corpus-v3.
+- **Subjects:** AI = arXiv abstracts in cs.AI / cs.LG / cs.CL / cs.NE / stat.ML (CC0); Crypto = Ethereum EIPs and
+  ERCs (CC0) and Wikipedia's cryptography and cryptocurrency articles (BIPs were left out: their licenses vary);
+  Retail, Science, Math, Finance, History = Simple English Wikipedia articles picked by subject words in the title
+  and opening (the dump has no categories); Code = corpus-v2 and the Python stdlib. More subjects
+  are added by an upgrade before the network reaches them (renumbering only phases nobody has reached).
+
+### Built
+
+- **Texts:** `make_corpus_v4.py` builds them from the downloads (each pinned by SHA-256; the Ethereum repositories
+  by commit), byte for byte the same on a rebuild. `corpus-shbeeb-v1.txt` (95 KB: the Q&A in `shbeeb-qa-v1.txt`
+  plus this repository's docs, with the developer's name, e-mail and IP addresses taken out) is in git; the others
+  (talk-v1 56 MB, wiki-v1 126 MB, ai-v1 126 MB, crypto-v1 22 MB, history-v1 18 MB, science-v1 5.5 MB, math-v1
+  2.4 MB, retail-v1 1.8 MB, finance-v1 1.6 MB) travel peer to peer. Nodes only fetch them from 1,440 blocks
+  (~2 days) before `training_slm_height` (`TRAINING_TEXT_LEAD`), so nobody downloads ~360 MB years early. Each is
+  under the node's 128 MiB file limit.
+- **Mixes** (`ptrain.MIXES`): a phase's text is several texts laid end to end, some repeated so they're seen more
+  often; the held-out part is each text's last 10% once. Subject mixes are about half the subject and half
+  conversations (+ Shbeeb text), so a subject model doesn't forget how to talk.
+- **Scores that compare:** SLM, AI 2 and AI 3 are all scored on 4 windows of 512 tokens (`ptrain.SCORE_SHAPE`) of
+  the same held-out text, whatever their context length, so "beats the model before" is a fair comparison.
+- **Node:** three more models and phases in the tables, `TrainingAdvance` (the floor, prev_best, forever),
+  `accepted_commits` / `previous_best_score` in `gettraininginfo`, saved round results carry the two new numbers
+  (older six-field lines are only trusted before phase 10).
+- **Tests:** `tables_test.py` (node tables = reference, fresh weights recomputed, text table and sizes, the floor's
+  arithmetic); `schedule_test.py` (builds `harness/advance.cpp` against the node's libraries: 20,000 random rounds
+  node = reference; the floor; beat-the-previous; subjects in order and again; nothing ends from FOREVER; merged
+  rounds count every commit); `merge_test.py` (regtest, now also compares the new counters, and after a restart).
+  Not run: `e2e_test.py` through these phases (it would train the 126M–573M models on regtest).
+
+### Activation
+
+Behind one new height, `training_slm_height` (`PARAMS SLM`; regtest `-testactivationheight=trainingslm@N`), **unset
+(never) on main and testnet** until the user schedules it. It must be after tok-t3 can finish. From
+`training_forever_height` (`PARAMS FOREVER`; 20,000,000 on main and testnet, regtest
+`-testactivationheight=trainingforever@N`) no phase ends. At 2-minute blocks block 20,000,000 is about 76 years
+after launch.
 
 ## v3: deposits, escrow and disputes (active from block 1800 on main and testnet)
 
