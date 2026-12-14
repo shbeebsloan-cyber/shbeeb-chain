@@ -20,7 +20,7 @@ class FakeLedger:
         self.version = version
 
     def round(self, e):
-        return {"version": self.version, "phase": 0, "base": BASE, "jury": {},
+        return {"version": self.version, "phase": 0, "epoch": e, "base": BASE, "jury": {},
                 "assign": {TARGET: [(MINE, 0), (MINE, 1)]}, "mid_hash": "00" * 32,
                 "commits": {TARGET: {"script": "0014" + "00" * 20, "fps": [FP0, FP1],
                                      "wits": [P.witness("e0" * 32), P.witness("e1" * 32)]}}}
@@ -33,23 +33,30 @@ def checker(have, corrupt=()):
     """A Participant with a fake chain: `have` = fingerprints the node has (mutable), `corrupt` = ones that don't verify."""
     me = object.__new__(part.Participant)
     me.ledger, me.check_mode, me.override, me.commits = FakeLedger(), "honest", {}, {7: MINE}
-    me.why, me._checked, me.missing, me.pending_wait = {}, {}, [], 0
-    me.replays, me.sent = [], []
+    me.why, me._checked, me.missing, me.pending_wait, me.final_wait = {}, {}, [], 0, 5
+    me.replays, me.sent, me.waits = [], [], []
 
     def model(fp, wait=None):
+        me.waits.append(wait)
         if fp in corrupt:
             raise AssertionError("bad fingerprint")
         if fp not in have:
             raise LookupError(f"checkpoint {fp[:12]} not available from any peer yet")
         return fp
 
-    def replay(start, seed, s, v2, phase=0, cheat=False):
+    def replay(start, seed, s, v2, phase=0, cheat=False, e=0):
         me.replays.append(s)
         return f"e{s}" * 32, [FP0, FP1][s]
 
     me.model, me._replay = model, replay
-    me.store = type("S", (), {"get": staticmethod(lambda fp, **k: fp)})()
-    me.backend, me.data = None, lambda phase: (None, None, 0)
+    def get(fp, wait=None, **k):
+        me.waits.append(wait)
+        if fp not in have and fp not in me.models_only:
+            raise LookupError(fp)
+        return fp
+    me.models_only = {FP0, FP1}                          # by default every final checkpoint is there for scoring
+    me.store = type("S", (), {"get": staticmethod(get)})()
+    me.backend, me.data = None, lambda phase, e=0: (None, None, 0)
     me.rpc = lambda *a: None
     me._send = lambda *a, **k: me.sent.append(a) or "tx"
     return me
@@ -89,6 +96,25 @@ def test_default_call_is_final_like_before():
     me = checker({BASE})                                 # tests and old callers: one call, missing = FAIL
     jobs = me.check(7)
     assert [ok for _, _, ok, _ in jobs] == [True, False]
+
+
+def test_final_pass_never_uses_the_long_default_wait():
+    """Main, rounds 87-103: the final pass waited up to 900 s (the store default) for a withheld checkpoint, the
+    window closed first, and the checker sent no verdict at all (losing its deposit, leaving its targets unchecked)."""
+    me = checker({BASE})
+    me.check(7, final=True)
+    assert me.waits and None not in me.waits and max(me.waits) <= 5, me.waits
+    assert len(me.sent) == 1
+
+
+def test_withheld_final_checkpoint_does_not_block_the_verdict():
+    have = {BASE, FP0}
+    me = checker(have)
+    me.models_only = set()                               # the target's final checkpoint (FP1) never arrives
+    assert me.check(7, final=False) is None and set(me.missing) == {FP1}, "not final: wait for it"
+    jobs = me.check(7, final=True)
+    assert [(s, ok, sc) for _, s, ok, sc in jobs] == [(0, True, 0), (1, True, 0)], jobs
+    assert "never available" in me.why[(TARGET, 0)] and len(me.sent) == 1
 
 
 if __name__ == "__main__":

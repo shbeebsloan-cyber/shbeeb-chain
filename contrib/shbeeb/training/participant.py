@@ -115,6 +115,9 @@ class Participant:
         self._checked = {}           # epoch -> {(kind, target, slice): (ok, score, reveal)} done so far
         self.missing = []            # checkpoints the last non-final check() was still waiting for
         self.pending_wait = 20       # seconds a non-final check waits for a missing checkpoint before retrying later
+        # The final pass starts FINAL_BLOCKS before the window ends and the verdict must be sent before it closes, so
+        # it can't use the store's long default wait (900 s): one withheld checkpoint would block every verdict.
+        self.final_wait = 5          # seconds the final pass waits for a checkpoint still missing
 
     def data(self, phase, e=0):
         """(train, held-out, extra lr shift) for a schedule phase in round e; loaded once."""
@@ -219,7 +222,7 @@ class Participant:
             return True, 1, os.urandom(32).hex()
         start_fp = info["base"] if s == 0 else c["fps"][s - 1]
         try:
-            model = self.model(start_fp, wait=None if final else self.pending_wait)
+            model = self.model(start_fp, wait=self.final_wait if final else self.pending_wait)
         except AssertionError:
             self.why[(target, s)] = f"checkpoint {start_fp[:12]} did not match its fingerprint"
             return False, 0, None
@@ -236,8 +239,16 @@ class Participant:
 
         score = 0
         if ok and score_it:
-            final = self.store.get(c["fps"][-1])
-            score = ptrain.score(final, self.backend, self.data(info["phase"], info["epoch"])[1], f"{info['mid_hash']}:heldout",
+            try:
+                last = self.store.get(c["fps"][-1], wait=self.final_wait if final else self.pending_wait)
+            except LookupError:
+                if not final:
+                    raise Pending(c["fps"][-1])
+                # The slice replayed correctly, so a FAIL could be overturned on appeal (costing our deposit); vote PASS
+                # with no score instead: a commit whose final checkpoint is withheld can't win the round.
+                self.why[(target, s)] = f"final checkpoint {c['fps'][-1][:12]} was never available: passed with no score"
+                return ok, 0, reveal
+            score = ptrain.score(last, self.backend, self.data(info["phase"], info["epoch"])[1], f"{info['mid_hash']}:heldout",
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 
