@@ -4201,7 +4201,8 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         uint256 h;
         uint32_t offset;
         vRecv >> h >> offset;
-        if (auto part = node::Blobs().Serve(pfrom.GetId(), h, offset)) {
+        const bool outside = pfrom.addr.IsRoutable() && !pfrom.addr.IsRFC6598(); // not LAN, loopback or Tailscale
+        if (auto part = node::Blobs().Serve(pfrom.GetId(), h, offset, outside, pfrom.nKeyedNetGroup)) {
             MakeAndPushMessage(pfrom, "blobpart", h, part->first, offset, part->second);
         } else {
             MakeAndPushMessage(pfrom, "noblob", h);

@@ -66,6 +66,17 @@ class Store:
         return m
 
 
+UPLOAD_HOLD_BLOCKS = 10   # wait this far into the commit window for our last files to get out, then commit anyway
+
+
+def upload_backlog(files):
+    """Our own files (listtrainingfiles) that outside peers asked for but haven't received in full yet: the sign of an
+    upload that can't keep up. Those files exist nowhere else, so committing more work only piles up more of them.
+    Empty on nodes too old to report it."""
+    return [f for f in files if f.get("own") and f.get("have") and f.get("requested_groups", 0) > 0
+            and f.get("served_bytes", 0) < f["size"]]
+
+
 def _varint(n):
     if n < 0xFD:
         return bytes([n])

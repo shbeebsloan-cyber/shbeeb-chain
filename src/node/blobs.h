@@ -58,6 +58,11 @@ struct BlobStatus {
     bool have{false};
     uint32_t received{0};
     BlobPeer peer{-1};
+    /** Imported here (by this node's own trainer), and how far it got out: distinct outside networks that asked for
+     *  it, and bytes of it served to them. Local, private and CGNAT (Tailscale) peers don't count as outside. */
+    bool own{false};
+    uint32_t requested_groups{0};
+    uint64_t served_bytes{0};
 };
 
 class BlobManager
@@ -87,8 +92,11 @@ public:
     std::optional<std::pair<uint256, uint32_t>> NextRequest(BlobPeer peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void OnNone(BlobPeer peer, const uint256& h) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    /** A part to send a peer: (total size, data), or nullopt if we don't have the file or the peer is over its rate. */
-    std::optional<std::pair<uint32_t, std::vector<unsigned char>>> Serve(BlobPeer peer, const uint256& h, uint32_t offset) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A part to send a peer: (total size, data), or nullopt if we don't have the file or the peer is over its rate.
+     *  Our own trainer's files (imported here) skip the rate limits: they exist nowhere else yet. `outside` and
+     *  `group` (the peer's network group) feed the own files' upload counts. */
+    std::optional<std::pair<uint32_t, std::vector<unsigned char>>> Serve(BlobPeer peer, const uint256& h, uint32_t offset,
+                                                                         bool outside = false, uint64_t group = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     std::vector<BlobStatus> Status() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     size_t PeerCount() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -107,12 +115,18 @@ private:
         int misses{0};
         std::chrono::steady_clock::time_point next_try{};
     };
+    struct Own {
+        std::set<uint64_t> requested;
+        uint64_t served{0};
+    };
     struct Served {
         std::chrono::steady_clock::time_point window{};
         uint64_t bytes{0};
     };
 
     void Reset(Download& d, bool tried, bool keep_data = false) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Whether n more bytes of h may go to this peer now (rate limits; own files always), counting them. */
+    bool Admit(BlobPeer peer, const uint256& h, uint32_t n, bool outside, uint64_t group) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** m_wanted from m_wanted_raw: piece indexes we have expanded into their pieces; then start downloads. */
     void Refresh() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
@@ -126,6 +140,7 @@ private:
     std::chrono::seconds m_keep_new{};                             // -trainingkeepnew
     std::set<BlobPeer> m_peers GUARDED_BY(m_mutex);
     std::map<BlobPeer, Served> m_served GUARDED_BY(m_mutex);
+    std::map<uint256, Own> m_own GUARDED_BY(m_mutex); // files imported here (until pruned or the node restarts)
     uint64_t m_daily_limit{0}; // -trainingservemb, in bytes (0 = none)
     std::chrono::steady_clock::time_point m_day_start GUARDED_BY(m_mutex){};
     uint64_t m_day_bytes GUARDED_BY(m_mutex){0};

@@ -990,6 +990,9 @@ static RPCMethod listtrainingfiles()
                 {RPCResult::Type::BOOL, "have", "on disk"},
                 {RPCResult::Type::NUM, "received", "bytes downloaded so far (if fetching)"},
                 {RPCResult::Type::NUM, "peer", "peer id fetching from, or -1"},
+                {RPCResult::Type::BOOL, "own", "imported here (this node's trainer made it)"},
+                {RPCResult::Type::NUM, "requested_groups", "own files: distinct outside networks that asked for it"},
+                {RPCResult::Type::NUM, "served_bytes", "own files: bytes of it sent to outside peers"},
             }}}},
         }},
         RPCExamples{HelpExampleCli("listtrainingfiles", "")},
@@ -1006,6 +1009,9 @@ static RPCMethod listtrainingfiles()
         o.pushKV("have", s.have);
         o.pushKV("received", uint64_t{s.received});
         o.pushKV("peer", s.peer);
+        o.pushKV("own", s.own);
+        o.pushKV("requested_groups", uint64_t{s.requested_groups});
+        o.pushKV("served_bytes", s.served_bytes);
         files.push_back(std::move(o));
     }
     out.pushKV("files", std::move(files));

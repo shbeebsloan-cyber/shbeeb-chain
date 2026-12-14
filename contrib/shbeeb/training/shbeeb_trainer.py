@@ -188,7 +188,19 @@ def main():
                     log(f"wallet balance {bal} SHBC is too low for a ticket (0.001)"
                         + (f", the {p['DEPOSIT'] / P.COIN:g} SHBC deposit" if need > 0.002 else "")
                         + " and fees; mine or receive some")
+                elif (stuck := part.upload_backlog(rpc("listtrainingfiles")["files"])) and off < part.UPLOAD_HOLD_BLOCKS:
+                    if state.get("upload_warned") != h:
+                        state["upload_warned"] = h
+                        left = sum(f["size"] - min(f["served_bytes"], f["size"]) for f in stuck)
+                        log(f"WARNING: your upload can't keep up: {len(stuck)} of your checkpoint files were asked for "
+                            f"by other nodes but haven't fully reached any of them ({left / 1e6:.0f} MB still to send). "
+                            f"Nobody else has them, so other trainers can't build the next model from them. Holding off "
+                            f"this round's commit until block {e * L + part.UPLOAD_HOLD_BLOCKS} to let them get out; "
+                            f"check your upload speed or run the trainer somewhere with more upload.")
                 else:
+                    if stuck:
+                        log(f"WARNING: {len(stuck)} of your checkpoint files still haven't fully reached another node; "
+                            f"committing anyway (block {h}). If this keeps happening, your upload is too slow.")
                     t = time.time()
                     txid = me.train_and_commit(e)
                     save()

@@ -133,6 +133,10 @@ def main():
         alist = {x["hash"]: x for x in A("listtrainingfiles")["files"]}
         assert all(alist[f]["have"] for f in fps), "the trainer's node keeps all its checkpoints"
         print("   A, the trainer's node, keeps all of them to serve checkers and auditors")
+        assert all(alist[f]["own"] for f in fps) and not any(listed[f]["own"] for f in need), "own = imported here"
+        # S and B are on 127.0.0.1, which never counts as an outside network
+        assert all(alist[f]["requested_groups"] == 0 and alist[f]["served_bytes"] == 0 for f in fps)
+        print("   A marks them as its own; local peers don't count toward its upload report")
 
         # 3. a file nobody points to stays where it is
         extra = os.path.join(store, "extra")

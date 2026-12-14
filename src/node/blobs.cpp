@@ -91,6 +91,7 @@ std::optional<uint256> BlobManager::Import(const fs::path& src, std::string& err
     }
     LOCK(m_mutex);
     m_downloads.erase(h);
+    m_own.try_emplace(h);
     return h;
 }
 
@@ -110,6 +111,9 @@ void BlobManager::Prune(const std::map<uint256, uint32_t>& wanted)
         const auto age = now - fs::last_write_time(ent.path(), ec2);
         if (ec2 || age < m_keep_new) continue;
         fs::remove(ent.path(), ec2);
+        if (!tmp) {
+            if (auto h = uint256::FromHex(name)) m_own.erase(*h);
+        }
         if (!ec2) LogDebug(BCLog::NET, "training files: removed %s (no longer needed)\n", name);
     }
 }
@@ -306,30 +310,43 @@ void BlobManager::OnNone(BlobPeer peer, const uint256& h)
     if (it != m_downloads.end() && it->second.peer == peer) Reset(it->second, true, /*keep_data=*/true);
 }
 
-std::optional<std::pair<uint32_t, std::vector<unsigned char>>> BlobManager::Serve(BlobPeer peer, const uint256& h, uint32_t offset)
+bool BlobManager::Admit(BlobPeer peer, const uint256& h, uint32_t n, bool outside, uint64_t group)
+{
+    LOCK(m_mutex);
+    if (auto own = m_own.find(h); own != m_own.end()) {
+        // Our own trainer's file: nobody else has it yet, so it goes out past the rate limits.
+        if (outside) {
+            own->second.requested.insert(group);
+            own->second.served += n;
+        }
+        return true;
+    }
+    Served& s = m_served[peer];
+    const auto now = Clock::now();
+    if (now - s.window > std::chrono::minutes{1}) {
+        s.window = now;
+        s.bytes = 0;
+    }
+    if (s.bytes + n > BLOB_SERVE_PER_MINUTE) return false;
+    if (m_daily_limit) {
+        if (now - m_day_start > std::chrono::hours{24}) {
+            m_day_start = now;
+            m_day_bytes = 0;
+        }
+        if (m_day_bytes + n > m_daily_limit) return false; // peers ask someone else
+        m_day_bytes += n;
+    }
+    s.bytes += n;
+    return true;
+}
+
+std::optional<std::pair<uint32_t, std::vector<unsigned char>>> BlobManager::Serve(BlobPeer peer, const uint256& h, uint32_t offset,
+                                                                                 bool outside, uint64_t group)
 {
     const auto size = SizeOf(h);
     if (!size || offset >= *size) return std::nullopt;
     const uint32_t n = std::min(BLOB_CHUNK, *size - offset);
-    {
-        LOCK(m_mutex);
-        Served& s = m_served[peer];
-        const auto now = Clock::now();
-        if (now - s.window > std::chrono::minutes{1}) {
-            s.window = now;
-            s.bytes = 0;
-        }
-        if (s.bytes + n > BLOB_SERVE_PER_MINUTE) return std::nullopt;
-        if (m_daily_limit) {
-            if (now - m_day_start > std::chrono::hours{24}) {
-                m_day_start = now;
-                m_day_bytes = 0;
-            }
-            if (m_day_bytes + n > m_daily_limit) return std::nullopt; // peers ask someone else
-            m_day_bytes += n;
-        }
-        s.bytes += n;
-    }
+    if (!Admit(peer, h, n, outside, group)) return std::nullopt;
     std::ifstream f{PathOf(h).std_path(), std::ios::binary};
     if (!f) return std::nullopt;
     f.seekg(offset);
@@ -348,6 +365,11 @@ std::vector<BlobStatus> BlobManager::Status() const
         s.hash = h;
         s.size = size & ~BLOB_KEEP_ONLY;
         s.have = Have(h);
+        if (auto own = m_own.find(h); own != m_own.end()) {
+            s.own = true;
+            s.requested_groups = own->second.requested.size();
+            s.served_bytes = own->second.served;
+        }
         if (auto it = m_downloads.find(h); it != m_downloads.end()) {
             s.received = it->second.buf.size();
             s.peer = it->second.peer;
