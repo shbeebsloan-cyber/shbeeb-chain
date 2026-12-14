@@ -107,13 +107,13 @@ def test_final_pass_never_uses_the_long_default_wait():
     assert len(me.sent) == 1
 
 
-def test_withheld_final_checkpoint_does_not_block_the_verdict():
+def test_withheld_final_checkpoint_fails_without_blocking_the_verdict():
     have = {BASE, FP0}
     me = checker(have)
     me.models_only = set()                               # the target's final checkpoint (FP1) never arrives
     assert me.check(7, final=False) is None and set(me.missing) == {FP1}, "not final: wait for it"
-    jobs = me.check(7, final=True)
-    assert [(s, ok, sc) for _, s, ok, sc in jobs] == [(0, True, 0), (1, True, 0)], jobs
+    jobs = me.check(7, final=True)                       # its final checkpoint was never shared: FAIL, so it can't
+    assert [(s, ok, sc) for _, s, ok, sc in jobs] == [(0, False, 0), (1, False, 0)], jobs   # block the next model
     assert "never available" in me.why[(TARGET, 0)] and len(me.sent) == 1
 
 

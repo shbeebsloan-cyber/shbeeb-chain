@@ -244,10 +244,11 @@ class Participant:
             except LookupError:
                 if not final:
                     raise Pending(c["fps"][-1])
-                # The slice replayed correctly, so a FAIL could be overturned on appeal (costing our deposit); vote PASS
-                # with no score instead: a commit whose final checkpoint is withheld can't win the round.
-                self.why[(target, s)] = f"final checkpoint {c['fps'][-1][:12]} was never available: passed with no score"
-                return ok, 0, reveal
+                # Withheld to the end: FAIL. The next model averages every accepted commit, so an accepted commit whose
+                # final checkpoint nobody can get leaves every other trainer unable to start the next round (main,
+                # round 107: 2 of round 106's 10 finals were never shared and only their trainer could go on).
+                self.why[(target, s)] = f"final checkpoint {c['fps'][-1][:12]} was never available from any peer"
+                return False, 0, None
             score = ptrain.score(last, self.backend, self.data(info["phase"], info["epoch"])[1], f"{info['mid_hash']}:heldout",
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
