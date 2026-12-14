@@ -47,8 +47,8 @@ for (sha, size, _), (name, (fname, _)) in zip(texts, ptrain.CORPORA.items()):
 assert all(ptrain.pieced(m) or ptrain.checkpoint_size(m) <= 128 * 1024 * 1024 for m in models)   # BLOB_MAX_SIZE
 assert ptrain.PIECE <= 128 * 1024 * 1024 and all(len(ptrain.pieces(bytes(ptrain.checkpoint_size(m)))) <= 64 for m in models)
 # activation gates: phases 0-1 always, 2-3 from MODEL2, 4-6 from LADDER, 7 from TRANSFORMER, 8 from TOKT2, 9 from TOKT3
-# and every phase after tok-t3 from SLM (not scheduled on main yet: set it here to test the gate)
-p = dict(P.PARAMS["main"], SLM=9000)
+# and every phase after tok-t3 from SLM (the final schedule: block 8,400 on main and testnet)
+p = dict(P.PARAMS["main"])
 L = p["L"]
 for e, want in [(0, 2), (p["MODEL2"] // L, 4), (p["LADDER"] // L, 7), (p["TRANSFORMER"] // L - 1, 7),
                 (p["TRANSFORMER"] // L, 8), (p["TOKT2"] // L - 1, 8), (p["TOKT2"] // L, 9),
@@ -59,7 +59,7 @@ assert p["TRANSFORMER"] < p["TOKT2"] == P.PARAMS["testnet4"]["TOKT2"]
 assert p["TOKT2"] < p["TOKT3"] == P.PARAMS["testnet4"]["TOKT3"]
 assert P.slice_len(9, p) == p["SLICE3"] and P.slice_len(8, p) == p["SLICE2"] and P.slice_len(7, p) == p["SLICE"]
 assert [P.slice_len(ph, p) for ph in (10, 11, 12, 13, 50)] == [p["SLICE2"], p["SLICE3"], p["SLICE4"], p["SLICE4"], p["SLICE4"]]
-assert P.PARAMS["main"]["SLM"] == P.PARAMS["testnet4"]["SLM"] == P.NEVER, "not scheduled until the user says so"
+assert P.PARAMS["main"]["SLM"] == P.PARAMS["testnet4"]["SLM"] == 8400 > p["TOKT3"], "the final schedule (v0.2.1)"
 # the floor: 100 tokens per weight of slm-1, in accepted commits (each is STEPS/SLICE slices of SLICE2 steps)
 a = ptrain.ARCHS["slm-1"]
 per_commit = p["STEPS"] // p["SLICE"] * p["SLICE2"] * a["CTX"] * a["B"]
@@ -70,7 +70,8 @@ chainparams = open(os.path.join(ROOT, "src/kernel/chainparams.cpp")).read()
 assert chainparams.count("training_transformer_height = 4800") == 2, "main and testnet"
 assert chainparams.count(f"training_tokt2_height = {p['TOKT2']};") == 2, "main and testnet"
 assert chainparams.count(f"training_tokt3_height = {p['TOKT3']};") == 2, "main and testnet"
-assert chainparams.count("training_slm_height = std::numeric_limits<int>::max();") == 3
+assert chainparams.count(f"training_slm_height = {p['SLM']};") == 2, "main and testnet"
+assert chainparams.count("training_slm_height = std::numeric_limits<int>::max();") == 1, "regtest"
 assert chainparams.count("training_slm_floor = " + f"{p['FLOOR']:_};".replace("_", "'")) == 2
 assert chainparams.count(f"training_slm_floor = {P.PARAMS['regtest']['FLOOR']};") == 1
 assert chainparams.count("training_forever_height = 20'000'000;") == 2

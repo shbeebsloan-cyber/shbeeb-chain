@@ -158,7 +158,7 @@ public:
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
         consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
-        consensus.training_slm_height = std::numeric_limits<int>::max(); // Shbeeb SLM and after: not scheduled yet
+        consensus.training_slm_height = 8400;          // Shbeeb SLM and after (phase 10 up) from round 140
         consensus.training_slm_floor = 102'720;        // 100 tokens/weight x 126,222,336 / 122,880 tokens a commit
         consensus.training_forever_height = 20'000'000; // from here the model trains forever, no more phases
         consensus.training_deposit = 10 * COIN;
@@ -346,7 +346,7 @@ public:
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
         consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
-        consensus.training_slm_height = std::numeric_limits<int>::max(); // Shbeeb SLM and after: not scheduled yet
+        consensus.training_slm_height = 8400;          // Shbeeb SLM and after (phase 10 up) from round 140
         consensus.training_slm_floor = 102'720;        // 100 tokens/weight x 126,222,336 / 122,880 tokens a commit
         consensus.training_forever_height = 20'000'000; // from here the model trains forever, no more phases
         consensus.training_deposit = 10 * COIN;

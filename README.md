@@ -4,9 +4,10 @@
 
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
-> **Node upgrade [v0.2.0](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.0):** if you run your own
-> node (solo mining, training or a node wallet), install it before the network finishes tok-t2 (around block 15,000 at
-> the earliest). Older nodes split off from the network at that point. Pool miners don't need to do anything.
+> **Node upgrade [v0.2.1](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.1):** if you run your own
+> node (solo mining, training or a node wallet), install it before block 15,000. Nodes older than v0.2.0 split off when
+> the network finishes tok-t2 (around block 15,000 at the earliest); v0.2.0 nodes split off when it finishes tok-t3
+> (around block 16,500), where v0.2.1 starts Shbeeb SLM. Pool miners don't need to do anything.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).
