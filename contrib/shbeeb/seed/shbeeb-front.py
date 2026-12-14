@@ -1552,6 +1552,7 @@ BENCH = [  # (card, maker, guesses/s, watts or None, power measured while mining
     ("RTX A5000", "NVIDIA", 762_518, 226, True),
     ("RTX 4090 Laptop GPU", "NVIDIA", 731_194, 115, True),
     ("RTX 3090 Ti", "NVIDIA", 729_125, 260, True),
+    ("A100 80GB PCIe", "NVIDIA", 727_500, 217, True),   # Clore.ai 2026-12-14, average while pool mining
     ("RTX 4070 Ti", "NVIDIA", 713_076, 179, True),
     ("RTX 4070 SUPER", "NVIDIA", 711_820, 199, True),
     ("RTX 4080", "NVIDIA", 671_736, 150, True),
