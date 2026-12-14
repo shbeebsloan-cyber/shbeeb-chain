@@ -19,6 +19,8 @@ namespace node {
 using Clock = std::chrono::steady_clock;
 static constexpr auto REQUEST_TIMEOUT{std::chrono::seconds{30}};
 static constexpr auto RETRY_AFTER{std::chrono::seconds{15}};       // ask peers that said "no" again (they may have it by now)
+static constexpr auto RETRY_MAX{std::chrono::minutes{1}};          // longest wait before asking everyone again
+                                                                   // ("no" also means "over my upload rate", which resets each minute)
 static constexpr auto KEEP_NEW{std::chrono::hours{3}};             // files added recently are kept even if not yet referenced (default)
 static constexpr size_t MAX_EXTRA{100};
 static constexpr auto PRUNE_EVERY{std::chrono::minutes{10}};
@@ -227,11 +229,17 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
     LOCK(m_mutex);
     if (!m_peers.count(peer) || m_downloads.empty()) return std::nullopt;
     const auto now = Clock::now();
-    size_t inflight = 0;
+    size_t inflight = 0; // downloads moving data (asking a peer whether it has a file costs nothing to hold)
     for (auto& [h, d] : m_downloads) {
         if (d.peer >= 0 && d.awaiting && now - d.last > REQUEST_TIMEOUT) Reset(d, true, /*keep_data=*/true);
-        if (!d.tried.empty() && now - d.tried_since > RETRY_AFTER) d.tried.clear();
-        if (d.peer >= 0) ++inflight;
+        if (d.peer < 0 && !d.tried.empty() && std::includes(d.tried.begin(), d.tried.end(), m_peers.begin(), m_peers.end())) {
+            // every peer said no: back off before asking them all again
+            d.tried.clear();
+            d.next_try = now + std::min<Clock::duration>(RETRY_AFTER * (1 << std::min(d.misses, 2)), RETRY_MAX);
+            ++d.misses;
+        }
+        if (!d.tried.empty() && now - d.tried_since > RETRY_MAX) d.tried.clear(); // peers that went quiet
+        if (d.peer >= 0 && !d.buf.empty()) ++inflight;
     }
     for (auto& [h, d] : m_downloads) { // continue our download from this peer
         if (d.peer != peer) continue;
@@ -240,15 +248,25 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
         d.last = now;
         return std::pair{h, uint32_t(d.buf.size())};
     }
-    if (inflight >= BLOB_MAX_INFLIGHT) return std::nullopt;
+    // Ask this peer for the best file it hasn't refused: one already part-way, then the one asked about least in vain
+    // (a newly wanted file comes first, a file nobody has had for a while last). Asking for a file the peer may not
+    // have is only allowed while fewer than BLOB_MAX_INFLIGHT downloads are moving data.
+    Download* best{nullptr};
+    const uint256* best_h{nullptr};
     for (auto& [h, d] : m_downloads) {
-        if (d.peer >= 0 || d.tried.count(peer)) continue;
-        d.peer = peer;
-        d.awaiting = true;
-        d.last = now;
-        return std::pair{h, uint32_t(d.buf.size())};
+        if (d.peer >= 0 || d.tried.count(peer) || now < d.next_try) continue;
+        if (d.buf.empty() && inflight >= BLOB_MAX_INFLIGHT) continue;
+        const auto key = [](const Download& x) { return std::pair{x.buf.empty(), x.misses}; };
+        if (!best || key(d) < key(*best)) {
+            best = &d;
+            best_h = &h;
+        }
     }
-    return std::nullopt;
+    if (!best) return std::nullopt;
+    best->peer = peer;
+    best->awaiting = true;
+    best->last = now;
+    return std::pair{*best_h, uint32_t(best->buf.size())};
 }
 
 void BlobManager::OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data)

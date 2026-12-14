@@ -103,6 +103,11 @@ def main():
         raw = aw("createrawtransaction", [], [{"data": payload.hex()}, {aw("getnewaddress"): P.MIN_TICKET / P.COIN}])
         funded = aw("fundrawtransaction", raw, {"changePosition": 2})
         txid = aw("sendrawtransaction", aw("signrawtransactionwithwallet", funded["hex"])["hex"])
+        # Files nobody has (withheld, or not spread yet) must not hold up the ones a peer does have: S and B are
+        # asked for 60 of them first (on main, round 105 and 106's starting checkpoints took 1-2 hours behind such).
+        for r in (S, B):
+            for i in range(60):
+                r("fetchtrainingfile", os.urandom(32).hex(), len(ptrain.to_bytes(model)))
         A("generatetoaddress", 1, aw("getnewaddress"), 1000000)
         wait(lambda: B("getblockcount") == A("getblockcount"), "B syncs")
         info = B("gettraininginfo", e)
@@ -112,7 +117,7 @@ def main():
         # starts once checkers are assigned); the other slice checkpoints stay with the trainer's node unless asked for.
         need = [base, fps[-1]]
         wait(lambda: all(B("gettrainingfile", f)["have"] and S("gettrainingfile", f)["have"] for f in need),
-             "S and B fetch the starting model and the commit's final checkpoint", 180)
+             "S and B fetch the starting model and the commit's final checkpoint", 90)
         print(f"2. a commit pointing to {len(fps)} checkpoints that only A had: S and B fetched the starting model and "
               f"the final checkpoint ({len(need) * len(ptrain.to_bytes(model)) / 1e6:.1f} MB) in {time.time() - t0:.1f}s")
         for f in need:

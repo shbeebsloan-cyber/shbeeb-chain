@@ -102,6 +102,10 @@ private:
         std::chrono::steady_clock::time_point last{};
         std::set<BlobPeer> tried;
         std::chrono::steady_clock::time_point tried_since{};
+        /** Times every connected peer said it doesn't have the file; asking again backs off (RETRY_AFTER << misses),
+         *  so files nobody has yet don't keep the download slots from files someone does have. */
+        int misses{0};
+        std::chrono::steady_clock::time_point next_try{};
     };
     struct Served {
         std::chrono::steady_clock::time_point window{};
