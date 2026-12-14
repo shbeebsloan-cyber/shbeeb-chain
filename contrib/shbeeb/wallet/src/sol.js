@@ -34,18 +34,28 @@ export class SolWallet {
   /** rpc: JSON-RPC URL (e.g. https://api.mainnet-beta.solana.com). account: { priv, pub, address }. */
   constructor(rpc, account, { fetch: f } = {}) {
     this.name = 'sol';
-    this.rpcUrl = rpc;
+    this.rpcUrls = String(rpc || '').split(/[\s,]+/).filter(Boolean);   // several: the next is tried if one fails
+    this.rpcUrl = this.rpcUrls[0];
     this.account = account;
     this.address = account.address;
     this.fetch = f || ((...a) => globalThis.fetch(...a));
   }
   async rpc(method, params = []) {
-    const r = await this.fetch(this.rpcUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
-    if (!r.ok) throw new Error(`Solana node: HTTP ${r.status}`);
-    const j = await r.json();
-    if (j.error) throw new Error(`Solana node: ${j.error.message}`);
-    return j.result;
+    let err;
+    for (let k = 0; k < this.rpcUrls.length; k++) {
+      const url = this.rpcUrls[(this.rpcUrls.indexOf(this.rpcUrl) + k) % this.rpcUrls.length];
+      let j;
+      try {
+        const r = await this.fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+        if (!r.ok) throw new Error(`Solana node: HTTP ${r.status}`);
+        j = await r.json();
+      } catch (e) { err = e; continue; }        // unreachable or not a node: try the next one
+      this.rpcUrl = url;
+      if (j.error) throw new Error(`Solana node: ${j.error.message}`);   // the node answered: its error is the answer
+      return j.result;
+    }
+    throw err;
   }
   async balance() { return BigInt((await this.rpc('getBalance', [this.address, { commitment: 'confirmed' }])).value); }
 

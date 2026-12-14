@@ -26,13 +26,13 @@ const DEFAULTS = {
   network: 'main',
   shbcApi: onCoinSite ? location.origin + sitePath : COIN_SITE,
   btcApi: 'https://mempool.space/api',
-  ethRpc: 'https://ethereum-rpc.publicnode.com',
-  bnbRpc: 'https://bsc-rpc.publicnode.com',
+  ethRpc: 'https://ethereum-rpc.publicnode.com https://1rpc.io/eth https://eth.drpc.org',
+  bnbRpc: 'https://bsc-rpc.publicnode.com https://1rpc.io/bnb https://bsc-dataseed.bnbchain.org',
   ltcApi: 'https://litecoinspace.org/api',
-  polRpc: 'https://polygon-bor-rpc.publicnode.com',
+  polRpc: 'https://polygon-bor-rpc.publicnode.com https://1rpc.io/matic https://polygon.drpc.org',
   priceApi: 'https://api.coingecko.com/api/v3',
   tronApi: 'https://api.trongrid.io',
-  solRpc: 'https://solana-rpc.publicnode.com',
+  solRpc: 'https://solana-rpc.publicnode.com https://solana.publicnode.com',
   bitcoreApi: 'https://api.bitcore.io/api',
   // ShbeebSwap addresses (native coins), and ShbeebTokenSwap addresses for USDC (usdc = on Ethereum, usdcpol = on Polygon)
   contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F', usdc: '', usdcpol: '' },
@@ -44,6 +44,10 @@ const store = {
 };
 const settings = () => {
   const s = { ...DEFAULTS, ...(store.get('settings') || {}) };
+  // Saved before backup RPCs existed: a saved single old default means "the default", which now has backups.
+  const OLD_RPC = { ethRpc: 'https://ethereum-rpc.publicnode.com', bnbRpc: 'https://bsc-rpc.publicnode.com',
+    polRpc: 'https://polygon-bor-rpc.publicnode.com', solRpc: 'https://solana-rpc.publicnode.com' };
+  for (const [k, v] of Object.entries(OLD_RPC)) if (s[k] === v) s[k] = DEFAULTS[k];
   s.contracts = { ...DEFAULTS.contracts, ...Object.fromEntries(Object.entries(s.contracts || {}).filter(([, v]) => v)) };   // a blank saved value keeps the default
   for (const [k, v] of new URLSearchParams(location.search)) if (k in DEFAULTS && k !== 'contracts') s[k] = v;   // dev overrides
   return s;

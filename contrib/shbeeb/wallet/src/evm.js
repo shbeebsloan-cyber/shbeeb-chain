@@ -1,6 +1,37 @@
 // Ethereum and BNB Smart Chain: balances, sends, and swaps through ShbeebSwap (contracts/ShbeebSwap.sol).
 // Swap amounts are in gwei (SWAPS.md); the contract works in wei.
-import { JsonRpcProvider, Wallet, Contract, getAddress, hexlify, parseEther, formatEther } from 'ethers';
+import { JsonRpcProvider, FetchRequest, Wallet, Contract, getAddress, hexlify, parseEther, formatEther } from 'ethers';
+
+/** Several RPC URLs (space- or comma-separated): each request goes to the one that last worked, and on a network
+ *  error or a non-JSON reply moves on to the next. Some home networks block one public RPC but not another. */
+export class MultiRpcProvider extends JsonRpcProvider {
+  constructor(urls) {
+    super(urls[0]);
+    this.urls = urls;
+    this.at = 0;
+  }
+  async _send(payload) {
+    let err;
+    for (let k = 0; k < this.urls.length; k++) {
+      const i = (this.at + k) % this.urls.length;
+      try {
+        const req = new FetchRequest(this.urls[i]);
+        req.body = JSON.stringify(payload);
+        req.setHeader('content-type', 'application/json');
+        req.timeout = 10000;
+        const res = await req.send();
+        res.assertOk();
+        const out = res.bodyJson;
+        this.at = i;
+        return Array.isArray(out) ? out : [out];
+      } catch (e) { err = e; }
+    }
+    throw err;
+  }
+}
+
+export const rpcUrls = (s) => String(s || '').split(/[\s,]+/).filter(Boolean);
+export const evmProvider = (s) => { const u = rpcUrls(s); return u.length > 1 ? new MultiRpcProvider(u) : new JsonRpcProvider(u[0]); };
 import { hex } from '@scure/base';
 import { ABI } from './swapContract.js';
 import { ABI as TOKEN_SWAP_ABI } from './tokenSwapContract.js';
@@ -11,7 +42,7 @@ export class EvmWallet {
   /** provider: ethers provider (or an RPC URL). account: { priv, address }. */
   constructor(name, provider, account, contractAddress) {
     this.name = name;
-    this.provider = typeof provider === 'string' ? new JsonRpcProvider(provider) : provider;
+    this.provider = typeof provider === 'string' ? evmProvider(provider) : provider;
     this.signer = new Wallet(hexlify(account.priv), this.provider);
     this.address = this.signer.address;
     this.contractAddress = contractAddress || null;
@@ -77,7 +108,7 @@ export class TokenWallet {
     this.name = name;
     this.tokenAddress = getAddress(tokenAddress);
     this.swapAddress = swapAddress || null;
-    this.provider = typeof provider === 'string' ? new JsonRpcProvider(provider) : provider;
+    this.provider = typeof provider === 'string' ? evmProvider(provider) : provider;
     this.signer = new Wallet(hexlify(account.priv), this.provider);
     this.address = this.signer.address;
     this.token = new Contract(tokenAddress, ERC20, this.signer);
