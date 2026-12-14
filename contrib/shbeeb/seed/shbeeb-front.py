@@ -1097,7 +1097,11 @@ def ai_models(t):
             f'for you). Load one with <code>ptrain.from_bytes()</code> from the trainer folder of any '
             f'<a href="/get-wallet">download package</a>.</p>'
             f'<div class=aitable><table><tr><th>Model</th><th>Weights</th><th>Status</th><th>Download</th></tr>'
-            f'{"".join(rows)}</table></div></section>')
+            f'{"".join(rows)}</table></div>'
+            f'<p class=aimuted>Also on Hugging Face: <a href="https://huggingface.co/shbeebAI/shbeeb-network-model">the '
+            f'network&rsquo;s model</a> with a script to run it, and <a href="https://huggingface.co/shbeebAI/shbeeb-600m-chat">'
+            f'Shbeeb 600M Chat</a>, a separate chat model trained from scratch on a cloud GPU (not by the network).</p>'
+            f'</section>')
 
 
 def ai_playground(t):

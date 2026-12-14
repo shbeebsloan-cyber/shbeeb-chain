@@ -32,6 +32,9 @@ mined the first blocks while the network was being brought up.
 - **Discord:** https://discord.gg/hmAFEsrgeq (mining, training and wallet help, live blocks)
 - **X:** https://x.com/shbeeb_coin
 - **Bitcointalk:** https://bitcointalk.org/index.php?topic=5602609.0 ([ANN] thread: questions and updates)
+- **Models on Hugging Face:** [the network's model](https://huggingface.co/shbeebAI/shbeeb-network-model) (trained
+  by proof of training) and [Shbeeb 600M Chat](https://huggingface.co/shbeebAI/shbeeb-600m-chat) (a separate chat model
+  trained from scratch on a cloud GPU)
 
 ## Docs
 - [SHBEEB.md](SHBEEB.md): chain settings, ports, running a node, building, mining
