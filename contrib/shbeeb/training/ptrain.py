@@ -379,9 +379,10 @@ _TOO_BIG = set()                        # models this card hasn't the memory to 
 
 
 def _resident(model, backend):
-    """Whole transformer steps on the GPU (ptrain_dev.py: same bits, far faster) when SHBEEB_GPU_STEPS=1 and the
-    backend is CUDA. Off by default until a full end-to-end run has used it; this file stays the reference."""
-    if (os.environ.get("SHBEEB_GPU_STEPS") != "1" or not isinstance(backend, Torch)
+    """Whole transformer steps on the GPU (ptrain_dev.py: same bits, far faster) when the backend is CUDA, unless
+    SHBEEB_GPU_STEPS=0. On by default since a full end-to-end run used it (2x A100, 2026-12-14: PASS, no fallbacks);
+    this file stays the reference."""
+    if (os.environ.get("SHBEEB_GPU_STEPS") == "0" or not isinstance(backend, Torch)
             or getattr(backend.dev, "type", None) != "cuda" or ARCHS[model.arch].get("KIND") != "tf"
             or model.arch in _TOO_BIG):
         return None
@@ -793,8 +794,11 @@ def load_tokens(corpus, name="tok-v1", path=None, tok_path=None):
         return np.load(f).astype(np.int64)
     t = encode(data.astype(np.uint8).tobytes(), name, tok_path)
     os.makedirs(cache, exist_ok=True)
-    np.save(f + ".tmp.npy", t.astype(np.int32))
-    os.replace(f + ".tmp.npy", f)
+    # a temp name of our own: two trainers on one computer may build the same cache at the same time
+    import threading
+    tmp = f"{f}.{os.getpid()}-{threading.get_ident()}.tmp.npy"
+    np.save(tmp, t.astype(np.int32))
+    os.replace(tmp, f)
     return t
 
 
