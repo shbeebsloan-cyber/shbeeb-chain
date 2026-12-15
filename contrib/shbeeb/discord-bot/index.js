@@ -265,7 +265,9 @@ const HELP = ['mining', 'trainingHelp', 'wallet'];
 const looksLikeHelp = t => t.length >= 12 && /[a-z]{3}/i.test(t) && !/^(thanks?|thank you|ty|ok(ay)?|lol|nice|cool|got it|works now)\b/i.test(t);
 client.on(Events.MessageCreate, async m => {
   if (m.author.bot || !m.guild || !client.user || !ids) return;
-  const mentioned = m.mentions.users.has(client.user.id);
+  // Only a typed @mention counts: Discord also lists the bot when someone just hits Reply on one of its messages
+  // (e.g. answering a notice posted through the bot), and those aren't questions for it.
+  const mentioned = new RegExp(`<@!?${client.user.id}>`).test(m.content);
   const inHelp = HELP.some(k => ids.channels[k] === m.channelId);
   if (!mentioned && !inHelp) return;
   const q = m.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
