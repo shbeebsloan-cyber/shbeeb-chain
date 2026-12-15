@@ -30,7 +30,10 @@ Save it on <a href="/coin/miner">My miner</a> while signed in and the command be
 <code>cupy-cuda12x</code> instead of <code>pyopencl</code>). The
 <a href="https://shbeebcoin.com/mine">step-by-step guide</a> has every command.</p>
 <p>Use <code>--mode solo</code> for solo. Add <code>--worker rig1</code> to name each machine. The miner picks your
-graphics card; <code>--device opencl</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code> chooses one.</p></li>
+graphics card; <code>--device opencl</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code> chooses one.</p>
+<p><b>NVIDIA RTX 30, 40 or 50 series?</b> The <a href="https://github.com/shbeebsloan-cyber/shbeeb-turbo-miner">Shbeeb turbo miner</a>
+takes the same options and is about 9&ndash;12&times; faster on those cards (RTX 3060: 2.78M guesses/s, RTX 4090: 17.2M).
+Run <code>shbeeb_turbo_torch.py</code> in place of <code>gpu_miner.py</code>; setup is in its README. Linux is tested, Windows is in beta.</p></li>
 <li><b>Check it</b> on <a href="/coin/miner">My miner</a> with your address. Shares show up within a minute.</li>
 </ol>
 <h2>Other mining software (stratum)</h2>

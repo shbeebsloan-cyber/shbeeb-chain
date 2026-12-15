@@ -27,6 +27,8 @@ mined the first blocks while the network was being brought up.
 - **Download:** see [Releases](../../releases) for Windows, macOS (Apple Silicon) and Linux packages, each with a node,
   GPU miner and trainer.
 - **Mining guide:** https://shbeebcoin.com/mine (copy-paste steps for each OS)
+- **Turbo miner for NVIDIA RTX 30/40/50 series:** [shbeeb-turbo-miner](https://github.com/shbeebsloan-cyber/shbeeb-turbo-miner)
+  (int8 tensor cores, about 9-12x the standard miner on those cards; Linux tested, Windows beta)
 - **Explorer and status:** https://shbeebcoin.com/
 - **Pool:** https://shbeebpool.com/coin/
 - **Discord:** https://discord.gg/hmAFEsrgeq (mining, training and wallet help, live blocks)

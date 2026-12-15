@@ -1524,6 +1524,16 @@ The CPU path works too, just slower.</p>
 <p><b>Training is separate.</b> The trainer earns from the 25% trainer share and runs alongside mining or on its own.
 See <a href="/training">proof of training</a>.</p></div></div></section>
 {guide_trouble()}
+<section id=turbo><h2>Faster on NVIDIA RTX 30, 40 and 50 series</h2>
+<p>The <a href="{TURBO_URL}">Shbeeb turbo miner</a> runs ShbeebHash on the card&rsquo;s int8 tensor cores: about
+<b>9&times;</b> the standard miner on an RTX 3060 (2.78M guesses/s), <b>11.7&times;</b> on an RTX 4090 (17.2M) and 22.5M on an RTX 5090.
+It is the standard miner with a faster engine, so pool, solo and <code>--bench</code> work the same way, and every start checks
+the engine against the reference hash (if the check fails, the standard engine runs instead). Needs an NVIDIA card from the
+RTX 30 series or newer (also A100, H100, L4, L40), Python and PyTorch; no CUDA toolkit.</p>
+<p>Download the zip from the <a href="{TURBO_URL}/releases/latest">latest release</a>; the install steps are in its
+<a href="{TURBO_URL}#download-and-install">README</a>. Linux is tested; <b>Windows is in beta</b>: if it doesn&rsquo;t start,
+post what it prints in <code>#mining-help</code> on the <a href="https://discord.gg/hmAFEsrgeq">Discord</a>. Older NVIDIA cards,
+AMD, Intel and Apple keep using the standard miner above.</p></section>
 <section><h2>Finding the network</h2>
 <p class=note>Your node finds the network on its own through this seed. To add it by hand, put this line in
 <code>shbeeb.conf</code>: <code>addnode=16.58.177.144:9733</code></p>
@@ -1598,6 +1608,7 @@ BENCH = [  # (card, maker, guesses/s, watts or None, power measured while mining
     ("RX 580", "AMD", 65_000, 185, False),
 ]
 KWH = (0.10, 0.20)
+TURBO_URL = "https://github.com/shbeebsloan-cyber/shbeeb-turbo-miner"
 MINER_RAW = "https://raw.githubusercontent.com/shbeebsloan-cyber/shbeeb-chain/main/contrib/shbeeb/gpu_miner.py"          # electricity prices shown, USD per kWh
 
 
@@ -2042,6 +2053,8 @@ at a time on Clore.ai in December 2026 and each ran the miner&rsquo;s built-in s
 own reading while mining; * marks rated power where no reading was taken (Apple: GPU only, approximate), and &ndash; means
 the host reported none. Cards not listed haven&rsquo;t been
 measured yet.
+On NVIDIA RTX 30, 40 and 50 series cards the <a href="/mine#turbo">turbo miner</a> is much faster than the standard
+miner listed here (RTX 3060: 2.78M guesses/s; RTX 4090: 17.2M; RTX 5090: 22.5M).
 &ldquo;SHBC a day&rdquo; is an average: luck swings a lot, and the number changes with the network&rsquo;s speed.</p></section>
 <section><h2>Measure your own card</h2><p>Stop the miner first. Then get the newest miner and run its 60-second
 speed test: it needs no node and no pool, and prints one line at the end. Post that line in the
