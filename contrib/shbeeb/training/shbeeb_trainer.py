@@ -205,6 +205,9 @@ def main():
                     txid = me.train_and_commit(e)
                     save()
                     log(f"round {e}: trained {P.slice_len(me.ledger.state_for(e)['phase'], p) * (p['STEPS'] // p['SLICE'])} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
+                    if me.fell_back and me.fell_back[0] == e:
+                        log(f"round {e}: trained from the FALLBACK model {me.ledger.fallback_for(e)[:12]}: this round's model "
+                            f"couldn't be built ({me.fell_back[1]}). You are still checked and paid as usual.")
             # v3: appeal our own wrongly failed commit and spot-check last round's winners (commit window only)
             watched = state.setdefault("watched", [])
             if (P.version_for(e, p) >= 3 and e >= 1 and (e - 1) not in watched and off <= half - 3

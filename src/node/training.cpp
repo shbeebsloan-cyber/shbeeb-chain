@@ -37,7 +37,14 @@ std::map<uint256, TrainingRound> g_rounds GUARDED_BY(g_training_mutex); // finis
 // forward from the newest one instead of re-reading the chain from genesis. Only a starting point: rounds are
 // still recomputed from blocks when their details are needed, so a stale or edited file can't change results
 // beyond the model a round trained from (which a commit must match, so a wrong one only makes us see no commits).
-std::map<uint256, std::pair<uint256, TrainingState>> g_saved GUARDED_BY(g_training_mutex);
+/** What a finished round hands the next one: its base, schedule state, and (v4) fallback head and lineage. */
+struct Known {
+    uint256 canonical;
+    TrainingState state;
+    uint256 fallback_head;
+    std::vector<uint256> lineage;
+};
+std::map<uint256, Known> g_saved GUARDED_BY(g_training_mutex);
 bool g_saved_loaded GUARDED_BY(g_training_mutex){false};
 
 fs::path SavedPath(BlockManager& blockman) { return blockman.GetBlocksDir() / "training_rounds.txt"; }
@@ -49,30 +56,41 @@ void LoadSaved(BlockManager& blockman) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex
     std::ifstream f{SavedPath(blockman).std_path()};
     std::string line;
     while (std::getline(f, line)) {
-        // "end_hash model phase nscored best since [work prev_best]"; older two-field lines are ignored (recomputed).
-        // Six-field lines come from builds before work/prev_best; they only matter from phase 10, which those builds
-        // could never reach, so a six-field line in phase 10 or later is ignored (recomputed) too.
+        // "end_hash model phase nscored best since work prev_best fallback_head lineage" (lineage: comma-separated,
+        // "-" if empty). Lines from builds before v4 lack the last two and are ignored (recomputed once).
         std::istringstream in{line};
-        std::string end, model;
+        std::string end, model, fb, lin;
         TrainingState st;
-        if (!(in >> end >> model >> st.phase >> st.nscored >> st.best >> st.since)) continue;
-        if (!(in >> st.work >> st.prev_best)) {
-            if (st.phase >= 10) continue;
-            st.work = st.prev_best = 0;
-        }
+        if (!(in >> end >> model >> st.phase >> st.nscored >> st.best >> st.since >> st.work >> st.prev_best >> fb >> lin)) continue;
         auto e = uint256::FromHex(end);
         auto m = uint256::FromHex(model);
-        if (e && m && st.phase >= 0 && st.phase < TRAINING_UNLIMITED) g_saved[*e] = {*m, st};
+        auto f = uint256::FromHex(fb);
+        if (!e || !m || !f || st.phase < 0 || st.phase >= TRAINING_UNLIMITED) continue;
+        Known k{*m, st, *f, {}};
+        bool ok = true;
+        if (lin != "-") {
+            std::istringstream ls{lin};
+            std::string part;
+            while (std::getline(ls, part, ',')) {
+                auto x = uint256::FromHex(part);
+                if (!x || k.lineage.size() >= TRAINING_LINEAGE) { ok = false; break; }
+                k.lineage.push_back(*x);
+            }
+        }
+        if (ok) g_saved[*e] = std::move(k);
     }
     if (!g_saved.empty()) LogInfo("Proof of training: loaded %d saved round results\n", g_saved.size());
 }
 
-void Save(BlockManager& blockman, const uint256& end, const uint256& canonical, const TrainingState& st) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex)
+void Save(BlockManager& blockman, const uint256& end, const Known& k) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex)
 {
-    if (!g_saved.emplace(end, std::pair{canonical, st}).second) return;
+    if (!g_saved.emplace(end, k).second) return;
+    const TrainingState& st = k.state;
+    std::string lin;
+    for (const uint256& x : k.lineage) lin += (lin.empty() ? "" : ",") + x.GetHex();
     std::ofstream f{SavedPath(blockman).std_path(), std::ios::app};
-    f << end.GetHex() << ' ' << canonical.GetHex() << ' ' << st.phase << ' ' << st.nscored << ' ' << st.best << ' ' << st.since
-      << ' ' << st.work << ' ' << st.prev_best << '\n';
+    f << end.GetHex() << ' ' << k.canonical.GetHex() << ' ' << st.phase << ' ' << st.nscored << ' ' << st.best << ' ' << st.since
+      << ' ' << st.work << ' ' << st.prev_best << ' ' << k.fallback_head.GetHex() << ' ' << (lin.empty() ? "-" : lin) << '\n';
 }
 
 } // namespace
@@ -272,6 +290,16 @@ bool TicketLike(const CTxOut& o)
 }
 
 /** Mirrors Ledger._final(): round `prev` made final by round `cur`. */
+/** v4: a FAIL that doesn't cost the checker its pay even if the commit passed: slice 0 of a commit on the other line
+ *  starts from a model the checker may not be able to get (that's why it trained from the other one). Before v4 all
+ *  commits share one base, so this never applies. */
+bool TrainingExcused(const TrainingRound& r, const std::string& checker, const std::string& target, int slice)
+{
+    if (slice != 0) return false;
+    auto c = r.commits.find(checker), t = r.commits.find(target);
+    return c != r.commits.end() && t != r.commits.end() && c->second.base != t->second.base;
+}
+
 TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
 {
     TrainingFinal f;
@@ -288,7 +316,7 @@ TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
     for (const auto& [t, js] : prev.assign) {
         for (size_t j = 0; j < js.size(); ++j) {
             const std::string& st = prev.jobs.at(t)[j];
-            if (st.empty() || st == "forged" || (st == "fail" && final_good[t])) dutiful.erase(js[j].first);
+            if (st.empty() || st == "forged" || (st == "fail" && final_good[t] && !TrainingExcused(prev, js[j].first, t, js[j].second))) dutiful.erase(js[j].first);
         }
     }
     for (const auto& [t, _] : prev.commits) {
@@ -327,8 +355,11 @@ TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
 }
 
 /** prev: round e-1 in detail (needed by v3 rounds after v3 rounds), or nullptr; see TrainingRound::level. */
-TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const TrainingState& start, const TrainingRound* prev, BlockManager& blockman, const Consensus::Params& p)
+TrainingRound Compute(const CBlockIndex* tip, int e, const Known& in, const TrainingRound* prev, BlockManager& blockman, const Consensus::Params& p)
 {
+    const uint256& base = in.canonical;
+    const TrainingState& start = in.state;
+    const bool fb_on = TrainingFallbackOn(e, p);
     const int L = p.training_epoch, half = L / 2, nslices = p.training_slices;
     TrainingRound r;
     r.epoch = e;
@@ -339,6 +370,9 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
     r.start = start;
     r.state = start;
     r.canonical = base;
+    r.fallback_head = in.fallback_head;
+    r.lineage = in.lineage;
+    r.fallback = !fb_on ? base : !in.fallback_head.IsNull() ? in.fallback_head : !in.lineage.empty() ? in.lineage[0] : base;
     r.complete = tip->nHeight >= (e + 1) * L - 1;
     const bool parked = start.phase >= TrainingStagesFor(e, p); // complete (or waiting): no commits count, nothing is paid
     const CScript deposit_script = TrainingDepositScript();
@@ -363,13 +397,14 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
             }
             if (!msg || msg->epoch != uint32_t(e) || msg->ver != r.version) continue;
             if (msg->kind == 'C' && in_commit) {
-                if (msg->base != base || int(msg->fps.size()) != nslices || tx.vout.size() < 2 || !TicketLike(tx.vout[1])) continue;
+                const bool on_line = msg->base == base || (r.fallback != base && msg->base == r.fallback);
+                if (!on_line || int(msg->fps.size()) != nslices || tx.vout.size() < 2 || !TicketLike(tx.vout[1])) continue;
                 CAmount deposit = 0;
                 if (r.version == 3) {
                     if (tx.vout.size() < 3 || tx.vout[2].scriptPubKey != deposit_script || tx.vout[2].nValue < p.training_deposit) continue;
                     deposit = tx.vout[2].nValue;
                 }
-                r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h, deposit};
+                r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h, deposit, msg->base};
             } else if (msg->kind == 'V' && !in_commit) {
                 const COutPoint& in = tx.vin[0].prevout;
                 verdicts[{in.hash.GetHex(), in.n}].push_back(*msg);
@@ -466,7 +501,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
         for (const auto& [target, js] : r.assign) {
             for (size_t j = 0; j < js.size(); ++j) {
                 const std::string& st = r.jobs[target][j];
-                if (st.empty() || st == "forged" || (st == "fail" && passed.count(target))) dutiful.erase(js[j].first);
+                if (st.empty() || st == "forged" || (st == "fail" && passed.count(target) && !TrainingExcused(r, js[j].first, target, js[j].second))) dutiful.erase(js[j].first);
             }
         }
     }
@@ -480,8 +515,6 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
         }
     }
     for (const std::string& t : r.juror_bad) dutiful.erase(t);
-    std::optional<std::string> best;
-    uint64_t best_score = 0;
     for (const std::string& t : order) {
         if (!r.assign.count(t)) continue;
         uint64_t score = 0;
@@ -494,10 +527,6 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
                 score = first ? scores[t][j] : std::min(score, scores[t][j]);
                 first = false;
             }
-            if (!best || score > best_score) {
-                best = t;
-                best_score = score;
-            }
         }
         r.result[t] = {passed.count(t) > 0, score};
     }
@@ -509,30 +538,66 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const uint256& base, const 
         r.accepted.resize(TRAINING_MAX_PAYOUTS);
         std::sort(r.accepted.begin(), r.accepted.end());
     }
-    std::optional<uint64_t> round_score;
-    if (TrainingMerges(e, p) && !r.accepted.empty()) { // the average of every accepted commit, scored by their average
-        std::vector<uint256> finals;
-        uint64_t sum = 0;
-        for (const std::string& t : r.accepted) {
-            finals.push_back(r.commits.at(t).fps.back());
-            sum += r.result.at(t).second;
-        }
-        if (finals.size() == 1) {
-            r.canonical = finals[0];
-        } else {
-            r.canonical = TrainingMergeId(finals);
+    // v4: every accepted commit is paid, but the next model follows one line. Before v4 every commit is on the main
+    // line, so this is the old rule.
+    std::vector<std::string> main_acc, fb_acc;
+    for (const std::string& t : r.accepted) (r.commits.at(t).base == base ? main_acc : fb_acc).push_back(t);
+    const bool fb_wins = fb_on && fb_acc.size() >= 2 && fb_acc.size() > main_acc.size();
+    const std::vector<std::string>& win = fb_wins ? fb_acc : main_acc;
+    // The average (or before merging, the best) of a line's accepted finals; its score.
+    auto combine = [&](const std::vector<std::string>& acc, std::vector<uint256>& parts) -> std::pair<uint256, uint64_t> {
+        parts.clear();
+        if (TrainingMerges(e, p)) {
+            std::vector<uint256> finals;
+            uint64_t sum = 0;
+            for (const std::string& t : acc) {
+                finals.push_back(r.commits.at(t).fps.back());
+                sum += r.result.at(t).second;
+            }
+            if (finals.size() == 1) return {finals[0], sum};
+            const uint256 id = TrainingMergeId(finals);
             std::sort(finals.begin(), finals.end(), [](const uint256& a, const uint256& b) { return Display(a) < Display(b); });
-            r.merged = std::move(finals);
+            parts = std::move(finals);
+            return {id, sum / acc.size()};
         }
-        round_score = sum / r.accepted.size();
+        std::optional<std::string> best;
+        uint64_t best_score = 0;
+        for (const std::string& t : acc) { // highest score, ties to the lowest txid
+            if (!best || r.result.at(t).second > best_score) {
+                best = t;
+                best_score = r.result.at(t).second;
+            }
+        }
+        return {r.commits.at(*best).fps.back(), best_score};
+    };
+    std::optional<uint64_t> round_score;
+    r.next_lineage = r.lineage;
+    if (!win.empty()) {
+        const auto [next, score] = combine(win, r.merged);
+        r.canonical = next;
+        round_score = score;
+        r.line = fb_wins ? "fallback" : "main";
+        const uint256& parent = fb_wins ? r.fallback : base;
+        if (r.next_lineage.empty() || r.next_lineage.front() != parent) r.next_lineage.insert(r.next_lineage.begin(), parent);
+        if (!fb_wins && !fb_acc.empty()) r.next_fallback_head = combine(fb_acc, r.fallback_merged).first; // the fallback line goes on
+    } else if (fb_on && !parked && r.commits.empty() && r.fallback != base) {
+        // Nobody could train from the base: roll back to the fallback, one level per empty round.
+        r.canonical = r.fallback;
+        r.line = "rollback";
+        if (r.fallback != r.fallback_head && !r.next_lineage.empty()) r.next_lineage.erase(r.next_lineage.begin());
     } else {
-        r.canonical = best ? r.commits[*best].fps.back() : base;
-        if (best) round_score = best_score;
+        r.canonical = base;
+        r.line = "none";
+        r.next_fallback_head = r.fallback_head;
     }
-    r.state = TrainingAdvance(start, round_score, TrainingMerges(e, p) ? r.accepted.size() : 1, e, p, TrainingStagesFor(e, p));
+    if (r.next_lineage.size() > TRAINING_LINEAGE) r.next_lineage.resize(TRAINING_LINEAGE);
+    r.state = TrainingAdvance(start, round_score, TrainingMerges(e, p) ? win.size() : 1, e, p, TrainingStagesFor(e, p));
     if (r.state.phase != start.phase && TrainingModelOf(r.state.phase) != TrainingModelOf(start.phase)) {
         r.canonical = ModelInit(TrainingModelOf(r.state.phase), p); // the next phase trains another model: fresh weights
         r.merged.clear();
+        r.next_lineage.clear(); // a rollback never goes past a model's fresh weights
+        r.next_fallback_head.SetNull();
+        r.fallback_merged.clear();
     }
     if (prev_v3 && prev && prev->level >= 1) r.final_prev = Final(*prev, r);
     return r;
@@ -581,6 +646,11 @@ uint256 TrainingMergeId(std::vector<uint256> fps)
     return FromDisplay(digest);
 }
 
+bool TrainingFallbackOn(int epoch, const Consensus::Params& p)
+{
+    return int64_t{epoch} * p.training_epoch >= p.training_fallback_height;
+}
+
 int TrainingVersion(int epoch, const Consensus::Params& p)
 {
     const int64_t h = int64_t{epoch} * p.training_epoch;
@@ -603,16 +673,16 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
     };
     // The result (next model, schedule state) of finished round e, if known on this chain (in memory, else saved
     // on disk); round -1's is the genesis model.
-    auto known = [&](int e) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> std::optional<std::pair<uint256, TrainingState>> {
-        if (e < 0) return std::pair{GenesisModel(p), TrainingState{}};
-        if (const TrainingRound* r = cached(e)) return std::pair{r->canonical, r->state};
+    auto known = [&](int e) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> std::optional<Known> {
+        if (e < 0) return Known{GenesisModel(p), TrainingState{}, uint256{}, {}};
+        if (const TrainingRound* r = cached(e)) return Known{r->canonical, r->state, r->next_fallback_head, r->next_lineage};
         if (auto it = g_saved.find(end_of(e)->GetBlockHash()); it != g_saved.end()) return it->second;
         return std::nullopt;
     };
     if (const TrainingRound* r = cached(epoch)) return *r;
     auto finish = [&](int e, TrainingRound r) EXCLUSIVE_LOCKS_REQUIRED(g_training_mutex) -> const TrainingRound& {
         const uint256 end = end_of(e)->GetBlockHash();
-        Save(blockman, end, r.canonical, r.state);
+        Save(blockman, end, Known{r.canonical, r.state, r.next_fallback_head, r.next_lineage});
         return g_rounds.emplace(end, std::move(r)).first->second;
     };
     // Newest round before `epoch` whose result we know; roll forward from there. A v3 round needs the round before
@@ -631,15 +701,13 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
                     continue;
                 }
             }
-            uint256 base;
-            TrainingState st;
+            Known in;
             if (auto k = known(j - 1)) {
-                std::tie(base, st) = *k;
+                in = std::move(*k);
             } else {
-                base = prev->canonical;
-                st = prev->state;
+                in = Known{prev->canonical, prev->state, prev->next_fallback_head, prev->next_lineage};
             }
-            TrainingRound r = Compute(tip, j, base, st, prev, blockman, p);
+            TrainingRound r = Compute(tip, j, in, prev, blockman, p);
             if (r.level < 2 && j >= u) return std::nullopt; // not enough context: caller starts from genesis
             if (j == epoch) {
                 if (done(j) && r.level == 2) return finish(j, std::move(r));
@@ -690,9 +758,10 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
     const int nslices = p.training_slices;
     // Merge ids name no file: fetching one means fetching the checkpoints it averages.
     std::map<uint256, std::vector<uint256>> merges;
-    for (int k = std::max(0, e - 3); k <= e; ++k) {
+    for (int k = std::max(0, e - 20); k <= e; ++k) { // wide enough for (v4) fallback lines and rollbacks
         const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
         if (!r.merged.empty()) merges[r.canonical] = r.merged;
+        if (!r.fallback_merged.empty()) merges[r.next_fallback_head] = r.fallback_merged;
     }
     auto fetch = [&](const uint256& fp, uint32_t size) {
         if (auto it = merges.find(fp); it != merges.end()) {
@@ -702,7 +771,7 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
         }
     };
     auto keep = [&](const uint256& fp, uint32_t size) { if (!out.count(fp)) out[fp] = size | BLOB_KEEP_ONLY; };
-    auto start_of = [](const TrainingRound& r, const TrainingCommit& c, int s) { return s == 0 ? r.base : c.fps[s - 1]; };
+    auto start_of = [](const TrainingRound& r, const TrainingCommit& c, int s) { return s == 0 ? (c.base.IsNull() ? r.base : c.base) : c.fps[s - 1]; };
     auto file_size = [](int phase) { // pieced models: the index, flagged so the blob store also fetches its pieces
         const TrainingModel& m = TRAINING_MODELS[TrainingModelOf(phase)];
         return m.checkpoint_size | (m.pieced ? BLOB_PIECED : 0);
@@ -711,6 +780,7 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
         const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
         const uint32_t size = file_size(r.start.phase);
         fetch(r.base, size);
+        if (r.fallback != r.base) fetch(r.fallback, size); // v4: what fallback commits train from
         if (r.complete) fetch(r.canonical, file_size(r.state.phase));
         for (const auto& [_, c] : r.commits) {
             if (!c.fps.empty()) fetch(c.fps.back(), size);

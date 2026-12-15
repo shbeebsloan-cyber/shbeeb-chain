@@ -1,7 +1,9 @@
 # Unshared checkpoints must not stall training (design, not built)
 
-Status: proposal, 2026-12-14. Needs a node and trainer upgrade (a new training version, "v4") with an activation
-height announced in advance.
+Status: built 2026-12-15, **not scheduled**: `training_fallback_height` (`FALLBACK` in protocol.py) is unset on main and
+testnet until an activation height is agreed and announced. Implemented as its own activation flag, not a new message
+version: commits already name their base, so no transaction format changes. Regtest: `-testactivationheight=trainingfallback@N`;
+test: `fallback_test.py`. Replaying all 114 mainnet rounds gives identical models, accepted commits and payouts.
 
 ## What went wrong (rounds 107 to 110)
 
@@ -55,6 +57,14 @@ At the end of round e:
 
 Counting accepted commits isn't Sybil-proof, but nothing here is: it uses the same assumption as checking already does.
 
+### 2b. Checking across lines (found by the test)
+
+A fallback trainer assigned to check slice 0 of a main-line commit has to start from the main base, which is exactly
+the model it couldn't get, so it votes FAIL. Under the old rule a FAIL on a commit the majority passed costs the
+checker its pay. v4 excuses that one case: a FAIL on **slice 0 of a commit on the other line** doesn't count against
+the checker (the vote still counts toward the commit's result). Every other slice starts from the committer's own
+checkpoints, so failing those is judged as before. Applied both per round and in v3's final pay.
+
 ### 3. Rollback on an empty round
 
 If round e has **no commits at all** (main or fallback), the next base rolls back one level instead of carrying
@@ -106,8 +116,14 @@ These need no fork and can go out first:
 - **Fallback isn't free work:** a fallback trainer trains from an older model. If the main line keeps winning, their
   work is paid but never merged. That is the price of not freezing.
 - **Two lines per round** means checkers need both bases' files; a checker only downloads the line it's assigned to.
-- **Open:** should a fallback line need some minimum (e.g. 2 accepted commits) to take over, so one stray fallback
-  commit can't replace a healthy main line that just had a quiet round? Proposed: yes, 2.
+- **Decided:** the fallback line needs at least 2 accepted commits (and more than the main line) to take over.
+- **Trade-off:** a round with no commits at all rolls the base back even if it was fine (the chain can't tell "nobody
+  could build it" from "nobody was online"). The cost is the progress of one round per empty round; lineage is at most
+  8 deep. If quiet rounds become common, a later change could require 2 empty rounds in a row.
+- **Saved results:** nodes keep the fallback head and lineage in `blocks/training_rounds.txt`; lines from older builds
+  are ignored, so the first start after upgrading recomputes every round from the chain once (a few seconds today).
+  This also fixes an old bug where nodes restored different "accepted commits in this phase" counters (only used
+  from phase 10, and reset at every phase change, so it never split the chain).
 - **Open:** phase changes (new model starts fresh) end any rollback: F_e is never older than the phase's fresh model.
 
 ## Tests to write

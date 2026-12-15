@@ -100,16 +100,16 @@ PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
-                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000),
+                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=NEVER),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
-                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000),
+                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=NEVER),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
-                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER),
+                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
-    # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N
+    # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N
     # FLOOR (accepted commits before Shbeeb SLM's phase may end): main = 100 tokens per weight x 126,222,336
     # weights / 122,880 tokens a commit = 102,720 exactly; regtest 3.
 }
@@ -170,6 +170,22 @@ def slice_len(phase, p):
 def merges(e, p):
     """Merging (DESIGN.md "Merging trainers' work"): from round e on, the next model averages every accepted commit."""
     return e * p["L"] >= p["MERGE"]
+
+
+LINEAGE = 8                     # v4: earlier bases remembered for rollbacks
+
+
+def fallback_on(e, p):
+    """v4 (AVAILABILITY.md): from round e on, commits may train from the fallback model, the next base follows the
+    line with more accepted commits (the fallback line needs at least 2), and an empty round rolls the base back."""
+    return e * p["L"] >= p["FALLBACK"]
+
+
+def excused(commits, checker, target, s):
+    """v4: a FAIL that doesn't cost the checker its pay even if the commit passed: slice 0 of a commit on the other
+    line starts from a model the checker may not be able to get. Before v4 all commits share one base: never."""
+    return (s == 0 and checker in commits and target in commits
+            and commits[checker].get("base") != commits[target].get("base"))
 
 
 def merge_id(fps):
@@ -421,6 +437,21 @@ class Ledger:
         """Fingerprint of the shared model that round e trains from."""
         return self.genesis_fp() if e <= 0 else self.round(e - 1)["canonical"]
 
+    def line_for(self, e):
+        """v4: (fallback head or None, lineage) round e starts with."""
+        if e <= 0:
+            return None, []
+        prev = self.round(e - 1)
+        return prev["next_fallback_head"], prev["next_lineage"]
+
+    def fallback_for(self, e):
+        """v4: the model round e's fallback commits train from (== model_for(e) when there is none)."""
+        base = self.model_for(e)
+        if not fallback_on(e, self.p):
+            return base
+        head, lineage = self.line_for(e)
+        return head or (lineage[0] if lineage else base)
+
     def state_for(self, e):
         """Schedule state round e runs in (phase etc.), from all earlier rounds."""
         return dict(START_STATE) if e <= 0 else self.round(e - 1)["state"]
@@ -440,6 +471,9 @@ class Ledger:
         if end_hash and self.rounds.get(e, {}).get("end_hash") == end_hash:
             return self.rounds[e]
         base = self.model_for(e)
+        fb_head, lineage = self.line_for(e)
+        fallback = self.fallback_for(e)
+        fb_on = fallback_on(e, self.p)
         start = self.state_for(e)
         parked = start["phase"] >= stages_for(e, self.p)
         nslices = self.p["STEPS"] // self.p["SLICE"]
@@ -463,7 +497,7 @@ class Ledger:
                 if parked or not msg or msg["epoch"] != e or msg["ver"] != ver:
                     continue
                 if msg["kind"] == "C" and in_commit:
-                    if (msg["base"] != base or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
+                    if (msg["base"] not in (base, fallback) or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
                             or not ticket_like(tx["vout"][1], self.p)):
                         continue
                     deposit = 0
@@ -474,7 +508,7 @@ class Ledger:
                         deposit = round(tx["vout"][2]["value"] * COIN)
                     commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],
                                            "script": tx["vout"][1]["scriptPubKey"]["hex"], "height": h,
-                                           "deposit": deposit}
+                                           "deposit": deposit, "base": msg["base"]}
                 elif msg["kind"] == "V" and not in_commit:
                     vin = tx["vin"][0]
                     verdicts.setdefault((vin.get("txid"), vin.get("vout")), []).append(msg)
@@ -527,9 +561,9 @@ class Ledger:
             passed = {t for t in order if t in assign and 2 * jobs[t].count("pass") > len(jobs[t])}
             dutiful = set(order)
             for t, js in assign.items():
-                for j, (checker, _) in enumerate(js):
+                for j, (checker, _s) in enumerate(js):
                     st = jobs[t][j]
-                    if st is None or st == "forged" or (st == "fail" and t in passed):
+                    if st is None or st == "forged" or (st == "fail" and t in passed and not excused(commits, checker, t, _s)):
                         dutiful.discard(checker)
         # v3: jury decisions, and jurors that didn't do their jury duty
         good = {t: 2 * jobs[t].count("pass") > len(js) for t, js in jury.items()}
@@ -542,29 +576,56 @@ class Ledger:
         dutiful -= juror_bad
         accepted = [t for t in order if t in passed and t in dutiful]
         score = {t: min(x for x, st in zip(scores[t], jobs[t]) if st == "pass") for t in accepted}
-        best = None
-        for t in accepted:                                   # highest score; ties go to the lowest txid
-            if best is None or score[t] > score[best]:
-                best = t
         if len(accepted) > MAX_PAYOUTS:
             accepted = sorted(sorted(accepted, key=lambda t: -score[t])[:MAX_PAYOUTS])   # stable: ties keep txid order
         result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
-        merged = []
-        if merges(e, self.p) and accepted:                   # the average of every accepted commit, and its score
-            finals = sorted(commits[t]["fps"][-1] for t in accepted)
-            canonical = finals[0] if len(finals) == 1 else merge_id(finals)
-            merged = finals if len(finals) > 1 else []
-            round_score = sum(score[t] for t in accepted) // len(accepted)
+        # v4: every accepted commit is paid, but the next model follows one line (before v4 all are on the main line)
+        main_acc = [t for t in accepted if commits[t]["base"] == base]
+        fb_acc = [t for t in accepted if commits[t]["base"] != base]
+        fb_wins = fb_on and len(fb_acc) >= 2 and len(fb_acc) > len(main_acc)
+        win = fb_acc if fb_wins else main_acc
+
+        def combine(acc):
+            """(model, score, merged parts) of a line: the average of its finals (before merging: the best one)."""
+            if merges(e, self.p):
+                finals = sorted(commits[t]["fps"][-1] for t in acc)
+                if len(finals) == 1:
+                    return finals[0], score[acc[0]], []
+                return merge_id(finals), sum(score[t] for t in acc) // len(acc), finals
+            best = None
+            for t in acc:                                    # highest score; ties go to the lowest txid
+                if best is None or score[t] > score[best]:
+                    best = t
+            return commits[best]["fps"][-1], score[best], []
+
+        merged, fallback_merged, next_fb_head, next_lineage = [], [], None, list(lineage)
+        round_score = None
+        if win:
+            canonical, round_score, merged = combine(win)
+            line = "fallback" if fb_wins else "main"
+            parent = fallback if fb_wins else base
+            if not next_lineage or next_lineage[0] != parent:
+                next_lineage.insert(0, parent)
+            if not fb_wins and fb_acc:                       # the fallback line goes on
+                next_fb_head, _, fallback_merged = combine(fb_acc)
+        elif fb_on and not parked and not commits and fallback != base:
+            canonical, line = fallback, "rollback"           # nobody could train from the base: one level back
+            if fallback != fb_head and next_lineage:
+                next_lineage.pop(0)
         else:
-            canonical = commits[best]["fps"][-1] if best else base
-            round_score = score[best] if best else None
-        state = advance(start, round_score, self.p, stages_for(e, self.p), len(accepted) if merges(e, self.p) else 1, e)
+            canonical, line, next_fb_head = base, "none", fb_head
+        next_lineage = next_lineage[:LINEAGE]
+        state = advance(start, round_score, self.p, stages_for(e, self.p), len(win) if merges(e, self.p) else 1, e)
         if state["phase"] != start["phase"] and model_of(state["phase"]) != model_of(start["phase"]):
             canonical = init_fp(model_of(state["phase"]))     # next phase trains another model: start it fresh
-            merged = []
+            merged, fallback_merged, next_fb_head, next_lineage = [], [], None, []
         if merged:
             self.merged[canonical] = merged
+        if fallback_merged:
+            self.merged[next_fb_head] = fallback_merged
         info = {"epoch": e, "version": ver, "phase": start["phase"], "start": start, "state": state, "base": base, "commits": commits, "order": order, "assign": assign,
+                "fallback": fallback, "fallback_head": fb_head, "lineage": lineage, "line": line,
+                "next_fallback_head": next_fb_head, "next_lineage": next_lineage, "fallback_merged": fallback_merged,
                 "mid_hash": mid_hash, "result": result, "accepted": accepted,
                 "canonical": canonical, "merged": merged, "end_hash": end_hash,
                 "passed": passed, "jobs": jobs, "scores": scores, "juror_bad": juror_bad,
@@ -579,9 +640,9 @@ class Ledger:
         final_good = {t: cur["good"][t] if t in cur["good"] else t in prev["passed"] for t in prev["order"]}
         dutiful = set(prev["order"]) - prev["juror_bad"]
         for t, js in prev["assign"].items():
-            for j, (checker, _) in enumerate(js):
+            for j, (checker, _s) in enumerate(js):
                 st = prev["jobs"][t][j]
-                if st is None or st == "forged" or (st == "fail" and final_good[t]):
+                if st is None or st == "forged" or (st == "fail" and final_good[t] and not excused(prev["commits"], checker, t, _s)):
                     dutiful.discard(checker)
         paid = [t for t in prev["order"] if final_good[t] and t in dutiful]
         def fscore(t):

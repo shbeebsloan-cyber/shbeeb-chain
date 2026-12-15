@@ -666,6 +666,11 @@ static RPCMethod gettraininginfo()
                 {{RPCResult::Type::STR_HEX, "", "checkpoint fingerprint"}}},
             {RPCResult::Type::ARR, "next_merged_from", /*optional=*/true, "when next_model is a merge id: the checkpoints it averages",
                 {{RPCResult::Type::STR_HEX, "", "checkpoint fingerprint"}}},
+            {RPCResult::Type::STR_HEX, "fallback_model", /*optional=*/true, "v4: the model fallback commits train from (when it differs from base_model)"},
+            {RPCResult::Type::STR, "line", /*optional=*/true, "v4: what next_model follows: main, fallback, rollback (empty round) or none"},
+            {RPCResult::Type::STR_HEX, "next_fallback_model", /*optional=*/true, "v4: the next round's fallback line head, if this round had accepted fallback commits"},
+            {RPCResult::Type::ARR, "next_fallback_merged_from", /*optional=*/true, "v4: when next_fallback_model is a merge id: the checkpoints it averages",
+                {{RPCResult::Type::STR_HEX, "", "checkpoint fingerprint"}}},
             {RPCResult::Type::ARR, "commits", "valid commits, in rule order",
             {
                 {RPCResult::Type::OBJ, "", "",
@@ -685,6 +690,7 @@ static RPCMethod gettraininginfo()
                     {RPCResult::Type::BOOL, "pass", /*optional=*/true, "passed its checks"},
                     {RPCResult::Type::NUM, "score", /*optional=*/true, "held-out score counted for it (accepted only)"},
                     {RPCResult::Type::NUM, "deposit", /*optional=*/true, "v3: deposit posted, in satoshis"},
+                    {RPCResult::Type::BOOL, "fallback", /*optional=*/true, "v4: trained from fallback_model"},
                 }},
             }},
             {RPCResult::Type::ARR, "accepted", "commit txids accepted by this round's checks (v1/v2: paid next round; v3: the model and schedule follow them, pay waits for final_prev of the next round)", {{RPCResult::Type::STR_HEX, "", ""}}},
@@ -773,6 +779,7 @@ static RPCMethod gettraininginfo()
     if (p.training_model2_height < std::numeric_limits<int>::max()) rule.pushKV("model2_height", p.training_model2_height);
     if (p.training_ladder_height < std::numeric_limits<int>::max()) rule.pushKV("ladder_height", p.training_ladder_height);
     if (p.training_merge_height < std::numeric_limits<int>::max()) rule.pushKV("merge_height", p.training_merge_height);
+    if (p.training_fallback_height < std::numeric_limits<int>::max()) rule.pushKV("fallback_height", p.training_fallback_height);
     if (p.training_transformer_height < std::numeric_limits<int>::max()) rule.pushKV("transformer_height", p.training_transformer_height);
     if (p.training_tokt2_height < std::numeric_limits<int>::max()) rule.pushKV("tokt2_height", p.training_tokt2_height);
     if (p.training_tokt3_height < std::numeric_limits<int>::max()) rule.pushKV("tokt3_height", p.training_tokt3_height);
@@ -794,6 +801,12 @@ static RPCMethod gettraininginfo()
         if (!prev.merged.empty() && prev.canonical == r.base) out.pushKV("base_merged_from", parts(prev.merged));
     }
     if (!r.merged.empty()) out.pushKV("next_merged_from", parts(r.merged));
+    if (node::TrainingFallbackOn(epoch, p)) {
+        if (r.fallback != r.base) out.pushKV("fallback_model", r.fallback.GetHex());
+        out.pushKV("line", r.line);
+        if (!r.next_fallback_head.IsNull()) out.pushKV("next_fallback_model", r.next_fallback_head.GetHex());
+        if (!r.fallback_merged.empty()) out.pushKV("next_fallback_merged_from", parts(r.fallback_merged));
+    }
     UniValue commits(UniValue::VARR);
     for (const auto& [txid, c] : r.commits) {
         UniValue o(UniValue::VOBJ);
@@ -817,6 +830,7 @@ static RPCMethod gettraininginfo()
             o.pushKV("score", v->second.second);
         }
         if (r.version == 3) o.pushKV("deposit", c.deposit);
+        if (node::TrainingFallbackOn(epoch, p)) o.pushKV("fallback", c.base != r.base);
         commits.push_back(std::move(o));
     }
     out.pushKV("commits", std::move(commits));

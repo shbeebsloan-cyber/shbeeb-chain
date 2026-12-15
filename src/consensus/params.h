@@ -145,6 +145,8 @@ struct Params {
     int training_ladder_height{std::numeric_limits<int>::max()};
     /** First height whose round's next model is the exact average of every accepted commit (node/training.h). */
     int training_merge_height{std::numeric_limits<int>::max()};
+    /** v4 (contrib/shbeeb/training/AVAILABILITY.md): fallback commits, line choice, rollback on an empty round. */
+    int training_fallback_height{std::numeric_limits<int>::max()};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */

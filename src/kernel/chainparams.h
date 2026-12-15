@@ -143,6 +143,7 @@ public:
         std::optional<int> training_model2_height{}; // -testactivationheight=trainingmodel2@N
         std::optional<int> training_ladder_height{}; // -testactivationheight=trainingladder@N
         std::optional<int> training_merge_height{}; // -testactivationheight=trainingmerge@N
+        std::optional<int> training_fallback_height{}; // -testactivationheight=trainingfallback@N
         std::optional<int> training_transformer_height{}; // -testactivationheight=trainingtransformer@N
         std::optional<int> training_tokt2_height{}; // -testactivationheight=trainingtokt2@N
         std::optional<int> training_tokt3_height{}; // -testactivationheight=trainingtokt3@N

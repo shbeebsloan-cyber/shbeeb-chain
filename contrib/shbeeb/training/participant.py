@@ -66,6 +66,7 @@ class Store:
         return m
 
 
+FALLBACK_WAIT = 900       # v4: wait this long (s) for the round's model before training from the fallback instead
 UPLOAD_HOLD_BLOCKS = 10   # wait this far into the commit window for our last files to get out, then commit anyway
 
 
@@ -123,6 +124,7 @@ class Participant:
         self.audit, self.appeal = audit, appeal
         self.disputes = {}           # target txid -> our dispute txid
         self.why = {}                # (target, slice) -> why our check of it failed
+        self.fell_back = None        # v4: (round, why) when we last trained from the fallback model
         self._checked = {}           # epoch -> {(kind, target, slice): (ok, score, reveal)} done so far
         self.missing = []            # checkpoints the last non-final check() was still waiting for
         self.pending_wait = 20       # seconds a non-final check waits for a missing checkpoint before retrying later
@@ -192,7 +194,17 @@ class Participant:
         ver = P.version_for(e, p)
         v2 = ver >= 2
         base_fp = self.ledger.model_for(e)
-        model = self.model(base_fp)          # fresh weights, the merged average of last round, or a checkpoint
+        fallback_fp = self.ledger.fallback_for(e)
+        if fallback_fp != base_fp:
+            # v4: if the round's model can't be built (its checkpoints were never shared), train from the fallback
+            try:
+                model = self.model(base_fp, wait=FALLBACK_WAIT)
+            except LookupError as ex:
+                self.fell_back = (e, str(ex))
+                base_fp = fallback_fp
+                model = self.model(base_fp)
+        else:
+            model = self.model(base_fp)      # fresh weights, the merged average of last round, or a checkpoint
         if base_fp not in self.ledger.merged:
             self.store.put(model)
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
@@ -231,7 +243,7 @@ class Participant:
             return False, 0, None
         if mode == "forge_pass":
             return True, 1, os.urandom(32).hex()
-        start_fp = info["base"] if s == 0 else c["fps"][s - 1]
+        start_fp = c.get("base", info["base"]) if s == 0 else c["fps"][s - 1]   # v4: a fallback commit's own base
         try:
             model = self.model(start_fp, wait=self.final_wait if final else self.pending_wait)
         except AssertionError:
@@ -329,7 +341,8 @@ class Participant:
         nslices = self.ledger.p["STEPS"] // self.ledger.p["SLICE"]
         for t in targets:
             s = rng.choice(P.audit_slices(info["end_hash"], t, nslices))   # the slices nodes fetch for audits
-            start_fp = info["base"] if s == 0 else info["commits"][t]["fps"][s - 1]
+            c = info["commits"][t]
+            start_fp = c.get("base", info["base"]) if s == 0 else c["fps"][s - 1]
             try:
                 self.model(start_fp)                         # not shared (yet): skip it, don't dispute
             except (LookupError, AssertionError):

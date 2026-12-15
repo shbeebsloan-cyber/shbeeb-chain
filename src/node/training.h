@@ -120,6 +120,17 @@ static constexpr uint64_t TRAINING_SCORE_CAP{uint64_t{1} << 40};
  * checkers build the average themselves (ptrain.merge). One accepted commit: its final checkpoint, as before.
  */
 bool TrainingMerges(int epoch, const Consensus::Params& p);
+/**
+ * v4, fallback (rounds starting at or after training_fallback_height; contrib/shbeeb/training/AVAILABILITY.md): a
+ * commit may train from the round's fallback model F instead of its base B, so trainers who can't download B (its
+ * checkpoints were never shared) keep working. F is the merge of the previous round's accepted fallback commits if
+ * there were any, else the newest earlier base (lineage[0]). Both lines are checked together and every accepted
+ * commit is paid; the next base follows the fallback line only if it has at least 2 accepted commits and more than
+ * the main line. A round with no commits at all rolls the base back to F (one level per empty round, at most
+ * TRAINING_LINEAGE levels, never past a model's fresh weights) instead of carrying an unbuildable base forward.
+ */
+bool TrainingFallbackOn(int epoch, const Consensus::Params& p);
+static constexpr size_t TRAINING_LINEAGE{8};
 uint256 TrainingMergeId(std::vector<uint256> fps);
 std::string TrainingPhaseName(int phase);
 
@@ -170,6 +181,7 @@ struct TrainingCommit {
     CScript script;           // ticket output = payout destination
     int height{0};
     CAmount deposit{0};       // v3
+    uint256 base;             // model it trained from: the round's base, or (v4) its fallback
 };
 
 struct TrainingPayout {
@@ -202,6 +214,15 @@ struct TrainingRound {
     uint256 base;      // model fingerprint this round trains from
     uint256 canonical; // model the next round trains from
     std::vector<uint256> merged; // when canonical is a merge id: the final checkpoints it averages, in hex order
+    // v4 (fallback). Inputs: the fallback head (zero if none) and earlier bases this round starts with; the model
+    // fallback commits train from. Outputs: the same for the next round, and which line the next base follows.
+    uint256 fallback_head;
+    std::vector<uint256> lineage; // newest first
+    uint256 fallback;             // == base when there is no fallback (before v4, or nothing to fall back to)
+    uint256 next_fallback_head;
+    std::vector<uint256> next_lineage;
+    std::vector<uint256> fallback_merged; // when next_fallback_head is a merge id: the checkpoints it averages
+    std::string line{"main"};     // main, fallback (it won), rollback (empty round) or none (nothing accepted)
     std::map<std::string, TrainingCommit> commits; // by txid hex (sorted, as the rules order them)
     std::vector<std::string> accepted;             // txid hex, sorted
     std::map<std::string, std::vector<std::pair<std::string, int>>> assign; // target -> [(checker, slice)]
