@@ -90,6 +90,8 @@ def main():
     ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps or dml")
     ap.add_argument("--store", default=os.path.expanduser("~/shbeeb-node/checkpoints"))
     ap.add_argument("--poll", type=float, default=10)
+    ap.add_argument("--expert", help="once experts begin (Shbeeb AI 3 done): the lane to train, 'general' or a subject ("
+                    + ", ".join(P.SUBJECTS) + "); default: picked from the wallet name, which spreads trainers evenly")
     ap.add_argument("--once", action="store_true", help="exit after the first round you complete (for tests)")
     a = ap.parse_args()
     chain = "regtest" if a.regtest else "testnet4" if a.testnet4 else "main"
@@ -104,7 +106,13 @@ def main():
     wrpc = make_rpc(a.rpcport or PORTS[chain], a.datadir, sub, wallet, a.rpcuser, a.rpcpassword)
     store = part.Store(os.path.join(a.store, chain), rpc)
     backend = pick_backend(a.device)
-    me = part.Participant(wallet, wrpc, store, backend)
+    lane = None
+    if a.expert:
+        names = ["general"] + [x.lower() for x in P.SUBJECTS]
+        if a.expert.lower() not in names:
+            sys.exit(f"--expert must be one of: {', '.join(names)}")
+        lane = names.index(a.expert.lower())
+    me = part.Participant(wallet, wrpc, store, backend, lane=lane)
     me.ledger = P.Ledger(rpc)
     p = me.ledger.p
     L, half = p["L"], p["L"] // 2
@@ -204,7 +212,8 @@ def main():
                     t = time.time()
                     txid = me.train_and_commit(e)
                     save()
-                    log(f"round {e}: trained {P.slice_len(me.ledger.state_for(e)['phase'], p) * (p['STEPS'] // p['SLICE'])} steps in {time.time() - t:.1f}s, committed {txid[:16]}")
+                    what = f" of {P.lane_name(me.last_lane)}" if me.last_lane is not None else ""
+                    log(f"round {e}: trained {P.slice_len(me.ledger.state_for(e)['phase'], p) * (p['STEPS'] // p['SLICE'])} steps{what} in {time.time() - t:.1f}s, committed {txid[:16]}")
                     if me.fell_back and me.fell_back[0] == e:
                         log(f"round {e}: trained from the FALLBACK model {me.ledger.fallback_for(e)[:12]}: this round's model "
                             f"couldn't be built ({me.fell_back[1]}). You are still checked and paid as usual.")

@@ -927,6 +927,24 @@ def phase_spec(phase, forever=False):
     return (e[0] + "+" + e[2] if len(e) > 2 else e[0]), e[1]
 
 
+BYTE_LANES = ["ft-v1", "v2", "v3", "v1"]   # regtest only (XPHASE 0): expert lanes on a byte model use these texts
+
+
+def lane_spec(phase, lane):
+    """Part C (protocol.experts_on): (data name, extra learning-rate shift) of expert lane `lane` in a schedule phase.
+    Lane 0 keeps training the general model on the last pretraining/talk phase's data (at half the learning rate
+    once past it); lane k trains on protocol.SUBJECTS[k-1]'s mix at half the learning rate. On main and testnet
+    experts begin at phase 13 (ai-3, word tokens); regtest begins them at phase 0, where the byte model trains lane k
+    on the frozen texts BYTE_LANES instead."""
+    import protocol
+    if lane == 0:
+        e = PHASES[min(phase, len(PHASES) - 1)]
+        return (e[0] + "+" + e[2] if len(e) > 2 else e[0]), e[1] + (1 if phase >= len(PHASES) else 0)
+    if ARCHS.get(protocol.model_of(phase), {}).get("TOK"):
+        return "mix:" + protocol.SUBJECTS[lane - 1] + "+tok-v1", 1
+    return BYTE_LANES[(lane - 1) % len(BYTE_LANES)], 0
+
+
 def texts_of(name):
     """The CORPORA texts behind a phase_spec data name."""
     c = name.partition("+")[0]
@@ -938,10 +956,11 @@ def corpus_of(name):
     return name.partition("+")[0]
 
 
-def phase_data(phase, path=None, tok_path=None, forever=False):
+def phase_data(phase, path=None, tok_path=None, forever=False, lane=None):
     """(train data, held-out data, extra learning-rate shift) for a schedule phase. path: where its text is (or a
-    function corpus -> path, for mixes); tok_path: where the tokenizer's source text is (word-token phases)."""
-    name, lr_extra = phase_spec(phase, forever)
+    function corpus -> path, for mixes); tok_path: where the tokenizer's source text is (word-token phases).
+    lane: part C expert lane (lane_spec), None before experts."""
+    name, lr_extra = phase_spec(phase, forever) if lane is None else lane_spec(phase, lane)
     corpus, _, tok = name.partition("+")
     if corpus.startswith("mix:"):
         where = path if callable(path) else (lambda c: None)

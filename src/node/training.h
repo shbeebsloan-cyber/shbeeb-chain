@@ -132,6 +132,20 @@ bool TrainingMerges(int epoch, const Consensus::Params& p);
 bool TrainingFallbackOn(int epoch, const Consensus::Params& p);
 static constexpr size_t TRAINING_LINEAGE{8};
 uint256 TrainingMergeId(std::vector<uint256> fps);
+/**
+ * Part C, experts (contrib/shbeeb/training/DELTA-AND-EXPERTS.md): rounds starting at or after training_experts_height
+ * whose phase is training_experts_phase or later train TRAINING_LANES models side by side. Lane 0 is the general
+ * model (the usual base, fallback and schedule state); lane k (1..8) is an expert on subject k-1 (protocol.SUBJECTS),
+ * forked from the general model in the round experts begin under the name TrainingLaneAlias(k, base). A commit's
+ * base says its lane. Each lane merges its own accepted commits and follows its own v4 lines, but never rolls back
+ * (an empty lane may only lack trainers), and no phase ends any more. Checks, payouts and disputes cover the round's
+ * commits of every lane together, as before.
+ */
+static constexpr int TRAINING_LANES{9};
+bool TrainingExpertsOn(int epoch, int phase, const Consensus::Params& p);
+/** SHA256("SHBX" || k as one byte || display bytes of fp): lane k's first model, fp's weights under its own name. */
+uint256 TrainingLaneAlias(int k, const uint256& fp);
+std::string TrainingLaneName(int k);
 std::string TrainingPhaseName(int phase);
 
 /** Files the network shares peer to peer (node/blobs.h), named by SHA256: the training texts (must match
@@ -182,6 +196,7 @@ struct TrainingCommit {
     int height{0};
     CAmount deposit{0};       // v3
     uint256 base;             // model it trained from: the round's base, or (v4) its fallback
+    int lane{0};              // part C: the lane that base belongs to
 };
 
 struct TrainingPayout {
@@ -205,6 +220,22 @@ struct TrainingFinal {
     std::map<std::string, std::string> outcome; // disputed target -> won / lost / undecided
 };
 
+/** Part C: an expert lane (1..TRAINING_LANES-1) in a round: what it starts with, and what it hands the next round. */
+struct TrainingLane {
+    uint256 base;                 // the lane's model this round trains from
+    TrainingState state;          // its scores so far (the phase never changes)
+    uint256 fallback_head;        // v4 inputs, as for the general model
+    std::vector<uint256> lineage;
+    uint256 fallback;
+    std::string line{"none"};     // outputs
+    uint256 canonical;
+    std::vector<uint256> merged;
+    uint256 next_fallback_head;
+    std::vector<uint256> next_lineage;
+    std::vector<uint256> fallback_merged;
+    TrainingState next_state;
+};
+
 struct TrainingRound {
     int epoch{0};
     int version{1};
@@ -223,6 +254,8 @@ struct TrainingRound {
     std::vector<uint256> next_lineage;
     std::vector<uint256> fallback_merged; // when next_fallback_head is a merge id: the checkpoints it averages
     std::string line{"main"};     // main, fallback (it won), rollback (empty round) or none (nothing accepted)
+    std::vector<TrainingLane> lanes; // part C: lanes 1.. (empty before experts); lane 0 is the fields above
+    uint256 trunk;                   // part C: the general model the experts forked from (null before experts)
     std::map<std::string, TrainingCommit> commits; // by txid hex (sorted, as the rules order them)
     std::vector<std::string> accepted;             // txid hex, sorted
     std::map<std::string, std::vector<std::pair<std::string, int>>> assign; // target -> [(checker, slice)]

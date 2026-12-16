@@ -1,6 +1,7 @@
 # Delta sync and subject experts (design)
 
-Status: 2026-12-15. **Part A is built** (uncommitted; see "Part A as built" below). B and C are proposals.
+Status: 2026-12-15. **Part A is built and shipped in v0.2.2** (see "Part A as built"). **Part C is built** as parallel
+expert lanes (see "Part C as built"), not scheduled yet. B is a proposal.
 Three parts, in build order:
 
 - **A. Delta transport.** Send checkpoints as the difference from a model the receiver already has. Lossless, no
@@ -142,6 +143,41 @@ minimum of 2 for a line, so experts train one at a time first.
 **Activation.** A new flag (`training_experts_height`) that must be set before the network reaches phase 13.
 Mainnet is in phase 2 (byte-v2) at round 119, so there is time; it would ship in the same release as part B or a
 later one.
+
+### Part C as built: parallel expert lanes
+
+The sequential plan above (one expert at a time, then a router phase) became parallel lanes, so the network's speed
+grows with the number of trainers instead of being stuck at one model per round:
+
+- **Activation.** `training_experts_height` (`EXPERTS` in protocol.py), from phase `training_experts_phase`
+  (`XPHASE`: 13 on main and testnet, the end of Shbeeb AI 3; 0 on regtest so tests can use byte-v1). Main and
+  testnet: not scheduled yet. Nodes without part C split off only when experts actually begin.
+- **Lanes.** From then on every round trains `LANES` = 9 models side by side: lane 0 is the general model (the usual
+  base, fallback and schedule state, now on the talk mix at half the learning rate) and lane k is the expert on
+  `SUBJECTS[k-1]` (its mix at half the learning rate, `ptrain.lane_spec`). In the round experts begin, lane k's
+  model is the general model under the name `lane_alias(k, base)` = SHA256("SHBX" || k || base): the same weights,
+  so a commit's base always says which lane it trains (no change to the commit format). Nodes record that trunk and
+  fetch its file for any lane still on its alias.
+- **Per lane.** Each lane averages its own accepted commits (merge ids as before) and follows its own v4 lines
+  (fallback = its fallback head or its newest earlier base; the fallback line needs 2 accepted and more than the
+  main line). Lanes never roll back: an empty lane may only lack trainers, so it keeps its model. No phase ends
+  again (`advance` stops at the experts phase); each lane keeps its own score history (`scored_rounds`, `work`,
+  `best` in `gettraininginfo`'s `experts`).
+- **Shared.** Checking assignments, payouts, deposits and disputes cover all the round's commits together, as
+  before: a checker may replay a commit of another lane (its model and subject text). A FAIL on slice 0 of a commit
+  with another base is excused (v4's rule already covers it). Every accepted commit is paid the same share.
+- **Which lane a trainer trains.** Fixed per trainer, from a hash of its wallet name, so trainers spread evenly and
+  each keeps its lane's model and deltas; `shbeeb_trainer.py --expert crypto` (or `general`, or any subject) picks
+  one.
+- **Saved results.** Lines with lanes start with `x` (older builds skip them) and end with the lanes and the trunk.
+- **Router.** Not on chain. The playground can let the user pick an expert, or route with a small classifier trained
+  off-chain on the frozen subject texts; it can move on chain later if it proves useful.
+- **Tests.** `experts_test.py` (regtest, 6 trainers on 3 lanes: experts begin, cross-lane checks, a fallback within a
+  lane, an empty lane keeps its model, the phase never ends, node = reference for models, lanes, payouts, and after a
+  restart). The refactored reference still matches the mainnet node on every round so far.
+- **What it means for speed.** Tokens trained per round grow with the number of trainers: 9 models move at once,
+  and within a lane more trainers average into a better step. Data is the next limit: each subject's frozen text is
+  a few to 125 MB, so long runs will need bigger texts added by a coordinated upgrade (new `CORPORA` entries).
 
 ## Build order
 

@@ -147,6 +147,10 @@ struct Params {
     int training_merge_height{std::numeric_limits<int>::max()};
     /** v4 (contrib/shbeeb/training/AVAILABILITY.md): fallback commits, line choice, rollback on an empty round. */
     int training_fallback_height{std::numeric_limits<int>::max()};
+    /** Part C, experts (contrib/shbeeb/training/DELTA-AND-EXPERTS.md): from this height, rounds in phase
+     *  training_experts_phase or later train TRAINING_LANES models side by side (node::TrainingExpertsOn). */
+    int training_experts_height{std::numeric_limits<int>::max()};
+    int training_experts_phase{13};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */

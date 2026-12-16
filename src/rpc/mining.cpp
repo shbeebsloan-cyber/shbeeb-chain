@@ -690,7 +690,26 @@ static RPCMethod gettraininginfo()
                     {RPCResult::Type::BOOL, "pass", /*optional=*/true, "passed its checks"},
                     {RPCResult::Type::NUM, "score", /*optional=*/true, "held-out score counted for it (accepted only)"},
                     {RPCResult::Type::NUM, "deposit", /*optional=*/true, "v3: deposit posted, in satoshis"},
-                    {RPCResult::Type::BOOL, "fallback", /*optional=*/true, "v4: trained from fallback_model"},
+                    {RPCResult::Type::BOOL, "fallback", /*optional=*/true, "v4: trained from its lane's fallback model"},
+                    {RPCResult::Type::NUM, "lane", /*optional=*/true, "part C: the lane it trained (0 general, 1.. the experts)"},
+                }},
+            }},
+            {RPCResult::Type::STR_HEX, "trunk", /*optional=*/true, "part C: the general model the experts forked from"},
+            {RPCResult::Type::ARR, "experts", /*optional=*/true, "part C: the expert lanes (lane 0, the general model, is the fields above)",
+            {
+                {RPCResult::Type::OBJ, "", "",
+                {
+                    {RPCResult::Type::NUM, "lane", ""},
+                    {RPCResult::Type::STR, "name", ""},
+                    {RPCResult::Type::STR_HEX, "base_model", "what this lane trains from this round"},
+                    {RPCResult::Type::STR_HEX, "fallback_model", /*optional=*/true, "v4: its fallback, when it differs"},
+                    {RPCResult::Type::STR, "line", "what next_model follows: main, fallback or none"},
+                    {RPCResult::Type::STR_HEX, "next_model", ""},
+                    {RPCResult::Type::ARR, "next_merged_from", /*optional=*/true, "when next_model is a merge id", {{RPCResult::Type::STR_HEX, "", ""}}},
+                    {RPCResult::Type::STR_HEX, "next_fallback_model", /*optional=*/true, ""},
+                    {RPCResult::Type::NUM, "scored_rounds", "rounds with accepted commits so far"},
+                    {RPCResult::Type::NUM, "work", "accepted commits so far"},
+                    {RPCResult::Type::NUM, "best", "best round score"},
                 }},
             }},
             {RPCResult::Type::ARR, "accepted", "commit txids accepted by this round's checks (v1/v2: paid next round; v3: the model and schedule follow them, pay waits for final_prev of the next round)", {{RPCResult::Type::STR_HEX, "", ""}}},
@@ -780,6 +799,10 @@ static RPCMethod gettraininginfo()
     if (p.training_ladder_height < std::numeric_limits<int>::max()) rule.pushKV("ladder_height", p.training_ladder_height);
     if (p.training_merge_height < std::numeric_limits<int>::max()) rule.pushKV("merge_height", p.training_merge_height);
     if (p.training_fallback_height < std::numeric_limits<int>::max()) rule.pushKV("fallback_height", p.training_fallback_height);
+    if (p.training_experts_height < std::numeric_limits<int>::max()) {
+        rule.pushKV("experts_height", p.training_experts_height);
+        rule.pushKV("experts_phase", p.training_experts_phase);
+    }
     if (p.training_transformer_height < std::numeric_limits<int>::max()) rule.pushKV("transformer_height", p.training_transformer_height);
     if (p.training_tokt2_height < std::numeric_limits<int>::max()) rule.pushKV("tokt2_height", p.training_tokt2_height);
     if (p.training_tokt3_height < std::numeric_limits<int>::max()) rule.pushKV("tokt3_height", p.training_tokt3_height);
@@ -830,10 +853,33 @@ static RPCMethod gettraininginfo()
             o.pushKV("score", v->second.second);
         }
         if (r.version == 3) o.pushKV("deposit", c.deposit);
-        if (node::TrainingFallbackOn(epoch, p)) o.pushKV("fallback", c.base != r.base);
+        const uint256& lane_base = c.lane == 0 ? r.base : r.lanes.at(c.lane - 1).base;
+        if (node::TrainingFallbackOn(epoch, p)) o.pushKV("fallback", c.base != lane_base);
+        if (!r.lanes.empty()) o.pushKV("lane", c.lane);
         commits.push_back(std::move(o));
     }
     out.pushKV("commits", std::move(commits));
+    if (!r.lanes.empty()) {
+        out.pushKV("trunk", r.trunk.GetHex());
+        UniValue experts(UniValue::VARR);
+        for (size_t k = 0; k < r.lanes.size(); ++k) {
+            const node::TrainingLane& ln = r.lanes[k];
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("lane", int(k + 1));
+            o.pushKV("name", node::TrainingLaneName(k + 1));
+            o.pushKV("base_model", ln.base.GetHex());
+            if (ln.fallback != ln.base) o.pushKV("fallback_model", ln.fallback.GetHex());
+            o.pushKV("line", ln.line);
+            o.pushKV("next_model", ln.canonical.GetHex());
+            if (!ln.merged.empty()) o.pushKV("next_merged_from", parts(ln.merged));
+            if (!ln.next_fallback_head.IsNull()) o.pushKV("next_fallback_model", ln.next_fallback_head.GetHex());
+            o.pushKV("scored_rounds", ln.next_state.nscored);
+            o.pushKV("work", ln.next_state.work);
+            o.pushKV("best", ln.next_state.best);
+            experts.push_back(std::move(o));
+        }
+        out.pushKV("experts", std::move(experts));
+    }
     UniValue accepted(UniValue::VARR);
     for (const auto& t : r.accepted) accepted.push_back(t);
     out.pushKV("accepted", std::move(accepted));

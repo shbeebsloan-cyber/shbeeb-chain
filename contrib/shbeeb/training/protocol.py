@@ -100,16 +100,17 @@ PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
-                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000),
+                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=NEVER, XPHASE=13),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
-                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000),
+                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=NEVER, XPHASE=13),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
-                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER),
+                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER, EXPERTS=NEVER, XPHASE=0),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
-    # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N
+    # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N,
+    # trainingexperts@N (regtest XPHASE=0: experts from phase 0, so tests can use the small byte model)
     # FLOOR (accepted commits before Shbeeb SLM's phase may end): main = 100 tokens per weight x 126,222,336
     # weights / 122,880 tokens a commit = 102,720 exactly; regtest 3.
 }
@@ -181,6 +182,25 @@ def fallback_on(e, p):
     return e * p["L"] >= p["FALLBACK"]
 
 
+LANES = 1 + len(SUBJECTS)       # experts (DELTA-AND-EXPERTS.md part C): lane 0 general, lane k subject k-1
+
+
+def experts_on(e, p, phase):
+    """Part C: round e (in schedule phase `phase`) trains LANES models side by side: lane 0 the general model, lane k
+    an expert on SUBJECTS[k-1], each forked from the general model when experts begin. The phase never ends again."""
+    return e * p["L"] >= p["EXPERTS"] and phase >= p["XPHASE"]
+
+
+def lane_alias(k, fp):
+    """Name of lane k's first model: the same weights as model fp under a name of its own, so a commit's base says
+    which lane it trains. SHA256("SHBX" || k as one byte || fp's 32 bytes). Trainers build it as fp's weights."""
+    return hashlib.sha256(b"SHBX" + bytes([k]) + bytes.fromhex(fp)).hexdigest()
+
+
+def lane_name(k):
+    return "Shbeeb AI" if k == 0 else f"Shbeeb AI {SUBJECTS[k - 1]}"
+
+
 def excused(commits, checker, target, s):
     """v4: a FAIL that doesn't cost the checker its pay even if the commit passed: slice 0 of a commit on the other
     line starts from a model the checker may not be able to get. Before v4 all commits share one base: never."""
@@ -227,7 +247,7 @@ def advance(state, round_score, p, nstages=UNLIMITED, naccepted=1, e=0):
     ph = st["phase"]
     if (st["nscored"] >= p["MIN"] and st["since"] >= p["PATIENCE"] and not forever(e, p)
             and (ph not in FLOOR_PHASES or st["work"] >= p["FLOOR"])
-            and (ph not in BEAT_PREVIOUS or st["best"] > st["prev_best"])):
+            and (ph not in BEAT_PREVIOUS or st["best"] > st["prev_best"]) and not experts_on(e, p, ph)):
         st = dict(START_STATE, phase=ph + 1, prev_best=st["best"])
     return st
 GENESIS_MODEL_SEED = MODEL_SEEDS["byte-v1"]
@@ -436,6 +456,7 @@ class Ledger:
         self.p = PARAMS[self.chain]
         self.rounds = {}
         self.merged = {}                # merge id -> the final fingerprints it averages
+        self.aliases = {}               # part C: lane alias -> the model whose weights it names
 
     def genesis_fp(self):
         return init_fp("byte-v1")
@@ -465,6 +486,16 @@ class Ledger:
         head, lineage = self.line_for(e)
         return head or (lineage[0] if lineage else base)
 
+    def lanes_for(self, e):
+        """Part C: the expert lanes 1..LANES-1 round e starts with ([] before experts): dicts with canonical, state,
+        fallback_head and lineage (lane 0 is the usual model_for / state_for / line_for)."""
+        return [] if e <= 0 else self.round(e - 1)["next_lanes"]
+
+    def lane_bases(self, e):
+        """Part C: [(base, fallback)] of every lane round e trains (one entry, lane 0, before experts)."""
+        info = self.round(e)
+        return [(info["base"], info["fallback"])] + [(ln["base"], ln["fallback"]) for ln in info["lanes"]]
+
     def state_for(self, e):
         """Schedule state round e runs in (phase etc.), from all earlier rounds."""
         return dict(START_STATE) if e <= 0 else self.round(e - 1)["state"]
@@ -489,6 +520,21 @@ class Ledger:
         fb_on = fallback_on(e, self.p)
         start = self.state_for(e)
         parked = start["phase"] >= stages_for(e, self.p)
+        xon = experts_on(e, self.p, start["phase"])
+        lanes = [dict(ln) for ln in self.lanes_for(e)] if xon else []
+        if xon and not lanes:                                # experts begin: fork every expert from the base
+            lanes = [{"canonical": lane_alias(k, base), "state": dict(START_STATE, phase=start["phase"]),
+                      "fallback_head": None, "lineage": []} for k in range(1, LANES)]
+            for ln in lanes:
+                self.aliases[ln["canonical"]] = base
+        for ln in lanes:
+            ln["base"] = ln["canonical"]
+            ln["fallback"] = (ln["fallback_head"] or (ln["lineage"][0] if ln["lineage"] else ln["base"])) if fb_on else ln["base"]
+        # which lane a commit's base puts it in (first match; lane 0 first)
+        lane_of = {}
+        for k, (b, f) in enumerate([(base, fallback)] + [(ln["base"], ln["fallback"]) for ln in lanes]):
+            lane_of.setdefault(b, k)
+            lane_of.setdefault(f, k)
         nslices = self.p["STEPS"] // self.p["SLICE"]
         ver = version_for(e, self.p)
         prev_v3 = ver == 3 and e >= 1 and version_for(e - 1, self.p) == 3
@@ -510,7 +556,7 @@ class Ledger:
                 if parked or not msg or msg["epoch"] != e or msg["ver"] != ver:
                     continue
                 if msg["kind"] == "C" and in_commit:
-                    if (msg["base"] not in (base, fallback) or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
+                    if (msg["base"] not in lane_of or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
                             or not ticket_like(tx["vout"][1], self.p)):
                         continue
                     deposit = 0
@@ -521,7 +567,7 @@ class Ledger:
                         deposit = round(tx["vout"][2]["value"] * COIN)
                     commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],
                                            "script": tx["vout"][1]["scriptPubKey"]["hex"], "height": h,
-                                           "deposit": deposit, "base": msg["base"]}
+                                           "deposit": deposit, "base": msg["base"], "lane": lane_of[msg["base"]]}
                 elif msg["kind"] == "V" and not in_commit:
                     vin = tx["vin"][0]
                     verdicts.setdefault((vin.get("txid"), vin.get("vout")), []).append(msg)
@@ -592,11 +638,8 @@ class Ledger:
         if len(accepted) > MAX_PAYOUTS:
             accepted = sorted(sorted(accepted, key=lambda t: -score[t])[:MAX_PAYOUTS])   # stable: ties keep txid order
         result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
-        # v4: every accepted commit is paid, but the next model follows one line (before v4 all are on the main line)
-        main_acc = [t for t in accepted if commits[t]["base"] == base]
-        fb_acc = [t for t in accepted if commits[t]["base"] != base]
-        fb_wins = fb_on and len(fb_acc) >= 2 and len(fb_acc) > len(main_acc)
-        win = fb_acc if fb_wins else main_acc
+        # v4: every accepted commit is paid, but the next model follows one line (before v4 all are on the main line).
+        # Part C: each lane resolves its own lines; experts never roll back (an empty lane may just have no trainers).
 
         def combine(acc):
             """(model, score, merged parts) of a line: the average of its finals (before merging: the best one)."""
@@ -611,27 +654,54 @@ class Ledger:
                     best = t
             return commits[best]["fps"][-1], score[best], []
 
-        merged, fallback_merged, next_fb_head, next_lineage = [], [], None, list(lineage)
-        round_score = None
-        if win:
-            canonical, round_score, merged = combine(win)
-            line = "fallback" if fb_wins else "main"
-            parent = fallback if fb_wins else base
-            if not next_lineage or next_lineage[0] != parent:
-                next_lineage.insert(0, parent)
-            if not fb_wins and fb_acc:                       # the fallback line goes on
-                next_fb_head, _, fallback_merged = combine(fb_acc)
-        elif fb_on and not parked and not commits and fallback != base:
-            canonical, line = fallback, "rollback"           # nobody could train from the base: one level back
-            if fallback != fb_head and next_lineage:
-                next_lineage.pop(0)
-        else:
-            canonical, line, next_fb_head = base, "none", fb_head
-        next_lineage = next_lineage[:LINEAGE]
-        state = advance(start, round_score, self.p, stages_for(e, self.p), len(win) if merges(e, self.p) else 1, e)
+        def resolve(k, lbase, lfallback, lhead, llineage):
+            """The next model of lane k: dict(canonical, line, merged, next_fallback_head, next_lineage,
+            fallback_merged, score (None if nothing accepted), nwin)."""
+            acc = [t for t in accepted if commits[t]["lane"] == k]
+            main_acc = [t for t in acc if commits[t]["base"] == lbase]
+            fb_acc = [t for t in acc if commits[t]["base"] != lbase]
+            fb_wins = fb_on and len(fb_acc) >= 2 and len(fb_acc) > len(main_acc)
+            win = fb_acc if fb_wins else main_acc
+            out = {"merged": [], "fallback_merged": [], "next_fallback_head": None, "next_lineage": list(llineage),
+                   "score": None, "nwin": len(win)}
+            if win:
+                out["canonical"], out["score"], out["merged"] = combine(win)
+                out["line"] = "fallback" if fb_wins else "main"
+                parent = lfallback if fb_wins else lbase
+                if not out["next_lineage"] or out["next_lineage"][0] != parent:
+                    out["next_lineage"].insert(0, parent)
+                if not fb_wins and fb_acc:                   # the fallback line goes on
+                    out["next_fallback_head"], _, out["fallback_merged"] = combine(fb_acc)
+            elif fb_on and not xon and not parked and not commits and lfallback != lbase:
+                out["canonical"], out["line"] = lfallback, "rollback"   # nobody could train from the base: one level back
+                if lfallback != lhead and out["next_lineage"]:
+                    out["next_lineage"].pop(0)
+            else:
+                out["canonical"], out["line"], out["next_fallback_head"] = lbase, "none", lhead
+            out["next_lineage"] = out["next_lineage"][:LINEAGE]
+            return out
+
+        r0 = resolve(0, base, fallback, fb_head, lineage)
+        canonical, line, merged = r0["canonical"], r0["line"], r0["merged"]
+        next_fb_head, next_lineage, fallback_merged, round_score = (r0["next_fallback_head"], r0["next_lineage"],
+                                                                    r0["fallback_merged"], r0["score"])
+        state = advance(start, round_score, self.p, stages_for(e, self.p), r0["nwin"] if merges(e, self.p) else 1, e)
         if state["phase"] != start["phase"] and model_of(state["phase"]) != model_of(start["phase"]):
             canonical = init_fp(model_of(state["phase"]))     # next phase trains another model: start it fresh
             merged, fallback_merged, next_fb_head, next_lineage = [], [], None, []
+        next_lanes = []
+        for k, ln in enumerate(lanes, 1):
+            rk = resolve(k, ln["base"], ln["fallback"], ln["fallback_head"], ln["lineage"])
+            ln.update(line=rk["line"], next_canonical=rk["canonical"], merged=rk["merged"],
+                      fallback_merged=rk["fallback_merged"], next_fallback_head=rk["next_fallback_head"])
+            if rk["merged"]:
+                self.merged[rk["canonical"]] = rk["merged"]
+            if rk["fallback_merged"]:
+                self.merged[rk["next_fallback_head"]] = rk["fallback_merged"]
+            next_lanes.append({"canonical": rk["canonical"], "fallback_head": rk["next_fallback_head"],
+                               "lineage": rk["next_lineage"],
+                               "state": advance(ln["state"], rk["score"], self.p, stages_for(e, self.p),
+                                                rk["nwin"] if merges(e, self.p) else 1, e)})
         if merged:
             self.merged[canonical] = merged
         if fallback_merged:
@@ -639,7 +709,7 @@ class Ledger:
         info = {"epoch": e, "version": ver, "phase": start["phase"], "start": start, "state": state, "base": base, "commits": commits, "order": order, "assign": assign,
                 "fallback": fallback, "fallback_head": fb_head, "lineage": lineage, "line": line,
                 "next_fallback_head": next_fb_head, "next_lineage": next_lineage, "fallback_merged": fallback_merged,
-                "mid_hash": mid_hash, "result": result, "accepted": accepted,
+                "mid_hash": mid_hash, "result": result, "accepted": accepted, "lanes": lanes, "next_lanes": next_lanes,
                 "canonical": canonical, "merged": merged, "end_hash": end_hash,
                 "passed": passed, "jobs": jobs, "scores": scores, "juror_bad": juror_bad,
                 "disputes": disputes, "jury": jury, "good": good}

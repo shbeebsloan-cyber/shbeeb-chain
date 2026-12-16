@@ -130,8 +130,9 @@ class Participant:
     reveal the cheater handed over). v3: `audit` = how many accepted commits of the last round (after the winner)
     to spot-check one slice of, and dispute if fake; `appeal` = dispute our own commit if it was wrongly failed."""
 
-    def __init__(self, name, rpc, store, backend=None, cheat=False, check_mode="honest", audit=3, appeal=True):
+    def __init__(self, name, rpc, store, backend=None, cheat=False, check_mode="honest", audit=3, appeal=True, lane=None):
         self.name, self.rpc, self.store, self.cheat, self.check_mode = name, rpc, store, cheat, check_mode
+        self.lane = lane             # part C: the expert lane we train (None: picked from our name, see my_lane)
         self.backend = backend or ptrain.CPU()
         self.ledger = P.Ledger(rpc)
         self._data = {}
@@ -141,6 +142,7 @@ class Participant:
         self.disputes = {}           # target txid -> our dispute txid
         self.why = {}                # (target, slice) -> why our check of it failed
         self.fell_back = None        # v4: (round, why) when we last trained from the fallback model
+        self.last_lane = None        # part C: the lane our last commit trained (None before experts)
         self._checked = {}           # epoch -> {(kind, target, slice): (ok, score, reveal)} done so far
         self.missing = []            # checkpoints the last non-final check() was still waiting for
         self.pending_wait = 20       # seconds a non-final check waits for a missing checkpoint before retrying later
@@ -152,16 +154,25 @@ class Participant:
         self._bases = {}             # base fp -> model (the last two), to rebuild checkpoints from deltas
         self.rebuilt = 0             # checkpoints we got from deltas instead of full files
 
-    def data(self, phase, e=0):
-        """(train, held-out, extra lr shift) for a schedule phase in round e; loaded once."""
+    def my_lane(self):
+        """Part C: the lane we train once experts begin. Fixed per trainer (so it keeps its lane's model and the
+        deltas against it), spread evenly over the lanes by our name unless set (--expert)."""
+        if self.lane is not None:
+            return self.lane
+        return int(hashlib.sha256(self.name.encode()).hexdigest(), 16) % P.LANES
+
+    def data(self, phase, e=0, lane=None):
+        """(train, held-out, extra lr shift) for a schedule phase in round e (lane: part C expert lane, None before
+        experts); loaded once."""
         forever = P.forever(e, self.ledger.p)
-        name, lr_extra = ptrain.phase_spec(phase, forever)
+        name, lr_extra = ptrain.phase_spec(phase, forever) if lane is None else ptrain.lane_spec(phase, lane)
         if name not in self._data:   # by text, not phase: the ladder and subject phases reuse big texts
             tok = ptrain.ARCHS.get(P.model_of(phase), {}).get("TOK")
             tok_path = self.store.file(ptrain.CORPORA[ptrain.TOKENIZERS[tok]["SOURCE"]][1], "training text") if tok else None
             where = lambda c: self.store.file(ptrain.CORPORA[c][1], "training text")
-            self._data.clear()       # one text at a time: the mixes are big
-            self._data[name] = ptrain.phase_data(phase, where, tok_path, forever)[:2]
+            while len(self._data) >= 2:  # two texts at a time (our lane's and a checked lane's): the mixes are big
+                self._data.pop(next(iter(self._data)))
+            self._data[name] = ptrain.phase_data(phase, where, tok_path, forever, lane)[:2]
         return (*self._data[name], lr_extra)
 
     def model(self, fp, wait=None):
@@ -170,6 +181,8 @@ class Participant:
         m = P.init_model(fp)
         if m is not None:
             return m
+        if fp in self.ledger.aliases:            # part C: an expert's first model is the general model's weights
+            return self.model(self.ledger.aliases[fp], wait)
         parts = self.ledger.merged.get(fp)
         if parts:
             return ptrain.merge((self._get(x, wait) for x in parts), len(parts))
@@ -240,11 +253,11 @@ class Participant:
         addr = self.rpc("getnewaddress", label)
         return self.rpc("getaddressinfo", addr)["scriptPubKey"]
 
-    def _replay(self, start_model, seed, s, v2, phase=0, cheat=False, e=0):
+    def _replay(self, start_model, seed, s, v2, phase=0, cheat=False, e=0, lane=None):
         """Replay slice s: returns (fingerprint one step before its end (v2) or None, final fingerprint).
         cheat=True replays the way a cheater trains (half the slice), as a colluding checker would."""
         sl = P.slice_len(phase, self.ledger.p)
-        data, _, lr = self.data(phase, e)
+        data, _, lr = self.data(phase, e, lane)
         if cheat:
             ptrain.train(start_model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
             fp = start_model.fingerprint()
@@ -267,6 +280,11 @@ class Participant:
         v2 = ver >= 2
         base_fp = self.ledger.model_for(e)
         fallback_fp = self.ledger.fallback_for(e)
+        lane = None
+        if P.experts_on(e, p, phase):                       # part C: train our lane's model on its subject
+            lane = self.my_lane()
+            base_fp, fallback_fp = self.ledger.lane_bases(e)[lane]
+        self.last_lane = lane
         if fallback_fp != base_fp:
             # v4: if the round's model can't be built (its checkpoints were never shared), train from the fallback
             try:
@@ -277,7 +295,7 @@ class Participant:
                 model = self.model(base_fp)
         else:
             model = self.model(base_fp)      # fresh weights, the merged average of last round, or a checkpoint
-        if base_fp not in self.ledger.merged:
+        if base_fp not in self.ledger.merged and base_fp not in self.ledger.aliases:
             self.store.put(model)
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
@@ -287,11 +305,11 @@ class Participant:
         sl = P.slice_len(phase, p)
         for s in range(p["STEPS"] // p["SLICE"]):
             if self.cheat:                                  # skips half of every slice
-                data, _, lr = self.data(phase, e)
+                data, _, lr = self.data(phase, e, lane)
                 ptrain.train(model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
                 reveal = model.fingerprint()
             else:
-                reveal, _ = self._replay(model, seed, s, True, phase, e=e)
+                reveal, _ = self._replay(model, seed, s, True, phase, e=e, lane=lane)
             fps.append(self.store.put(model))
             wits.append(P.witness(reveal))                  # the reveal itself is never published
             if start is not None:                           # this checkpoint as a delta from the round's start
@@ -335,8 +353,9 @@ class Participant:
                 raise Pending(start_fp)
             self.why[(target, s)] = f"checkpoint {start_fp[:12]} was never available from any peer"
             return False, 0, None                           # checkpoints withheld to the end: fail
+        lane = c.get("lane") if info.get("lanes") else None   # part C: replay on the target's lane
         reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],
-                                   cheat=mode == "collude", e=e)
+                                   cheat=mode == "collude", e=e, lane=lane)
         ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
         if not ok:
             self.why[(target, s)] = "replay did not match the committed result"
@@ -353,7 +372,7 @@ class Participant:
                 # round 107: 2 of round 106's 10 finals were never shared and only their trainer could go on).
                 self.why[(target, s)] = f"final checkpoint {c['fps'][-1][:12]} was never available from any peer"
                 return False, 0, None
-            score = ptrain.score(last, self.backend, self.data(info["phase"], info["epoch"])[1], f"{info['mid_hash']}:heldout",
+            score = ptrain.score(last, self.backend, self.data(info["phase"], info["epoch"], lane)[1], f"{info['mid_hash']}:heldout",
                                  self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 

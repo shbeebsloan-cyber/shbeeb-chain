@@ -75,6 +75,12 @@ assert chainparams.count("training_slm_height = std::numeric_limits<int>::max();
 assert P.PARAMS["main"]["FALLBACK"] == P.PARAMS["testnet4"]["FALLBACK"] == 12000, "v4 (v0.2.2)"
 assert chainparams.count(f"training_fallback_height = {P.PARAMS['main']['FALLBACK']};") == 2, "main and testnet"
 assert P.fallback_on(12000 // P.PARAMS["main"]["L"], P.PARAMS["main"]) and not P.fallback_on(12000 // P.PARAMS["main"]["L"] - 1, P.PARAMS["main"])
+# part C (experts): not scheduled yet on main/testnet; they fork from Shbeeb AI 3 (phase 13); regtest from phase 0
+assert P.PARAMS["main"]["EXPERTS"] == P.PARAMS["testnet4"]["EXPERTS"] == P.NEVER
+assert chainparams.count("training_experts_height = std::numeric_limits<int>::max(); // part C: not scheduled yet") == 2
+assert P.PARAMS["main"]["XPHASE"] == P.PARAMS["testnet4"]["XPHASE"] == P.CONTINUAL == 13
+assert chainparams.count(f"training_experts_phase = {P.CONTINUAL};") == 2 and chainparams.count("training_experts_phase = 0;") == 1
+assert P.PARAMS["regtest"]["XPHASE"] == 0 and P.LANES == 9 == len(P.SUBJECTS) + 1
 assert chainparams.count("training_slm_floor = " + f"{p['FLOOR']:_};".replace("_", "'")) == 2
 assert chainparams.count(f"training_slm_floor = {P.PARAMS['regtest']['FLOOR']};") == 1
 assert chainparams.count("training_forever_height = 20'000'000;") == 2

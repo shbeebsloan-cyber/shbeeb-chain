@@ -44,7 +44,7 @@ def checker(have, corrupt=()):
             raise LookupError(f"checkpoint {fp[:12]} not available from any peer yet")
         return fp
 
-    def replay(start, seed, s, v2, phase=0, cheat=False, e=0):
+    def replay(start, seed, s, v2, phase=0, cheat=False, e=0, lane=None):
         me.replays.append(s)
         return f"e{s}" * 32, [FP0, FP1][s]
 
@@ -56,7 +56,7 @@ def checker(have, corrupt=()):
         return fp
     me.models_only = {FP0, FP1}                          # by default every final checkpoint is there for scoring
     me.store = type("S", (), {"get": staticmethod(get)})()
-    me.backend, me.data = None, lambda phase, e=0: (None, None, 0)
+    me.backend, me.data = None, lambda phase, e=0, lane=None: (None, None, 0)
     me.rpc = lambda *a: None
     me._send = lambda *a, **k: me.sent.append(a) or "tx"
     return me
