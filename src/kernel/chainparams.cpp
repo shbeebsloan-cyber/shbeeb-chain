@@ -108,6 +108,7 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
     if (opts.training_merge_height) consensus.training_merge_height = *opts.training_merge_height;
     if (opts.training_fallback_height) consensus.training_fallback_height = *opts.training_fallback_height;
     if (opts.training_experts_height) consensus.training_experts_height = *opts.training_experts_height;
+    if (opts.training_compress_height) consensus.training_compress_height = *opts.training_compress_height;
     if (opts.training_transformer_height) consensus.training_transformer_height = *opts.training_transformer_height;
     if (opts.training_tokt2_height) consensus.training_tokt2_height = *opts.training_tokt2_height;
     if (opts.training_tokt3_height) consensus.training_tokt3_height = *opts.training_tokt3_height;
@@ -160,6 +161,8 @@ public:
         consensus.training_fallback_height = 12000; // v4 (v0.2.2): fallback line and rollback from round 200
         consensus.training_experts_height = 15000; // part C (v0.2.3): experts once Shbeeb AI 3 ends
         consensus.training_experts_phase = 13;  // experts fork from Shbeeb AI 3 when it ends
+        consensus.training_compress_height = 18000; // part B (v0.2.4): 4-bit compressed finals
+        consensus.training_compress_phase = 8;  // from tok-t2 on
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
         consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
@@ -351,6 +354,8 @@ public:
         consensus.training_fallback_height = 12000; // v4 (v0.2.2): fallback line and rollback from round 200
         consensus.training_experts_height = 15000; // part C (v0.2.3): experts once Shbeeb AI 3 ends
         consensus.training_experts_phase = 13;  // experts fork from Shbeeb AI 3 when it ends
+        consensus.training_compress_height = 18000; // part B (v0.2.4): 4-bit compressed finals
+        consensus.training_compress_phase = 8;  // from tok-t2 on
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
         consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
@@ -561,6 +566,8 @@ public:
         consensus.training_fallback_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingfallback@N
         consensus.training_experts_height = std::numeric_limits<int>::max();  // tests: -testactivationheight=trainingexperts@N
         consensus.training_experts_phase = 0;   // regtest: experts from the first phase, so tests can use byte-v1
+        consensus.training_compress_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingcompress@N
+        consensus.training_compress_phase = 0;  // regtest: compressed finals from the first phase (byte-v1)
         consensus.training_transformer_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtransformer@N
         consensus.training_tokt2_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtokt2@N
         consensus.training_tokt3_height = std::numeric_limits<int>::max(); // tests: -testactivationheight=trainingtokt3@N

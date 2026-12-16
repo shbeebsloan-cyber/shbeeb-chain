@@ -100,17 +100,21 @@ PARAMS = {
     "main":     dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=0, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
-                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13),
+                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
+                     COMPRESS=18000, CPHASE=8),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
-                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13),
+                     SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
+                     COMPRESS=18000, CPHASE=8),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
-                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER, EXPERTS=NEVER, XPHASE=0),
+                     TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER, EXPERTS=NEVER, XPHASE=0,
+                     COMPRESS=NEVER, CPHASE=0),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
     # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N,
     # trainingexperts@N (regtest XPHASE=0: experts from phase 0, so tests can use the small byte model)
+    # trainingcompress@N (regtest CPHASE=0: compressed finals from phase 0, so tests can use the small byte model)
     # FLOOR (accepted commits before Shbeeb SLM's phase may end): main = 100 tokens per weight x 126,222,336
     # weights / 122,880 tokens a commit = 102,720 exactly; regtest 3.
 }
@@ -180,6 +184,13 @@ def fallback_on(e, p):
     """v4 (AVAILABILITY.md): from round e on, commits may train from the fallback model, the next base follows the
     line with more accepted commits (the fallback line needs at least 2), and an empty round rolls the base back."""
     return e * p["L"] >= p["FALLBACK"]
+
+
+def compress_on(e, p, phase):
+    """Part B (DELTA-AND-EXPERTS.md): a commit of round e (in schedule phase `phase`) commits base + Q(result - base)
+    as its final checkpoint (ptrain.compress: 4 bits a weight, seeded "<commit seed>:q", against the commit's own
+    base), and checkers apply the same Q when they replay the last slice. From tok-t2 (CPHASE 8) on main/testnet."""
+    return e * p["L"] >= p["COMPRESS"] and phase >= p["CPHASE"]
 
 
 LANES = 1 + len(SUBJECTS)       # experts (DELTA-AND-EXPERTS.md part C): lane 0 general, lane k subject k-1

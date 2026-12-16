@@ -335,10 +335,64 @@ def node_size(arch):
 DELTA_MAGIC = b"SHBR"
 
 
+QBITS = 4                               # part B: bits per weight of a compressed final's change (protocol.compress_on)
+
+
+def compress(base, result, seed, bits=QBITS):
+    """Part B (DELTA-AND-EXPERTS.md): result becomes base + Q(result - base), in place. Per tensor (to_bytes order), Q
+    rounds the change to a multiple of 2^k, k the smallest shift that fits the tensor's largest change in `bits` bits
+    signed, by deterministic stochastic rounding (add u in [0, 2^k) from splitmix(sha256(seed:name)), floor-shift; the
+    rounding error averages out across trainers' finals), clips to the bits' range and to the masters' range. Integer
+    math only, so every machine gets the same bytes. Returns result."""
+    lim = 127 << MASTER
+    qmax = (1 << (bits - 1)) - 1
+    for name in sorted(result.m):
+        b = base.m[name].astype(np.int64)
+        d = result.m[name].astype(np.int64) - b
+        top = int(np.abs(d).max()) if d.size else 0
+        k = 0
+        while (top >> k) > qmax:
+            k += 1
+        if k:
+            h = int.from_bytes(hashlib.sha256(f"{seed}:{name}".encode()).digest()[:8], "little")
+            u = (splitmix(h, d.size) % np.uint64(1 << k)).astype(np.int64).reshape(d.shape)
+            d = np.clip((d + u) >> k, -qmax - 1, qmax) << k
+        result.m[name] = np.clip(b + d, -lim, lim).astype(result.m[name].dtype)
+    return result
+
+
+def _packed(base, target, bits=QBITS):
+    """Codec 2 body (a compressed final's record), or None if some tensor's change isn't q << k with q in `bits` bits
+    signed: per tensor its shift k (one byte each, sorted order), then every q + 2^(bits-1) as a nibble, two a byte
+    (low nibble first; a zero nibble pads an odd count). Only for bits = 4."""
+    if bits != 4:
+        return None
+    ks, qs = [], []
+    for name in sorted(base.m):
+        d = target.m[name].astype(np.int64).ravel() - base.m[name].astype(np.int64).ravel()
+        nz = d[d != 0]
+        k = int(np.log2(int((nz & -nz).min()))) if nz.size else 0
+        q = d >> k
+        if k > 255 or (q.size and (q.min() < -8 or q.max() > 7)):
+            return None
+        ks.append(k)
+        qs.append(q + 8)
+    q = np.concatenate(qs).astype(np.uint8)
+    if q.size % 2:
+        q = np.append(q, np.uint8(0))
+    return bytes(ks) + (q[0::2] | (q[1::2] << np.uint8(4))).tobytes()
+
+
 def delta_record(base, target):
-    """Delta record that rebuilds `target` from `base` (both Models of the same architecture)."""
+    """Delta record that rebuilds `target` from `base` (both Models of the same architecture). Codec 2 (4-bit packed,
+    about 6x smaller) when the change has a compressed final's shape (ptrain.compress), else codec 1."""
     import zlib
     assert base.arch == target.arch, "can't diff different models"
+    body = _packed(base, target)
+    nw = sum(v.size for v in base.m.values())
+    if body is not None:
+        return (DELTA_MAGIC + bytes([1]) + bytes.fromhex(base.fingerprint()) + bytes.fromhex(target.fingerprint())
+                + struct.pack("<BBQ", 4, 2, nw) + zlib.compress(body, 6))
     d = np.concatenate([(target.m[k].astype(np.int64) - base.m[k].astype(np.int64)).ravel() for k in sorted(base.m)])
     z = ((d << 1) ^ (d >> 63)).astype(np.uint64)
     width = max(1, (int(z.max()).bit_length() + 7) // 8) if z.size else 1
@@ -359,6 +413,21 @@ def apply_delta(base, rec):
     base_fp, target_fp = delta_header(rec)
     assert base.fingerprint() == base_fp, "delta is for another base"
     width, codec, n = struct.unpack("<BBQ", rec[69:79])
+    if codec == 2:                                      # 4-bit packed (a compressed final, see _packed)
+        assert width == 4, "unknown delta codec"
+        body, nt = zlib.decompress(rec[79:]), len(base.m)
+        assert len(body) == nt + (n + 1) // 2, "delta has the wrong length"
+        nib = np.frombuffer(body, np.uint8, offset=nt)
+        q = np.empty(nib.size * 2, np.int64)
+        q[0::2], q[1::2] = nib & 0xF, nib >> 4
+        out = Model.__new__(Model)
+        out.arch, out.m, off = base.arch, {}, 0
+        for i, k in enumerate(sorted(base.m)):
+            v = base.m[k]
+            out.m[k] = (v.astype(np.int64) + ((q[off:off + v.size] - 8) << body[i]).reshape(v.shape)).astype(v.dtype)
+            off += v.size
+        assert off == n and out.fingerprint() == target_fp, "delta doesn't rebuild its target"
+        return out
     assert codec == 1 and 1 <= width <= 8, "unknown delta codec"
     planes = zlib.decompress(rec[79:])
     assert len(planes) == n * width, "delta has the wrong length"

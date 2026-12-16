@@ -301,18 +301,22 @@ class Participant:
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
         seed = f"{self.ledger.epoch_seed(e)}:{script}"
         fps, wits, records = [], [], []
-        start = model.copy() if DELTAS else None
+        squeeze = P.compress_on(e, p, phase)               # part B: the final is base + Q(result - base)
+        start = model.copy() if DELTAS or squeeze else None
         sl = P.slice_len(phase, p)
-        for s in range(p["STEPS"] // p["SLICE"]):
+        nslices = p["STEPS"] // p["SLICE"]
+        for s in range(nslices):
             if self.cheat:                                  # skips half of every slice
                 data, _, lr = self.data(phase, e, lane)
                 ptrain.train(model, self.backend, data, seed, s * sl, sl // 2, lr_extra=lr)
                 reveal = model.fingerprint()
             else:
                 reveal, _ = self._replay(model, seed, s, True, phase, e=e, lane=lane)
+            if squeeze and s == nslices - 1:
+                ptrain.compress(start, model, f"{seed}:q")
             fps.append(self.store.put(model))
             wits.append(P.witness(reveal))                  # the reveal itself is never published
-            if start is not None:                           # this checkpoint as a delta from the round's start
+            if DELTAS:                                      # this checkpoint as a delta from the round's start
                 records.append(self.store.put_pieced(ptrain.delta_record(start, model)))
         url = self.store.url
         if records:                                         # one manifest entry per checkpoint
@@ -354,8 +358,23 @@ class Participant:
             self.why[(target, s)] = f"checkpoint {start_fp[:12]} was never available from any peer"
             return False, 0, None                           # checkpoints withheld to the end: fail
         lane = c.get("lane") if info.get("lanes") else None   # part C: replay on the target's lane
-        reveal, end = self._replay(model, f"{self.ledger.epoch_seed(e)}:{c['script']}", s, v2, info["phase"],
-                                   cheat=mode == "collude", e=e, lane=lane)
+        seed = f"{self.ledger.epoch_seed(e)}:{c['script']}"
+        squeeze = s == len(c["fps"]) - 1 and P.compress_on(e, self.ledger.p, info["phase"])
+        if squeeze:                                         # part B: the final is base + Q(replayed - base)
+            base_fp = c.get("base", info["base"])
+            try:
+                base = self._base(base_fp, self.final_wait if final else self.pending_wait)   # cached, read only
+            except AssertionError:
+                self.why[(target, s)] = f"checkpoint {base_fp[:12]} did not match its fingerprint"
+                return False, 0, None
+            except LookupError:
+                if not final:
+                    raise Pending(base_fp)
+                self.why[(target, s)] = f"checkpoint {base_fp[:12]} was never available from any peer"
+                return False, 0, None
+        reveal, end = self._replay(model, seed, s, v2, info["phase"], cheat=mode == "collude", e=e, lane=lane)
+        if squeeze:
+            end = ptrain.compress(base, model, f"{seed}:q").fingerprint()
         ok = end == c["fps"][s] and (not v2 or P.witness(reveal) == c["wits"][s])
         if not ok:
             self.why[(target, s)] = "replay did not match the committed result"

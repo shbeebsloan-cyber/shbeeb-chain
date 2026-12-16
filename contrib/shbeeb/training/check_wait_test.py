@@ -14,7 +14,7 @@ TARGET, MINE = "11" * 32, "22" * 32
 
 
 class FakeLedger:
-    p = {"HELDOUT": 1}
+    p = dict(P.PARAMS["regtest"], HELDOUT=1)   # rules as on regtest (no compressed finals: COMPRESS is NEVER)
 
     def __init__(self, version=2):
         self.version = version

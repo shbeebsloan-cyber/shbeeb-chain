@@ -151,6 +151,11 @@ struct Params {
      *  training_experts_phase or later train TRAINING_LANES models side by side (node::TrainingExpertsOn). */
     int training_experts_height{std::numeric_limits<int>::max()};
     int training_experts_phase{13};
+    /** Part B, compressed finals (contrib/shbeeb/training/DELTA-AND-EXPERTS.md): from this height, commits in phase
+     *  training_compress_phase or later commit base + Q(result - base) as their final (4 bits a weight). Trainers
+     *  and checkers apply the rule; the node only reports it (gettraininginfo schedule_rule). */
+    int training_compress_height{std::numeric_limits<int>::max()};
+    int training_compress_phase{8};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */

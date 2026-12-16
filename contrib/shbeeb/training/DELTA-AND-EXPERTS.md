@@ -1,7 +1,9 @@
 # Delta sync and subject experts (design)
 
-Status: 2026-12-15. **Part A is built and shipped in v0.2.2** (see "Part A as built"). **Part C is built** as parallel
-expert lanes (see "Part C as built"), scheduled from block 15,000 in v0.2.3 (experts begin once Shbeeb AI 3 ends). B is a proposal.
+Status: 2026-12-16. **Part A is built and shipped in v0.2.2** (see "Part A as built"). **Part C is built** as parallel
+expert lanes (see "Part C as built"), scheduled from block 15,000 in v0.2.3 (experts begin once Shbeeb AI 3 ends).
+**Part B passed its gate and is built** (see "Part B as built"), scheduled from block 18,000 in v0.2.4, for tok-t2 and
+every model after it.
 Three parts, in build order:
 
 - **A. Delta transport.** Send checkpoints as the difference from a model the receiver already has. Lossless, no
@@ -105,6 +107,39 @@ with and without `Q`. Ship only if the compressed run's held-out score stays wit
 doesn't, try 8 bits (half the gain) before dropping part B.
 
 **Activation.** Its own flag like v4 (`training_compress_height`), and only for phases from Shbeeb SLM on.
+
+### The gate (RTX 3060, 2026-12-16)
+
+`compress_experiment.py`: tok-t2 (126M weights), 4 trainers x 20 rounds of 60 steps, exact vs rounded finals from
+the same fresh model and trainer seeds, each round's next model the average of the 4 finals.
+
+| | final score (round 20) | vs exact | one final's change |
+|---|---|---|---|
+| exact | 59,289,657 | | ~157 MB (part A record) |
+| 4 bits | 60,275,201 | +1.7% | ~28 MB |
+| 8 bits | 63,876,007 | +7.7% | ~81 MB |
+
+Both pass. Scores move about 10% from round to round in every run (exact: 64.4M at round 15, 59.3M at 20), so
+read this as no measurable loss, not a gain. 4 bits is the rule.
+
+### Part B as built
+
+- `protocol.compress_on(e, p, phase)`: rounds from `COMPRESS` (main/testnet 18,000, v0.2.4; node
+  `training_compress_height`, reported as `schedule_rule.compress_height`) in phases from `CPHASE` (8, tok-t2; regtest
+  0, so tests use byte-v1). Earlier phases (the byte models, tok-t1) are small and stay exact.
+- `ptrain.compress(base, result, seed)`: per tensor, the smallest shift k that fits the largest change in 4 bits
+  signed; stochastic rounding with u from `splitmix(sha256(seed:name))`; clip to [-8, 7] and the masters' range. Integer
+  math only. The seed is `"<commit seed>:q"` and the base is the commit's own base (its lane's or fallback model).
+- Trainers apply it to the final checkpoint only (the last slice's end); slice checkpoints stay exact. The witness
+  (the step before the end) is unchanged. Checkers replaying the last slice load the commit's base (cached), replay,
+  apply `compress`, and compare; a raw final from a build without part B fails that check.
+- Records: `delta_record` picks codec 2 when every tensor's change is q << k with q in 4 bits: per-tensor k (a byte
+  each), then q + 8 as nibbles, zlib. About 6x smaller than codec 1 on real training. Builds without part B can't read
+  codec 2 and fall back to the full file. The node never decodes either.
+- Merging, scoring, payouts, lanes and v4 are unchanged: the next model averages the (compressed) finals.
+- Tests: `compress_test.py` (regtest: raw finals before, compressed after, codec 2 records rebuild exactly, honest
+  compressed finals pass, an old trainer's raw final fails the last-slice replay). The reference still matches the
+  mainnet node on every round.
 
 ## C. Subject experts (consensus)
 

@@ -50,6 +50,8 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
             options.training_fallback_height = *height;
         } else if (deployment_name == "trainingexperts") {
             options.training_experts_height = *height;
+        } else if (deployment_name == "trainingcompress") {
+            options.training_compress_height = *height;
         } else if (deployment_name == "trainingtransformer") {
             options.training_transformer_height = *height;
         } else if (deployment_name == "trainingtokt2") {

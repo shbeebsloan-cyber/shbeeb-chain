@@ -81,6 +81,13 @@ assert chainparams.count(f"training_experts_height = {P.PARAMS['main']['EXPERTS'
 assert P.PARAMS["main"]["XPHASE"] == P.PARAMS["testnet4"]["XPHASE"] == P.CONTINUAL == 13
 assert chainparams.count(f"training_experts_phase = {P.CONTINUAL};") == 2 and chainparams.count("training_experts_phase = 0;") == 1
 assert P.PARAMS["regtest"]["XPHASE"] == 0 and P.LANES == 9 == len(P.SUBJECTS) + 1
+# part B (compressed finals): from block 18,000 on main/testnet, from tok-t2 (phase 8) on; regtest from phase 0
+assert P.PARAMS["main"]["COMPRESS"] == P.PARAMS["testnet4"]["COMPRESS"] == 18000, "part B (v0.2.4)"
+assert chainparams.count(f"training_compress_height = {P.PARAMS['main']['COMPRESS']};") == 2
+assert P.PARAMS["main"]["CPHASE"] == P.PARAMS["testnet4"]["CPHASE"] == 8 and P.STAGES[8][0] == "tok-t2"
+assert chainparams.count("training_compress_phase = 8;") == 2 and chainparams.count("training_compress_phase = 0;") == 1
+assert P.PARAMS["regtest"]["CPHASE"] == 0 and ptrain.QBITS == 4
+assert P.compress_on(300, P.PARAMS["main"], 8) and not P.compress_on(299, P.PARAMS["main"], 8) and not P.compress_on(300, P.PARAMS["main"], 7)
 assert chainparams.count("training_slm_floor = " + f"{p['FLOOR']:_};".replace("_", "'")) == 2
 assert chainparams.count(f"training_slm_floor = {P.PARAMS['regtest']['FLOOR']};") == 1
 assert chainparams.count("training_forever_height = 20'000'000;") == 2

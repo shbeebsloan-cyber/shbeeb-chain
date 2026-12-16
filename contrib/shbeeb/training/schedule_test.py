@@ -47,7 +47,8 @@ class Node:
         lines = []
         for p, st, score, nacc, e, nstages in cases:
             st = dict(P.START_STATE, **st)
-            lines.append(" ".join(str(x) for x in [p["MIN"], p["PATIENCE"], p["GAIN"], p["FLOOR"], min(p["FOREVER"], 2 ** 31 - 1), p["L"]]
+            lines.append(" ".join(str(x) for x in [p["MIN"], p["PATIENCE"], p["GAIN"], p["FLOOR"], min(p["FOREVER"], 2 ** 31 - 1), p["L"],
+                                                                                  min(p["EXPERTS"], 2 ** 31 - 1), p["XPHASE"]]
                                   + [st[k] for k in KEYS] + [-1 if score is None else score, nacc, e, nstages]))
         out = subprocess.run([self.exe], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True).stdout
         res = []
