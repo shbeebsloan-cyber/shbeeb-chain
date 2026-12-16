@@ -72,6 +72,9 @@ assert chainparams.count(f"training_tokt2_height = {p['TOKT2']};") == 2, "main a
 assert chainparams.count(f"training_tokt3_height = {p['TOKT3']};") == 2, "main and testnet"
 assert chainparams.count(f"training_slm_height = {p['SLM']};") == 2, "main and testnet"
 assert chainparams.count("training_slm_height = std::numeric_limits<int>::max();") == 1, "regtest"
+assert P.PARAMS["main"]["FALLBACK"] == P.PARAMS["testnet4"]["FALLBACK"] == 12000, "v4 (v0.2.2)"
+assert chainparams.count(f"training_fallback_height = {P.PARAMS['main']['FALLBACK']};") == 2, "main and testnet"
+assert P.fallback_on(12000 // P.PARAMS["main"]["L"], P.PARAMS["main"]) and not P.fallback_on(12000 // P.PARAMS["main"]["L"] - 1, P.PARAMS["main"])
 assert chainparams.count("training_slm_floor = " + f"{p['FLOOR']:_};".replace("_", "'")) == 2
 assert chainparams.count(f"training_slm_floor = {P.PARAMS['regtest']['FLOOR']};") == 1
 assert chainparams.count("training_forever_height = 20'000'000;") == 2

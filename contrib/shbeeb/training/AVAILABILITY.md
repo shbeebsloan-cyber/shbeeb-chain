@@ -1,7 +1,7 @@
 # Unshared checkpoints must not stall training (design, not built)
 
-Status: built 2026-12-15, **not scheduled**: `training_fallback_height` (`FALLBACK` in protocol.py) is unset on main and
-testnet until an activation height is agreed and announced. Implemented as its own activation flag, not a new message
+Status: built 2026-12-15, **scheduled for block 12,000** (round 200) on main and testnet: `training_fallback_height`
+(`FALLBACK` in protocol.py), shipped in v0.2.2. Implemented as its own activation flag, not a new message
 version: commits already name their base, so no transaction format changes. Regtest: `-testactivationheight=trainingfallback@N`;
 test: `fallback_test.py`. Replaying all 114 mainnet rounds gives identical models, accepted commits and payouts.
 

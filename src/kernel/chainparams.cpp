@@ -156,7 +156,7 @@ public:
         consensus.training_model2_height = 2400;        // byte-v2 phases may train from round 40
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
-        consensus.training_fallback_height = std::numeric_limits<int>::max(); // v4: not scheduled yet
+        consensus.training_fallback_height = 12000; // v4 (v0.2.2): fallback line and rollback from round 200
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
         consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
@@ -345,7 +345,7 @@ public:
         consensus.training_model2_height = 2400;        // byte-v2 phases may train from round 40
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
-        consensus.training_fallback_height = std::numeric_limits<int>::max(); // v4: not scheduled yet
+        consensus.training_fallback_height = 12000; // v4 (v0.2.2): fallback line and rollback from round 200
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
         consensus.training_tokt3_height = 7200;        // tok-t3 (phase 9) from round 120
