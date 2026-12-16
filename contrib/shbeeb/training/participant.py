@@ -327,7 +327,7 @@ class Participant:
         payload = P.encode_commit(e, base_fp, fps, url, wits if v2 else None, ver if v2 else None)
         if ver >= 3:                                        # output 2: the deposit
             raw = unfunded_tx([(0, b"\x6a" + _push(payload)), (P.MIN_TICKET, bytes.fromhex(script)),
-                               (p["DEPOSIT"], bytes.fromhex(P.DEPOSIT_SCRIPT))])
+                               (P.deposit_for(self.rpc("getblockcount") + 1, p), bytes.fromhex(P.DEPOSIT_SCRIPT))])
             txid = self._send(None, None, 3, raw)
         else:
             txid = self._send([], [{"data": payload.hex()}, {ticket_addr: P.MIN_TICKET / P.COIN}], 2)

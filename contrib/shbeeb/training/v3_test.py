@@ -90,8 +90,8 @@ def main():
             for w, pp in people.items():
                 tx = rpc("getrawtransaction", pp.commits[e], True)
                 assert tx["vout"][2]["scriptPubKey"]["hex"] == P.DEPOSIT_SCRIPT
-                assert round(tx["vout"][2]["value"] * P.COIN) == p["DEPOSIT"]
-            print(f"round {e}: 5 trainers committed with a {p['DEPOSIT'] / P.COIN} SHBC deposit each "
+                assert round(tx["vout"][2]["value"] * P.COIN) == P.deposit_for(e * L, p)   # halves with the subsidy
+            print(f"round {e}: 5 trainers committed with a {P.deposit_for(e * L, p) / P.COIN} SHBC deposit each "
                   f"({time.time() - t:.1f}s)" + (f"; {', '.join(cheats)} skipped half" if cheats else ""))
             return {pp.commits[e]: w for w, pp in people.items()}
 
@@ -212,7 +212,7 @@ def main():
         refunds = out[npaid:]
         assert info2["disputes"][carol]["txid"] == people["dave"].disputes[carol]
         dave_script = info2["disputes"][carol]["script"]
-        assert (dave_script, p["BOND"] + p["DEPOSIT"]) in refunds, refunds
+        assert (dave_script, p["BOND"] + P.deposit_for(R1 * L, p)) in refunds, refunds
         assert len(refunds) == npaid + 2, refunds      # paid deposits + dave's and erin's bonds; bob's is burned
         if node_rules:
             assert ledger.refund_total(R3 * L) == sum(r for _, r in refunds)

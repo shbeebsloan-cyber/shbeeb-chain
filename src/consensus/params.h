@@ -168,7 +168,8 @@ struct Params {
     int training_slm_floor{0};
     /** From this height no schedule phase ends: the model trains forever (block 20,000,000 on main and testnet). */
     int training_forever_height{std::numeric_limits<int>::max()};
-    /** v3: minimum commit deposit and dispute bond (burned to OP_RETURN "SHBD", re-issued by the coinbase). */
+    /** v3: minimum commit deposit (halving with the subsidy: TrainingMinDeposit) and dispute bond (burned to OP_RETURN
+     * "SHBD", re-issued by the coinbase). */
     CAmount training_deposit{0};
     CAmount training_bond{0};
     /** Automatic schedule (node/training.h): a phase ends after at least plateau_min scored rounds with

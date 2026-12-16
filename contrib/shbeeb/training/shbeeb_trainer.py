@@ -191,10 +191,11 @@ def main():
             # commit early in the round (leave 2 blocks of margin so it confirms inside the window)
             if e not in me.commits and off <= half - 3 and active:
                 bal = wrpc("getbalance")
-                need = 0.002 + (p["DEPOSIT"] / P.COIN if P.version_for(e, p) >= 3 else 0)
+                dep = P.deposit_for(h + 1, p) / P.COIN
+                need = 0.002 + (dep if P.version_for(e, p) >= 3 else 0)
                 if bal < need:
                     log(f"wallet balance {bal} SHBC is too low for a ticket (0.001)"
-                        + (f", the {p['DEPOSIT'] / P.COIN:g} SHBC deposit" if need > 0.002 else "")
+                        + (f", the {dep:g} SHBC deposit" if need > 0.002 else "")
                         + " and fees; mine or receive some")
                 elif (stuck := part.upload_backlog(rpc("listtrainingfiles")["files"])) and off < part.UPLOAD_HOLD_BLOCKS:
                     if state.get("upload_warned") != h:

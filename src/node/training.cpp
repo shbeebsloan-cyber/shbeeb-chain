@@ -494,7 +494,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const Known& in, const Trai
                 if (lane == lane_of.end() || int(msg->fps.size()) != nslices || tx.vout.size() < 2 || !TicketLike(tx.vout[1])) continue;
                 CAmount deposit = 0;
                 if (r.version == 3) {
-                    if (tx.vout.size() < 3 || tx.vout[2].scriptPubKey != deposit_script || tx.vout[2].nValue < p.training_deposit) continue;
+                    if (tx.vout.size() < 3 || tx.vout[2].scriptPubKey != deposit_script || tx.vout[2].nValue < TrainingMinDeposit(p, h)) continue;
                     deposit = tx.vout[2].nValue;
                 }
                 r.commits[tx.GetHash().GetHex()] = TrainingCommit{msg->fps, msg->wits, msg->url, tx.vout[1].scriptPubKey, h, deposit, msg->base, lane->second};
@@ -744,6 +744,12 @@ std::string TrainingPhaseName(int phase)
 }
 
 int TrainingModelOf(int phase) { return TRAINING_STAGE_MODEL[std::clamp(phase, 0, TRAINING_STAGES - 1)]; }
+
+CAmount TrainingMinDeposit(const Consensus::Params& p, int height)
+{
+    const int halvings = height / p.nSubsidyHalvingInterval;
+    return halvings >= 64 ? 0 : p.training_deposit >> halvings;
+}
 
 int TrainingStagesFor(int epoch, const Consensus::Params& p)
 {

@@ -28,7 +28,7 @@ v2 (rounds starting at or after PARAMS[...]["V2"]; payload version byte 2) close
   accepted (a griefing fail). The score of an accepted commit is the lowest score among its valid passes.
 
 v3 (rounds starting at or after PARAMS[...]["V3"]; payload version byte 3): deposits, escrow, disputes.
-  commit:  same as v2 with version byte 3; output 2 = deposit, script OP_RETURN "SHBD" worth >= DEPOSIT. The deposit
+  commit:  same as v2 with version byte 3; output 2 = deposit, script OP_RETURN "SHBD" worth >= deposit_for(height) (DEPOSIT, halving with the subsidy). The deposit
            is burned and re-issued by the coinbase if the trainer ends in good standing.
   verdict: same as v2 with version byte 3; may also carry jury entries for disputed commits of the previous round.
   dispute: "SHBT" 03 'D' epoch:u32 target_txid:32, in the commit window of round e+1 against a commit of round e
@@ -299,6 +299,13 @@ def audit_slices(end_hash, txid, nslices):
 def subsidy(height, p):
     halvings = height // p["HALVING"]
     return 0 if halvings >= 64 else (10 * COIN) >> halvings
+
+
+def deposit_for(height, p):
+    """v3: the smallest deposit a commit confirmed at `height` may burn. It halves with the block subsidy (v0.2.4): the
+    same 10 SHBC on main until block 1,050,000, then 5, and so on."""
+    halvings = height // p["HALVING"]
+    return 0 if halvings >= 64 else p["DEPOSIT"] >> halvings
 
 
 def version_for(e, p):
@@ -573,7 +580,7 @@ class Ledger:
                     deposit = 0
                     if ver == 3:
                         if (len(tx["vout"]) < 3 or tx["vout"][2]["scriptPubKey"]["hex"] != DEPOSIT_SCRIPT
-                                or round(tx["vout"][2]["value"] * COIN) < self.p["DEPOSIT"]):
+                                or round(tx["vout"][2]["value"] * COIN) < deposit_for(h, self.p)):
                             continue
                         deposit = round(tx["vout"][2]["value"] * COIN)
                     commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],

@@ -391,7 +391,7 @@ e+1; everything about it is paid in round e+2.
 
 | | Rule |
 |---|---|
-| Deposit | A v3 commit has output 2 = `OP_RETURN "SHBD"` (6a0453484244) worth ≥ `DEPOSIT` (main/test 10 SHBC, regtest 1). The coins are burned when posted and **re-issued by the coinbase** if the trainer ends in good standing, so no covenant or new script is needed. |
+| Deposit | A v3 commit has output 2 = `OP_RETURN "SHBD"` (6a0453484244) worth ≥ `DEPOSIT` (main/test 10 SHBC, regtest 1), halving with the block subsidy from v0.2.4 (`deposit_for`: 10 SHBC on main until block 1,050,000, then 5, and so on). The coins are burned when posted and **re-issued by the coinbase** if the trainer ends in good standing, so no covenant or new script is needed. |
 | Escrowed pay | Round e's trainers are paid in every block of round **e+2** (v2: e+1). A round of pay is at stake, not just the deposit. |
 | Dispute | `"SHBT" 03 'D' epoch:u32 target_txid:32`, posted in the **commit window of round e+1** against any commit of round e (an accepted one: "this is fake"; a rejected one: "this was good", i.e. an appeal). Output 1 = bond `OP_RETURN "SHBD"` ≥ `BOND` (main/test 1 SHBC, regtest 0.1); output 2 = where a refund/reward goes (≤ 34-byte script, not OP_RETURN, ≥ `MIN_TICKET`). Only the first dispute per target counts; at most `MAX_DISPUTES` (50) per round. |
 | Jury | The hash of round e+1's last commit-window block picks J = min(5, m, slices) jurors from round e+1's m commits (sorted txids, rotating start like v2) and J distinct slices of the target. Jurors answer in their normal round e+1 verdict transaction (same entry format: a pass must reveal the slice witness). |

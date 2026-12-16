@@ -55,6 +55,8 @@ static constexpr int TRAINING_JURY{5};           // v3: jurors per dispute
 static constexpr size_t TRAINING_MAX_DISPUTES{50}; // v3: disputes counted per round
 /** v3: OP_RETURN "SHBD", the script deposits and bonds are burned into. */
 inline CScript TrainingDepositScript() { return CScript() << OP_RETURN << std::vector<unsigned char>{'S', 'H', 'B', 'D'}; }
+/** v3: the smallest deposit a commit confirmed at `height` may burn. It halves with the block subsidy (v0.2.4). */
+CAmount TrainingMinDeposit(const Consensus::Params& p, int height);
 
 /**
  * Automatic schedule (mirrors protocol.py STAGES/advance): nodes measure training from chain data alone. A round's

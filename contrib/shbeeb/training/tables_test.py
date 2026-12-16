@@ -88,6 +88,13 @@ assert P.PARAMS["main"]["CPHASE"] == P.PARAMS["testnet4"]["CPHASE"] == 8 and P.S
 assert chainparams.count("training_compress_phase = 8;") == 2 and chainparams.count("training_compress_phase = 0;") == 1
 assert P.PARAMS["regtest"]["CPHASE"] == 0 and ptrain.QBITS == 4
 assert P.compress_on(300, P.PARAMS["main"], 8) and not P.compress_on(299, P.PARAMS["main"], 8) and not P.compress_on(300, P.PARAMS["main"], 7)
+# the commit deposit halves with the subsidy (v0.2.4): 10 SHBC on main until block 1,050,000
+for net in ("main", "testnet4"):
+    q = P.PARAMS[net]
+    assert P.deposit_for(0, q) == P.deposit_for(q["HALVING"] - 1, q) == 10 * P.COIN
+    assert P.deposit_for(q["HALVING"], q) == 5 * P.COIN and P.deposit_for(2 * q["HALVING"], q) == 25 * P.COIN // 10
+    assert P.deposit_for(64 * q["HALVING"], q) == 0
+    assert all(P.deposit_for(h, q) * 100 == P.subsidy(h, q) * 100 for h in (0, q["HALVING"], 5 * q["HALVING"]))
 assert chainparams.count("training_slm_floor = " + f"{p['FLOOR']:_};".replace("_", "'")) == 2
 assert chainparams.count(f"training_slm_floor = {P.PARAMS['regtest']['FLOOR']};") == 1
 assert chainparams.count("training_forever_height = 20'000'000;") == 2
