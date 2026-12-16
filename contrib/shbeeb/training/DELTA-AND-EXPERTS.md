@@ -1,7 +1,7 @@
 # Delta sync and subject experts (design)
 
 Status: 2026-12-15. **Part A is built and shipped in v0.2.2** (see "Part A as built"). **Part C is built** as parallel
-expert lanes (see "Part C as built"), not scheduled yet. B is a proposal.
+expert lanes (see "Part C as built"), scheduled from block 15,000 in v0.2.3 (experts begin once Shbeeb AI 3 ends). B is a proposal.
 Three parts, in build order:
 
 - **A. Delta transport.** Send checkpoints as the difference from a model the receiver already has. Lossless, no
@@ -151,7 +151,7 @@ grows with the number of trainers instead of being stuck at one model per round:
 
 - **Activation.** `training_experts_height` (`EXPERTS` in protocol.py), from phase `training_experts_phase`
   (`XPHASE`: 13 on main and testnet, the end of Shbeeb AI 3; 0 on regtest so tests can use byte-v1). Main and
-  testnet: not scheduled yet. Nodes without part C split off only when experts actually begin.
+  testnet: block 15,000 (v0.2.3). Nodes without part C split off only when experts actually begin.
 - **Lanes.** From then on every round trains `LANES` = 9 models side by side: lane 0 is the general model (the usual
   base, fallback and schedule state, now on the talk mix at half the learning rate) and lane k is the expert on
   `SUBJECTS[k-1]` (its mix at half the learning rate, `ptrain.lane_spec`). In the round experts begin, lane k's

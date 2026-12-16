@@ -158,7 +158,7 @@ public:
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
         consensus.training_fallback_height = 12000; // v4 (v0.2.2): fallback line and rollback from round 200
-        consensus.training_experts_height = std::numeric_limits<int>::max(); // part C: not scheduled yet
+        consensus.training_experts_height = 15000; // part C (v0.2.3): experts once Shbeeb AI 3 ends
         consensus.training_experts_phase = 13;  // experts fork from Shbeeb AI 3 when it ends
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
@@ -349,7 +349,7 @@ public:
         consensus.training_ladder_height = 2700;        // the model ladder (byte-v3..v5, then continual) from round 45
         consensus.training_merge_height = 3600;        // merging: the next model averages every accepted commit, from round 60
         consensus.training_fallback_height = 12000; // v4 (v0.2.2): fallback line and rollback from round 200
-        consensus.training_experts_height = std::numeric_limits<int>::max(); // part C: not scheduled yet
+        consensus.training_experts_height = 15000; // part C (v0.2.3): experts once Shbeeb AI 3 ends
         consensus.training_experts_phase = 13;  // experts fork from Shbeeb AI 3 when it ends
         consensus.training_transformer_height = 4800;  // tok-t1 (phase 7) from round 80
         consensus.training_tokt2_height = 6000;        // tok-t2 (phase 8) from round 100
