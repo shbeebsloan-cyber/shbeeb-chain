@@ -37,13 +37,27 @@ class Store:
     def put(self, model, publish=True):
         data = ptrain.to_bytes(model)
         if ptrain.pieced(model.arch):     # the pieces first, then the index that names them (the fingerprint)
-            for i, piece in enumerate(ptrain.pieces(data)):
-                self._import(piece, f"piece{i}")
-            data = ptrain.index_bytes(data)
+            return self.put_pieced(data)[0]
         fp = hashlib.sha256(data).hexdigest()
         got = self._import(data, fp)
         assert got == fp, (got, fp)
         return fp
+
+    def put_pieced(self, data):
+        """Share bytes as pieces plus the index naming them. Returns (index SHA256, index size)."""
+        for i, piece in enumerate(ptrain.pieces(data)):
+            self._import(piece, f"piece{i}")
+        index = ptrain.index_bytes(data)
+        fp = hashlib.sha256(index).hexdigest()
+        got = self._import(index, fp)
+        assert got == fp, (got, fp)
+        return fp, len(index)
+
+    def get_pieced(self, fp, size, wait=None):
+        """Bytes shared with put_pieced (asks our node to fetch them first)."""
+        self.rpc("fetchtrainingfile", fp, size, True)
+        index = open(self.file(fp, "delta index", wait), "rb").read()
+        return b"".join(open(self.file(h, "delta piece", wait), "rb").read() for h, _ in ptrain.parse_index(index))
 
     def file(self, sha, what="file", wait=None):
         """Local path of a shared file, waiting (up to `wait` s, default self.wait) for the node to fetch it from peers."""
@@ -66,6 +80,8 @@ class Store:
         return m
 
 
+DELTAS = os.environ.get("SHBEEB_DELTAS", "1") != "0"   # write delta records with our commits (DELTA-AND-EXPERTS.md A)
+DELTA_WAIT = 300          # how long to wait for a checkpoint's delta before waiting for the full file instead
 FALLBACK_WAIT = 900       # v4: wait this long (s) for the round's model before training from the fallback instead
 UPLOAD_HOLD_BLOCKS = 10   # wait this far into the commit window for our last files to get out, then commit anyway
 
@@ -131,6 +147,10 @@ class Participant:
         # The final pass starts FINAL_BLOCKS before the window ends and the verdict must be sent before it closes, so
         # it can't use the store's long default wait (900 s): one withheld checkpoint would block every verdict.
         self.final_wait = 5          # seconds the final pass waits for a checkpoint still missing
+        self._deltas = {}            # checkpoint fp -> (delta index fp, its size, base fp), from commits' manifests
+        self._manifests = set()      # manifests already read
+        self._bases = {}             # base fp -> model (the last two), to rebuild checkpoints from deltas
+        self.rebuilt = 0             # checkpoints we got from deltas instead of full files
 
     def data(self, phase, e=0):
         """(train, held-out, extra lr shift) for a schedule phase in round e; loaded once."""
@@ -152,7 +172,59 @@ class Participant:
             return m
         parts = self.ledger.merged.get(fp)
         if parts:
-            return ptrain.merge((self.store.get(x, wait=wait) for x in parts), len(parts))
+            return ptrain.merge((self._get(x, wait) for x in parts), len(parts))
+        return self._get(fp, wait)
+
+    def _learn_deltas(self):
+        """Read the delta manifests of the last few rounds' commits that our node has (and ask it for the rest)."""
+        e = self.rpc("getblockcount") // self.ledger.p["L"]
+        for k in range(max(0, e - 2), e + 1):
+            for c in self.ledger.round(k)["commits"].values():
+                m = P.delta_manifest(c.get("url", ""), len(c["fps"]))
+                if not m or m[0] in self._manifests:
+                    continue
+                info = self.rpc("gettrainingfile", m[0])
+                if not info["have"]:
+                    self.rpc("fetchtrainingfile", m[0], m[1], False)
+                    continue
+                data = open(info["path"], "rb").read()
+                self._manifests.add(m[0])
+                if len(data) != m[1]:
+                    continue
+                base = c.get("base") or self.ledger.round(k)["base"]
+                for i, fp in enumerate(c["fps"]):
+                    h, size = data[36 * i:36 * i + 32], struct.unpack("<I", data[36 * i + 32:36 * i + 36])[0]
+                    if any(h) and size:
+                        self._deltas.setdefault(fp, (h.hex(), size, base))
+
+    def _base(self, fp, wait):
+        if fp not in self._bases:
+            while len(self._bases) >= 2:
+                self._bases.pop(next(iter(self._bases)))
+            self._bases[fp] = self.model(fp, wait)
+        return self._bases[fp]
+
+    def _get(self, fp, wait=None):
+        """A shared checkpoint: from its delta if a commit published one and our node lacks the full file (rebuilt,
+        checked against its fingerprint, and shared whole from our node), else the full file as before."""
+        try:
+            have = self.rpc("gettrainingfile", fp)["have"]
+        except (TypeError, KeyError):
+            have = True                      # a stand-in node (tests) that only serves full files
+        if not have:
+            if fp not in self._deltas:
+                self._learn_deltas()
+            d = self._deltas.get(fp)
+            if d and d[2] != fp:
+                try:
+                    budget = DELTA_WAIT if wait is None else min(wait, DELTA_WAIT)
+                    rec = self.store.get_pieced(d[0], d[1], wait=budget)
+                    m = ptrain.apply_delta(self._base(d[2], wait), rec)
+                    self.store.put(m)
+                    self.rebuilt += 1
+                    return m
+                except (LookupError, AssertionError, OSError):
+                    pass                     # no delta in time, or a bad one: the full file as before
         return self.store.get(fp, wait=wait)
 
     def _send(self, inputs, outputs, change_pos, raw=None):
@@ -210,7 +282,8 @@ class Participant:
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
         seed = f"{self.ledger.epoch_seed(e)}:{script}"
-        fps, wits = [], []
+        fps, wits, records = [], [], []
+        start = model.copy() if DELTAS else None
         sl = P.slice_len(phase, p)
         for s in range(p["STEPS"] // p["SLICE"]):
             if self.cheat:                                  # skips half of every slice
@@ -221,7 +294,15 @@ class Participant:
                 reveal, _ = self._replay(model, seed, s, True, phase, e=e)
             fps.append(self.store.put(model))
             wits.append(P.witness(reveal))                  # the reveal itself is never published
-        payload = P.encode_commit(e, base_fp, fps, self.store.url, wits if v2 else None, ver if v2 else None)
+            if start is not None:                           # this checkpoint as a delta from the round's start
+                records.append(self.store.put_pieced(ptrain.delta_record(start, model)))
+        url = self.store.url
+        if records:                                         # one manifest entry per checkpoint
+            manifest = b"".join(bytes.fromhex(h) + struct.pack("<I", n) for h, n in records)
+            mfp = hashlib.sha256(manifest).hexdigest()
+            assert self.store._import(manifest, mfp) == mfp
+            url = f"{url} delta:{mfp}:{len(manifest)}"
+        payload = P.encode_commit(e, base_fp, fps, url, wits if v2 else None, ver if v2 else None)
         if ver >= 3:                                        # output 2: the deposit
             raw = unfunded_tx([(0, b"\x6a" + _push(payload)), (P.MIN_TICKET, bytes.fromhex(script)),
                                (p["DEPOSIT"], bytes.fromhex(P.DEPOSIT_SCRIPT))])
@@ -263,7 +344,7 @@ class Participant:
         score = 0
         if ok and score_it:
             try:
-                last = self.store.get(c["fps"][-1], wait=self.final_wait if final else self.pending_wait)
+                last = self._get(c["fps"][-1], wait=self.final_wait if final else self.pending_wait)
             except LookupError:
                 if not final:
                     raise Pending(c["fps"][-1])

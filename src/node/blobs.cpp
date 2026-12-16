@@ -145,7 +145,13 @@ void BlobManager::Refresh()
         auto [it, added] = all.emplace(h, size);
         if (!added && (it->second & BLOB_KEEP_ONLY)) it->second = size;
     }
-    for (const auto& [h, raw] : all) {
+    std::set<uint256> later;
+    for (const auto& [h, raw0] : all) {
+        uint32_t raw = raw0;
+        if (raw & BLOB_LATER) {
+            raw &= ~BLOB_LATER;
+            if (!(raw & BLOB_KEEP_ONLY)) later.insert(h);
+        }
         const uint32_t size = raw & ~BLOB_PIECED;
         want(h, size);
         if (!(raw & BLOB_PIECED) || SizeOf(h) != (size & ~BLOB_KEEP_ONLY)) continue;
@@ -160,6 +166,15 @@ void BlobManager::Refresh()
         }
     }
     m_wanted = wanted;
+    const auto now = Clock::now();
+    for (auto it = m_later_since.begin(); it != m_later_since.end();) { // forget files no longer held back
+        if (!later.count(it->first)) {
+            it = m_later_since.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const uint256& h : later) m_later_since.emplace(h, now);
     for (auto it = m_downloads.begin(); it != m_downloads.end();) {
         auto w = wanted.find(it->first);
         if (w == wanted.end() || w->second != it->second.size) {
@@ -174,6 +189,7 @@ void BlobManager::Refresh()
     for (const auto& [h, size] : wanted) {
         if (n >= BLOB_MAX_WANTED) break;
         if (size == 0 || (size & BLOB_KEEP_ONLY) || size > BLOB_MAX_SIZE || m_downloads.count(h) || Have(h)) continue;
+        if (auto l = m_later_since.find(h); l != m_later_since.end() && now - l->second < BLOB_LATER_DELAY) continue;
         if (n > 0 && bytes + size > BLOB_MAX_DOWNLOADING) continue; // memory: start it once others finish
         m_downloads[h].size = size;
         bytes += size;

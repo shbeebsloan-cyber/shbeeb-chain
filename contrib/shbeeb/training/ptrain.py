@@ -327,6 +327,55 @@ def node_size(arch):
     return 36 * -(-n // PIECE) if n > WHOLE_MAX else n
 
 
+# Delta records (DELTA-AND-EXPERTS.md part A): a checkpoint as its difference from a model the receiver already has.
+# Lossless: weights minus the base's, per tensor in to_bytes order, zigzag-coded at the narrowest width that fits,
+# split into byte planes (all low bytes, then the next byte...), zlib level 6. Header:
+#   "SHBR" 01 | base_fp:32 | target_fp:32 | width:u8 | codec:u8 (1 = byte planes + zlib) | nweights:u64 | body
+# Records travel like checkpoints (pieces + an index); the receiver rebuilds and checks target_fp.
+DELTA_MAGIC = b"SHBR"
+
+
+def delta_record(base, target):
+    """Delta record that rebuilds `target` from `base` (both Models of the same architecture)."""
+    import zlib
+    assert base.arch == target.arch, "can't diff different models"
+    d = np.concatenate([(target.m[k].astype(np.int64) - base.m[k].astype(np.int64)).ravel() for k in sorted(base.m)])
+    z = ((d << 1) ^ (d >> 63)).astype(np.uint64)
+    width = max(1, (int(z.max()).bit_length() + 7) // 8) if z.size else 1
+    planes = b"".join(((z >> np.uint64(8 * i)) & np.uint64(0xFF)).astype(np.uint8).tobytes() for i in range(width))
+    return (DELTA_MAGIC + bytes([1]) + bytes.fromhex(base.fingerprint()) + bytes.fromhex(target.fingerprint())
+            + struct.pack("<BBQ", width, 1, d.size) + zlib.compress(planes, 6))
+
+
+def delta_header(rec):
+    """(base_fp, target_fp) of a delta record."""
+    assert rec[:5] == DELTA_MAGIC + bytes([1]), "not a delta record"
+    return rec[5:37].hex(), rec[37:69].hex()
+
+
+def apply_delta(base, rec):
+    """The model a delta record rebuilds from `base`, checked against the record's target fingerprint."""
+    import zlib
+    base_fp, target_fp = delta_header(rec)
+    assert base.fingerprint() == base_fp, "delta is for another base"
+    width, codec, n = struct.unpack("<BBQ", rec[69:79])
+    assert codec == 1 and 1 <= width <= 8, "unknown delta codec"
+    planes = zlib.decompress(rec[79:])
+    assert len(planes) == n * width, "delta has the wrong length"
+    z = np.zeros(n, np.uint64)
+    for i in range(width):
+        z |= np.frombuffer(planes, np.uint8, n, i * n).astype(np.uint64) << np.uint64(8 * i)
+    d = (z >> np.uint64(1)).astype(np.int64) ^ -(z & np.uint64(1)).astype(np.int64)
+    out = Model.__new__(Model)
+    out.arch, out.m, off = base.arch, {}, 0
+    for k in sorted(base.m):
+        v = base.m[k]
+        out.m[k] = (v.astype(np.int64) + d[off:off + v.size].reshape(v.shape)).astype(v.dtype)
+        off += v.size
+    assert off == n and out.fingerprint() == target_fp, "delta doesn't rebuild its target"
+    return out
+
+
 def from_bytes(data):
     """Model from canonical checkpoint bytes; the architecture is the one whose checkpoint has this size."""
     arch = next((a for a in ARCHS if checkpoint_size(a) == len(data)), None)

@@ -188,6 +188,19 @@ def excused(commits, checker, target, s):
             and commits[checker].get("base") != commits[target].get("base"))
 
 
+def delta_manifest(url, nfps):
+    """A commit url's "delta:<manifest sha256>:<size>" word (DELTA-AND-EXPERTS.md part A, node policy; consensus
+    ignores the url): (hash, size), or None. Same rule as the node's TrainingDeltaManifest."""
+    for w in url.split():
+        if w.startswith("delta:") and len(w) > 72 and w[70] == ":":
+            h, n = w[6:70], w[71:]
+            if not (n.isdigit() and all(ch in "0123456789abcdef" for ch in h)):
+                return None
+            n = int(n)
+            return (h, n) if n and n % 36 == 0 and n // 36 == nfps else None
+    return None
+
+
 def merge_id(fps):
     """Name of the exact average of the models fps: SHA256("SHBM" || their fingerprints in hex order). Nodes only
     compare this name; trainers and checkers build the model itself (ptrain.merge)."""

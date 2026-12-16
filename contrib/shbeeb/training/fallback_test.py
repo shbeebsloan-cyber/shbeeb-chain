@@ -139,8 +139,17 @@ def main():
         lost = info0["merged"][0]
 
         def lose(i):
-            if i == 0:
-                os.remove(os.path.join(files, lost))
+            """The checkpoint is never shared: its full file and its delta (DELTA-AND-EXPERTS.md part A) both go."""
+            if i != 0:
+                return
+            os.remove(os.path.join(files, lost))
+            for c in info0["commits"].values():
+                m = P.delta_manifest(c["url"], len(c["fps"])) if c["fps"][-1] == lost else None
+                if m:
+                    entry = open(os.path.join(files, m[0]), "rb").read()[36 * (len(c["fps"]) - 1):][:32].hex()
+                    for h, _ in ptrain.parse_index(open(os.path.join(files, entry), "rb").read()):
+                        os.remove(os.path.join(files, h))
+                    os.remove(os.path.join(files, entry))
         info1, names1 = run_round(F, order=("dave", "alice", "bob", "carol"), between=lose)
         fb1 = [t for t in info1["commits"] if info1["commits"][t]["base"] == b0]
         assert sorted(names1[t] for t in fb1) == ["alice", "bob", "carol"], fb1

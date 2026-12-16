@@ -742,6 +742,19 @@ std::array<int, 2> TrainingAuditSlices(const std::string& end_hash, const std::s
     return {a, b};
 }
 
+std::optional<std::pair<uint256, uint32_t>> TrainingDeltaManifest(const std::string& url, size_t nfps)
+{
+    std::istringstream words{url};
+    for (std::string w; words >> w;) {
+        if (!w.starts_with("delta:") || w.size() < 6 + 64 + 2 || w[6 + 64] != ':') continue;
+        const auto h = uint256::FromHex(w.substr(6, 64));
+        const auto n = ToIntegral<uint32_t>(w.substr(6 + 64 + 1));
+        if (!h || !n || *n == 0 || *n % 36 || *n / 36 != nfps) return std::nullopt;
+        return std::pair{*h, *n};
+    }
+    return std::nullopt;
+}
+
 std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& p)
 {
     // Download only what checking uses: the round's starting and resulting models, each commit's final checkpoint
@@ -763,11 +776,47 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
         if (!r.merged.empty()) merges[r.canonical] = r.merged;
         if (!r.fallback_merged.empty()) merges[r.next_fallback_head] = r.fallback_merged;
     }
+    // Delta transport (DELTA-AND-EXPERTS.md part A; node policy, not consensus): a commit whose url has
+    // "delta:<manifest>:<size>" names a small manifest listing, for each of its checkpoints, the piece index of a
+    // file that rebuilds it from the commit's base. We fetch the manifest and, for each checkpoint we need, its delta
+    // first; the full checkpoint only once it has been missing for BLOB_LATER_DELAY (our trainer rebuilds it from
+    // the delta and imports it; a node without a trainer gets it from one that did).
+    std::map<uint256, std::pair<uint256, uint32_t>> deltas; // checkpoint -> its delta's piece index (hash, size)
+    std::set<uint256> waiting;                               // checkpoints of commits whose manifest we lack yet
+    for (int k = std::max(0, e - 2); k <= e; ++k) {
+        const TrainingRound r = GetTrainingRound(tip, k, blockman, p);
+        for (const auto& [_, c] : r.commits) {
+            const auto m = TrainingDeltaManifest(c.url, c.fps.size());
+            if (!m) continue;
+            out[m->first] = m->second;
+            if (!Blobs().Have(m->first)) {
+                waiting.insert(c.fps.begin(), c.fps.end());
+                continue;
+            }
+            std::ifstream f{Blobs().PathOf(m->first).std_path(), std::ios::binary};
+            std::vector<unsigned char> b{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+            if (b.size() != m->second) continue;
+            for (size_t i = 0; i * 36 < b.size(); ++i) {
+                uint256 h;
+                std::reverse_copy(b.begin() + i * 36, b.begin() + i * 36 + 32, h.begin()); // same order as BlobHash
+                const uint32_t size = ReadLE32(b, i * 36 + 32);
+                if (!h.IsNull() && size > 0 && size <= BLOB_MAX_PIECES * 36) deltas[c.fps[i]] = {h, size};
+            }
+        }
+    }
+    auto want = [&](const uint256& fp, uint32_t size) {
+        if (auto d = deltas.find(fp); d != deltas.end() && !(size & BLOB_KEEP_ONLY)) {
+            out[d->second.first] = d->second.second | BLOB_PIECED;
+            out[fp] = size | BLOB_LATER;
+        } else {
+            out[fp] = size | (waiting.count(fp) && !(size & BLOB_KEEP_ONLY) ? BLOB_LATER : 0);
+        }
+    };
     auto fetch = [&](const uint256& fp, uint32_t size) {
         if (auto it = merges.find(fp); it != merges.end()) {
-            for (const uint256& part : it->second) out[part] = size;
+            for (const uint256& part : it->second) want(part, size);
         } else {
-            out[fp] = size;
+            want(fp, size);
         }
     };
     auto keep = [&](const uint256& fp, uint32_t size) { if (!out.count(fp)) out[fp] = size | BLOB_KEEP_ONLY; };

@@ -248,6 +248,9 @@ TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& 
 /** Files nodes should hold now (hash -> size): all training text, and every checkpoint of the current and
  *  previous round (commits' slice checkpoints, each round's starting and resulting model). */
 std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& params);
+/** A commit url's "delta:<manifest hash>:<size>" word (DELTA-AND-EXPERTS.md part A): the manifest has one 36-byte
+ *  entry per checkpoint (piece index SHA256 + size; all zeros = none), so its size must be 36 * nfps. */
+std::optional<std::pair<uint256, uint32_t>> TrainingDeltaManifest(const std::string& url, size_t nfps);
 /** The two slices honest trainers audit of accepted commit `txid` (mirrors protocol.audit_slices). */
 std::array<int, 2> TrainingAuditSlices(const std::string& end_hash, const std::string& txid, int nslices);
 

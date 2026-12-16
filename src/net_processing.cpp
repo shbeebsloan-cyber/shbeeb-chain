@@ -855,6 +855,9 @@ private:
     BanMan* const m_banman;
     ChainstateManager& m_chainman;
     uint256 m_blob_tip GUARDED_BY(cs_main);
+    /** When the training files we want were last worked out: also redone every minute without a new block, so a
+     *  delta manifest that arrived since is acted on (DELTA-AND-EXPERTS.md part A). */
+    std::chrono::steady_clock::time_point m_blob_time GUARDED_BY(cs_main){};
     CTxMemPool& m_mempool;
 
     /** Synchronizes tx download including TxRequestTracker, rejection filters, and TxOrphanage.
@@ -2175,11 +2178,11 @@ void PeerManagerImpl::StartScheduledTasks(CScheduler& scheduler)
             if (!tip) return;
             if (m_chainman.IsInitialBlockDownload()) { // still syncing: just the training text
                 for (const auto& t : node::TRAINING_TEXT) wanted[uint256::FromHex(t.sha256).value()] = t.size;
-            } else if (tip->GetBlockHash() == m_blob_tip) {
+            } else if (tip->GetBlockHash() == m_blob_tip && std::chrono::steady_clock::now() - m_blob_time < std::chrono::minutes{1}) {
                 return;
             } else {
                 m_blob_tip = tip->GetBlockHash();
-            m_blob_tip = tip->GetBlockHash();
+                m_blob_time = std::chrono::steady_clock::now();
                 try {
                     wanted = node::TrainingWantedFiles(tip, m_chainman.m_blockman, m_chainparams.GetConsensus());
                 } catch (const std::exception& e) {

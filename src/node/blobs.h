@@ -49,6 +49,11 @@ static constexpr uint32_t BLOB_KEEP_ONLY{0x80000000u};
  *  piece its SHA256 (32 bytes) and size (u32 LE). Once we have the index, its pieces are wanted too (same KEEP_ONLY). */
 static constexpr uint32_t BLOB_PIECED{0x40000000u};
 static constexpr uint32_t BLOB_MAX_PIECES{64};
+/** Flag on a wanted file's size: a delta for it is wanted too (DELTA-AND-EXPERTS.md part A), so start downloading
+ *  the full file only once it has been wanted for BLOB_LATER_DELAY without arriving (our trainer rebuilds it from
+ *  the delta and imports it; nodes without a trainer get it from peers that did). */
+static constexpr uint32_t BLOB_LATER{0x20000000u};
+static constexpr std::chrono::seconds BLOB_LATER_DELAY{600};
 /** Downloads buffer in memory; don't start new ones beyond this many bytes in progress (at least one runs). */
 static constexpr uint64_t BLOB_MAX_DOWNLOADING{256ull * 1024 * 1024};
 
@@ -137,6 +142,7 @@ private:
     std::map<uint256, uint32_t> m_wanted GUARDED_BY(m_mutex);
     std::map<uint256, uint32_t> m_wanted_raw GUARDED_BY(m_mutex); // as given to Update (with BLOB_PIECED flags)
     std::map<uint256, uint32_t> m_extra GUARDED_BY(m_mutex);      // asked for by Fetch
+    std::map<uint256, std::chrono::steady_clock::time_point> m_later_since GUARDED_BY(m_mutex); // BLOB_LATER files: first wanted
     std::chrono::seconds m_keep_new{};                             // -trainingkeepnew
     std::set<BlobPeer> m_peers GUARDED_BY(m_mutex);
     std::map<BlobPeer, Served> m_served GUARDED_BY(m_mutex);
