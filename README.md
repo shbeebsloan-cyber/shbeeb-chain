@@ -4,9 +4,9 @@
 
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
-> **Node upgrade [v0.2.2](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.2):** if you run your own
-> node (solo mining, training or a node wallet), install v0.2.2 before block 12,000. Older nodes split off once fallback
-> training starts there. Pool miners don't need to do anything.
+> **Node upgrade [v0.2.3](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.3):** if you run your own
+> node (solo mining, training or a node wallet), install v0.2.3 before block 15,000. It includes v0.2.2's fallback
+> training (block 12,000). Pool miners don't need to do anything.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).
