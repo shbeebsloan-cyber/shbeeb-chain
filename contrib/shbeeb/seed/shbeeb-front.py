@@ -172,13 +172,12 @@ stroke=currentColor stroke-width=2.5 /><circle cx=32 cy=32 r=24.5 fill=none stro
 COIN_CELLS = "".join(f'<rect x="{19 + 7 * c}" y="{19 + 7 * r}" width=5 height=5 rx=1 '
                      f'{"" if (r * 5 + c * 3) % 4 < 2 else "fill-opacity=.22"} />'
                      for r in range(4) for c in range(4))
-# Shown on every page until the upgrade is past (remove once Shbeeb SLM has started and old nodes have split off).
-UPGRADE_BANNER = ('<p class=upgrade><b>Node upgrade v0.2.1:</b> if you run your own node (solo mining, training or a node '
-                  'wallet), install it before block 15,000. Nodes older than v0.2.0 split off when tok-t2 ends (around block '
-                  '15,000 at the earliest), v0.2.0 nodes when tok-t3 ends (around 16,500), where v0.2.1 starts Shbeeb SLM. '
-                  'Pool miners: nothing to do. '
+# Shown on every page until the upgrade is past (remove once block 12,000 is well behind us).
+UPGRADE_BANNER = ('<p class=upgrade><b>Node upgrade v0.2.2:</b> if you run your own node (solo mining, training or a node '
+                  'wallet), install v0.2.2 before block 12,000. Older nodes split off once fallback training starts there. '
+                  'Pool miners don&rsquo;t need to do anything. '
                   '<a href="/mine">Download</a> &middot; '
-                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.1">Release notes</a></p>')
+                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.2">Release notes</a></p>')
 
 CSS = """.upgrade{margin:14px 0 0;padding:10px 14px;border:1px solid #c2410c;border-radius:8px;background:#c2410c14;font-size:14px;line-height:1.45}
 :root{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}
