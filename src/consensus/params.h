@@ -156,6 +156,8 @@ struct Params {
      *  and checkers apply the rule; the node only reports it (gettraininginfo schedule_rule). */
     int training_compress_height{std::numeric_limits<int>::max()};
     int training_compress_phase{8};
+    // First commit round whose deposit survives an ordinary incorrect FAIL. Rewards are unchanged.
+    int training_deposit_protection_height{std::numeric_limits<int>::max()};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */

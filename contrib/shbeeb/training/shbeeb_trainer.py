@@ -193,6 +193,9 @@ def main():
                             each = P.subsidy(h, p) * P.SHARE_PCT // 100 // len(fin["paid"])
                             log(f"round {k}: FINAL - you get {each / P.COIN:g} SHBC in each block of round {k + 2}, "
                                 f"and your deposit back in its first block")
+                        elif mine in fin["protected"]:
+                            log(f"round {k}: incorrect check, no reward. Your deposit returns in block {(k + 2) * L}"
+                                + (f" (dispute {fin['outcome'][mine]})" if mine in fin["outcome"] else ""))
                         else:
                             log(f"round {k}: not paid; your deposit is not returned"
                                 + (f" (dispute {fin['outcome'][mine]})" if mine in fin["outcome"] else ""))

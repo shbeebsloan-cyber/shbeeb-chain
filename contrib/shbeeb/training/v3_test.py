@@ -8,8 +8,7 @@ Five trainers; v3 from the first round. Every commit posts a 1 SHBC deposit.
   round 2: everyone honest. dave spot-checks round 1's accepted commits, finds carol's fake and disputes it;
            erin appeals; bob files a frivolous dispute against alice's honest commit.
            A jury drawn from round 2's trainers replays each disputed commit
-           -> carol fake (dave wins his bond back plus carol's deposit), erin good (bond back, she is paid,
-              her griefers are not), alice good (bob loses his bond)
+           -> carol fake (dave wins his bond back plus carol's deposit), erin good (bond back, incorrect checks cost rewards), alice good (bob loses his bond)
   round 3: block 1 pays round 1's final result and the refunds; everyone honest
   round 4: block 1 pays round 2 (all five, deposits back)
 The node's ledger (gettraininginfo) and template (trainingpayouts, coinbasevalue) must match the reference.
@@ -41,16 +40,20 @@ def main():
     ap.add_argument("--bin", default=os.path.join(HERE, "..", "..", "..", "build", "bin"))
     ap.add_argument("--python-only", action="store_true", help="the node doesn't know the v3 rules yet")
     ap.add_argument("--keep", action="store_true", help="leave the node running and its data in place (prints where)")
+    ap.add_argument("--legacy", action="store_true", help="activate one round later to test historical settlement")
     a = ap.parse_args()
     L = P.PARAMS["regtest"]["L"]
     P.PARAMS["regtest"]["V3"] = FIRST * L
+    activation = (FIRST + int(a.legacy)) * L
+    P.PARAMS["regtest"]["DEPOSIT_PROTECTION"] = activation
     d = tempfile.mkdtemp(prefix="shbeeb-pot3-")
     rpc = E.rpc_for(d)
 
     def start_node():
         n = subprocess.Popen([os.path.join(a.bin, "shbeebd"), f"-datadir={d}", "-regtest", f"-rpcport={E.RPCPORT}",
                               f"-port={E.P2PPORT}", "-listen=0", "-fallbackfee=0.0001", "-printtoconsole=0"]
-                             + ([] if a.python_only else [f"-testactivationheight=trainingv3@{FIRST * L}"]))
+                             + ([] if a.python_only else [f"-testactivationheight=trainingv3@{FIRST * L}",
+                                                           f"-testactivationheight=trainingdeposit@{activation}"]))
         for _ in range(120):
             try:
                 rpc("getblockcount")
@@ -156,6 +159,10 @@ def main():
         carol, erin, alice = (people[w].commits[R1] for w in ("carol", "erin", "alice"))
         colluders = {name1[c] for c, _ in info["assign"][carol]}
         griefers = {name1[c] for c, _ in info["assign"][erin]} - {"carol"}
+        griefers = set(sorted(griefers)[:2])
+        # Round 130 regression: Erin wins her own appeal but voted FAIL on another good commit.
+        other = next(t for t, js in info["assign"].items() if t != carol and any(c == erin for c, _ in js))
+        people["erin"].override[other] = "fail"
         for w in colluders:
             people[w].override[carol] = "collude"
         for w in griefers:
@@ -192,7 +199,7 @@ def main():
         fin = info2["final_prev"]
         assert fin["outcome"] == {carol: "won", erin: "won", alice: "lost"}, fin["outcome"]
         paid1 = sorted(name1[t] for t in fin["paid"])
-        assert paid1 == sorted({"alice", "bob", "dave", "erin"} - griefers), (paid1, griefers)
+        assert paid1 == sorted({"alice", "bob", "dave"} - griefers), (paid1, griefers)
         compare_node(R2)
         print(f"  juries: carol fake, erin good, alice good. Round {R1} final: paid {paid1}")
 
@@ -201,6 +208,10 @@ def main():
             mine_to(R3 * L - 1)
             want = [(bytes.fromhex(sc), v) for sc, v in ledger.payouts(R3 * L)]
             npay = len(ledger.round(R2)["final_prev"]["paid"])
+            if not a.legacy:
+                # A legacy coinbase with all rewards and bonds but no protected deposits must fail.
+                res = E.mine(rpc, ledger, miner_script, training=want[:2 * npay] + want[-2:])
+                assert res == "bad-cb-training", res
             res = E.mine(rpc, ledger, miner_script, training=want[:npay])
             assert res == "bad-cb-training", res
             res = E.mine(rpc, ledger, miner_script, training=want, bonus=1)   # 1 sat over subsidy + fees + refunds
@@ -213,7 +224,12 @@ def main():
         assert info2["disputes"][carol]["txid"] == people["dave"].disputes[carol]
         dave_script = info2["disputes"][carol]["script"]
         assert (dave_script, p["BOND"] + P.deposit_for(R1 * L, p)) in refunds, refunds
-        assert len(refunds) == npaid + 2, refunds      # paid deposits + dave's and erin's bonds; bob's is burned
+        expected = [] if a.legacy else sorted(t for t, w in name1.items() if w in griefers or w == "erin")
+        assert fin["protected"] == expected
+        assert len(refunds) == npaid + len(expected) + 2, refunds
+        for t in expected:
+            c = info["commits"][t]
+            assert refunds.count((c["script"], c["deposit"])) == 1
         if node_rules:
             assert ledger.refund_total(R3 * L) == sum(r for _, r in refunds)
         print(f"  block {R3 * L} pays round {R1}'s {npaid} final trainers {each / P.COIN} SHBC each and refunds "

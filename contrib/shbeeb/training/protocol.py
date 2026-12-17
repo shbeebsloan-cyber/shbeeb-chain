@@ -40,7 +40,8 @@ v3 (rounds starting at or after PARAMS[...]["V3"]; payload version byte 3): depo
   Round e is final at the end of round e+1 and is paid in round e+2: SHARE_PCT% of every block's subsidy to its
   finally-good, dutiful commits; in round e+2's first block, refunds: their deposits, and each winning dispute's
   bond (plus the target's deposit if it was an accepted commit found fake). The shared model and the schedule still
-  follow round e's own result.
+  follow round e's own result. From DEPOSIT_PROTECTION, an incorrect ordinary FAIL alone costs rewards only.
+  Deposit-only returns follow paid deposits in txid order up to the shared MAX_PAYOUTS limit.
 
 Automatic schedule (no developer key, no vote): every node measures training from chain data alone and moves
 through STAGES on its own. A round's score is the score of the commit that becomes the next model; rounds with
@@ -101,16 +102,16 @@ PARAMS = {
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
                      SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
-                     COMPRESS=18000, CPHASE=8),
+                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
                      SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
-                     COMPRESS=18000, CPHASE=8),
+                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
                      TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER, EXPERTS=NEVER, XPHASE=0,
-                     COMPRESS=NEVER, CPHASE=0),
+                     DEPOSIT_PROTECTION=NEVER, COMPRESS=NEVER, CPHASE=0),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
     # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N,
     # trainingexperts@N (regtest XPHASE=0: experts from phase 0, so tests can use the small byte model)
@@ -740,9 +741,12 @@ class Ledger:
         """v3: round e-1 (prev) made final by round e (cur): who is paid in round e+1, and the refunds."""
         final_good = {t: cur["good"][t] if t in cur["good"] else t in prev["passed"] for t in prev["order"]}
         dutiful = set(prev["order"]) - prev["juror_bad"]
+        deposit_ok = dutiful.copy()
         for t, js in prev["assign"].items():
             for j, (checker, _s) in enumerate(js):
                 st = prev["jobs"][t][j]
+                if st is None or st == "forged":
+                    deposit_ok.discard(checker)
                 if st is None or st == "forged" or (st == "fail" and final_good[t] and not excused(prev["commits"], checker, t, _s)):
                     dutiful.discard(checker)
         paid = [t for t in prev["order"] if final_good[t] and t in dutiful]
@@ -753,6 +757,10 @@ class Ledger:
             sc = {t: fscore(t) for t in paid}
             paid = sorted(sorted(paid, key=lambda t: -sc[t])[:MAX_PAYOUTS])
         refunds = [(prev["commits"][t]["script"], prev["commits"][t]["deposit"]) for t in paid]
+        protected = []
+        if prev["epoch"] * self.p["L"] >= self.p["DEPOSIT_PROTECTION"]:
+            protected = [t for t in sorted(deposit_ok - dutiful) if final_good[t]][:MAX_PAYOUTS - len(paid)]
+            refunds.extend((prev["commits"][t]["script"], prev["commits"][t]["deposit"]) for t in protected)
         outcome = {}
         for t in sorted(cur["disputes"]):
             d = cur["disputes"][t]
@@ -765,7 +773,7 @@ class Ledger:
                 refunds.append((d["script"], d["bond"] + (prev["commits"][t]["deposit"] if fake else 0)))
             else:
                 outcome[t] = "lost"
-        return {"epoch": prev["epoch"], "good": final_good, "paid": paid, "refunds": refunds, "outcome": outcome}
+        return {"epoch": prev["epoch"], "good": final_good, "paid": paid, "refunds": refunds, "protected": protected, "outcome": outcome}
 
     def payouts(self, height):
         """[(scriptPubKey hex, sats)] the coinbase at `height` must pay, in order, after the miner's output.

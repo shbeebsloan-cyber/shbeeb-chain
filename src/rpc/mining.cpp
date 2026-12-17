@@ -803,6 +803,9 @@ static RPCMethod gettraininginfo()
         rule.pushKV("experts_height", p.training_experts_height);
         rule.pushKV("experts_phase", p.training_experts_phase);
     }
+    if (p.training_deposit_protection_height < std::numeric_limits<int>::max()) {
+        rule.pushKV("deposit_protection_height", p.training_deposit_protection_height);
+    }
     if (p.training_compress_height < std::numeric_limits<int>::max()) {
         rule.pushKV("compress_height", p.training_compress_height);
         rule.pushKV("compress_phase", p.training_compress_phase);

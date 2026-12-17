@@ -366,7 +366,7 @@ bool TrainingExcused(const TrainingRound& r, const std::string& checker, const s
     return c != r.commits.end() && t != r.commits.end() && c->second.base != t->second.base;
 }
 
-TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
+TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur, const Consensus::Params& p)
 {
     TrainingFinal f;
     f.epoch = prev.epoch;
@@ -379,9 +379,12 @@ TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
     for (const auto& [t, _] : prev.commits) {
         if (!prev.juror_bad.count(t)) dutiful.insert(t);
     }
+    const bool protect{int64_t{prev.epoch} * p.training_epoch >= p.training_deposit_protection_height};
+    auto deposit_ok = dutiful;
     for (const auto& [t, js] : prev.assign) {
         for (size_t j = 0; j < js.size(); ++j) {
             const std::string& st = prev.jobs.at(t)[j];
+            if (st.empty() || st == "forged") deposit_ok.erase(js[j].first);
             if (st.empty() || st == "forged" || (st == "fail" && final_good[t] && !TrainingExcused(prev, js[j].first, t, js[j].second))) dutiful.erase(js[j].first);
         }
     }
@@ -404,6 +407,15 @@ TrainingFinal Final(const TrainingRound& prev, const TrainingRound& cur)
         std::sort(f.paid.begin(), f.paid.end());
     }
     for (const std::string& t : f.paid) f.refunds.push_back({prev.commits.at(t).script, prev.commits.at(t).deposit});
+    // Preserve the paid prefix and output cap. Extra deposits follow in txid order.
+    if (protect) {
+        for (const std::string& t : deposit_ok) {
+            if (f.refunds.size() >= TRAINING_MAX_PAYOUTS) break;
+            if (final_good.at(t) && !dutiful.count(t)) {
+                f.refunds.push_back({prev.commits.at(t).script, prev.commits.at(t).deposit});
+            }
+        }
+    }
     for (const auto& [t, d] : cur.disputes) {
         auto g = cur.good.find(t);
         const bool was_passed = prev.passed.count(t) > 0;
@@ -725,7 +737,7 @@ TrainingRound Compute(const CBlockIndex* tip, int e, const Known& in, const Trai
         ln.next_lineage = std::move(o.next_lineage);
         ln.next_state = TrainingAdvance(ln.state, o.score, TrainingMerges(e, p) ? o.nwin : 1, e, p, TrainingStagesFor(e, p));
     }
-    if (prev_v3 && prev && prev->level >= 1) r.final_prev = Final(*prev, r);
+    if (prev_v3 && prev && prev->level >= 1) r.final_prev = Final(*prev, r, p);
     return r;
 }
 
