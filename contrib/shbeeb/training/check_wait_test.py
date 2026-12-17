@@ -76,10 +76,61 @@ def test_waits_for_a_late_checkpoint():
 
 def test_final_pass_waits_long_enough_for_a_slow_peer():
     # the default final wait must cover a peer still sending a checkpoint (it was 5 s and burned honest deposits)
-    import inspect
-    src = inspect.getsource(part.Participant.__init__)
-    assert "self.final_wait = 90" in src, "final_wait default"
-    assert "self.final_wait = 5\n" not in src
+    default = part.Participant("test", lambda *_: {"chain": "regtest"}, None, backend=object())
+    me = checker({BASE})
+    me.final_wait = default.final_wait
+    me.check(7)
+    assert 90 in me.waits, me.waits
+
+
+def test_late_file_after_old_cutoff():
+    from shbeeb_trainer import check_window
+    have = {BASE}
+    me = checker(have)
+    assert check_window(me, 7, 6) is None and not me.sent
+    assert check_window(me, 7, 5) is None and not me.sent
+    have.add(FP0)
+    assert all(job[2] for job in check_window(me, 7, 4))
+    assert len(me.sent) == 1 and me.store.deadline is None
+
+
+def test_delayed_checkpoints_at_scale():
+    """Real assignments, simulated peer delivery and replay. Each checker broadcasts exactly once."""
+    from shbeeb_trainer import check_window
+    for count in (55, 100, 300):
+        ids = [f"{i:064x}" for i in range(1, count + 1)]
+        info = FakeLedger(3).round(7)
+        info["assign"] = P.assignment_v2(ids, info["mid_hash"], 10)
+        fps = [f"{i + 1000:064x}" for i in range(10)]
+        commit = dict(info["commits"][TARGET], fps=fps, wits=[P.witness(f"e{i}" * 32) for i in range(10)])
+        info["commits"] = dict.fromkeys(ids, commit)
+        for mine in ids:
+            have = {BASE}
+            me = checker(have)
+            me.commits[7] = mine
+            me.ledger.round = lambda e: info
+            me._replay = lambda model, seed, s, *a, **kw: (f"e{s}" * 32, fps[s])
+            assert check_window(me, 7, 6) is None and not me.sent
+            have.update(fps)
+            jobs = check_window(me, 7, 4)
+            assert len(jobs) == P.MAX_CHECKERS and all(job[2] for job in jobs)
+            assert len(me.sent) == 1
+
+
+def test_shared_wait_across_files():
+    from unittest.mock import patch
+    store = part.Store(".", lambda _, fp: {"have": fp == BASE, "path": "ready"})
+    now = [0]
+    store.deadline = 135
+    with patch.object(part.time, "monotonic", lambda: now[0]), patch.object(
+            part.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)):
+        for fp, expected in [(FP0, 90), (FP1, 135), (FP0, 135)]:
+            try:
+                store.file(fp, wait=90)
+                assert False, "missing file"
+            except LookupError:
+                assert now[0] == expected
+        assert store.file(BASE) == "ready"
 
 
 def test_fails_a_checkpoint_withheld_to_the_end():

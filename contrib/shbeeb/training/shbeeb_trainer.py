@@ -13,12 +13,12 @@ Blocks only come while someone mines, so rounds move at the network's pace.
 """
 import argparse
 import base64
+import http.client
 import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -38,19 +38,41 @@ def default_datadir():
 
 
 def make_rpc(port, datadir, sub, wallet, user=None, password=None):
+    # Replaying the ledger takes thousands of calls. One socket per call can exhaust Windows ports.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+    path = "/wallet/" + quote(wallet, safe="") if wallet else "/"
+    last_used = 0
+
     def call(method, *params):
-        creds = f"{user}:{password}" if user else open(os.path.join(datadir, sub, ".cookie")).read().strip()
-        url = f"http://127.0.0.1:{port}/" + (f"wallet/{wallet}" if wallet else "")
-        req = urllib.request.Request(url, json.dumps({"jsonrpc": "1.0", "id": 0, "method": method,
-                                                      "params": list(params)}).encode(),
-                                     {"Authorization": "Basic " + base64.b64encode(creds.encode()).decode()})
-        try:
-            r = json.load(urllib.request.urlopen(req, timeout=300))
-        except urllib.error.HTTPError as e:
-            r = json.load(e)
+        nonlocal last_used
+        if user:
+            creds = f"{user}:{password}"
+        else:
+            with open(os.path.join(datadir, sub, ".cookie")) as cookie:
+                creds = cookie.read().strip()
+        headers = {"Authorization": "Basic " + base64.b64encode(creds.encode()).decode(),
+                   "Content-Type": "application/json"}
+        body = json.dumps({"jsonrpc": "1.0", "id": 0, "method": method, "params": params}).encode()
+        if time.monotonic() - last_used > 5:
+            conn.close()
+        for attempt in range(2):
+            try:
+                conn.request("POST", path, body, headers)
+                with conn.getresponse() as response:
+                    data = response.read()
+                last_used = time.monotonic()
+                break
+            except (OSError, http.client.HTTPException):
+                conn.close()
+                # A disconnected request may already have run. Never repeat a wallet operation.
+                if attempt or method not in ("getblock", "getblockhash", "getblockcount",
+                                              "getblockchaininfo", "gettrainingfile", "listwallets"):
+                    raise
+        r = json.loads(data)
         if r.get("error"):
             raise RuntimeError(f"{method}: {r['error'].get('message')}")
         return r["result"]
+    call.close = conn.close
     return call
 
 
@@ -74,7 +96,19 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-FINAL_BLOCKS = 6   # blocks before the end of the check window when a still-missing checkpoint counts as withheld
+FINAL_BLOCKS = 4   # blocks before the end of the check window when a still-missing checkpoint counts as withheld
+
+
+def check_window(me, epoch, blocks_left):
+    # Reserve the last block for inclusion. Allow 45 seconds per earlier block for
+    # polling across all pieces, merges and delta fallbacks. Local reads still work.
+    final = blocks_left <= FINAL_BLOCKS
+    budget = (blocks_left - 1) * 45 if final else 40
+    me.store.deadline = time.monotonic() + budget
+    try:
+        return me.check(epoch, final=final)
+    finally:
+        me.store.deadline = None
 
 
 def main():
@@ -231,13 +265,12 @@ def main():
             # A checkpoint we need may still be on its way from a slow peer: keep retrying through the window and only
             # count it as withheld (FAIL) in the last FINAL_BLOCKS blocks, or an honest checker loses its deposit.
             if off >= half and e in me.commits and e not in state["checked"] and off <= L - 2:
-                final = off >= L - FINAL_BLOCKS
-                jobs = me.check(e, final=final)
+                jobs = check_window(me, e, L - off)
                 if jobs is None:
                     if state.get("waiting") != [e, me.missing]:
                         log(f"round {e}: waiting for checkpoint{'s' if len(me.missing) > 1 else ''} "
                             f"{', '.join(fp[:12] for fp in me.missing)} from peers before checking "
-                            f"(will vote by block {e * L + L - FINAL_BLOCKS})")
+                            f"(final pass starts at block {e * L + L - FINAL_BLOCKS})")
                         state["waiting"] = [e, me.missing]
                 else:
                     for target, sl, ok, score in jobs:
@@ -245,6 +278,11 @@ def main():
                             + (f", held-out score {score:,}" if ok else f" ({me.why.get((target, sl), 'no reason recorded')})"))
                     if not jobs:
                         log(f"round {e}: no check assigned (fewer than 2 trainers this round)")
+                    # Keep the evidence across restarts even when the launcher truncates stdout.
+                    failures = [{"target": t, "slice": sl, "reason": me.why.get((t, sl), "unknown")}
+                                for t, sl, ok, _ in jobs if not ok]
+                    if failures:
+                        state.setdefault("failed_checks", {})[str(e)] = failures
                     state["checked"].append(e)
                     save()
             if a.once and any(k < e for k in state["reported"]):

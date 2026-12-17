@@ -22,6 +22,7 @@ class Store:
     def __init__(self, folder, rpc, wait=900):
         self.dir, self.rpc, self.wait = folder, rpc, wait
         os.makedirs(folder, exist_ok=True)
+        self.deadline = None
         self.url = P2P_URL
 
     def _import(self, data, name):
@@ -61,14 +62,17 @@ class Store:
 
     def file(self, sha, what="file", wait=None):
         """Local path of a shared file, waiting (up to `wait` s, default self.wait) for the node to fetch it from peers."""
-        t0, wait = time.time(), self.wait if wait is None else wait
+        deadline = time.monotonic() + (self.wait if wait is None else wait)
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
         while True:
             info = self.rpc("gettrainingfile", sha)
             if info["have"]:
                 return info["path"]
-            if time.time() - t0 > wait:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise LookupError(f"{what} {sha[:12]} not available from any peer yet")
-            time.sleep(3)
+            time.sleep(min(3, remaining))
 
     def get(self, fp, urls=(), wait=None):
         """Model with fingerprint fp (the node fetches it from peers if the chain points to it); verified."""
