@@ -173,12 +173,12 @@ COIN_CELLS = "".join(f'<rect x="{19 + 7 * c}" y="{19 + 7 * r}" width=5 height=5 
                      f'{"" if (r * 5 + c * 3) % 4 < 2 else "fill-opacity=.22"} />'
                      for r in range(4) for c in range(4))
 # Shown on every page until the upgrade is past (remove once block 18,000 is well behind us).
-UPGRADE_BANNER = ('<p class=upgrade><b>Node upgrade v0.2.4:</b> if you run your own node (solo mining, training or a node '
-                  'wallet), install v0.2.4 before block 15,000 (it includes v0.2.3&rsquo;s experts rule). Trainers also need '
-                  'it for compressed training updates from block 18,000. '
-                  'Pool miners don&rsquo;t need to do anything. '
+UPGRADE_BANNER = ('<p class=upgrade><b>Upgrade to v0.2.5 before block 10,080.</b> '
+                  'Node operators, solo miners and pool operators need the new deposit rules. '
+                  'Trainers should update their trainer files too. The change starts with round 168 '
+                  'and leaves past rounds unchanged. '
                   '<a href="/mine">Download</a> &middot; '
-                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.4">Release notes</a></p>')
+                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.5">Release notes</a></p>')
 
 CSS = """.upgrade{margin:14px 0 0;padding:10px 14px;border:1px solid #c2410c;border-radius:8px;background:#c2410c14;font-size:14px;line-height:1.45}
 :root{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}
