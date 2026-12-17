@@ -17,16 +17,26 @@ for path in sorted(glob.glob(os.path.join(stats_dir, "gpu*.json")), key=lambda p
     miners.append(d)
 
 # temperatures and fans from HiveOS's own GPU list, matched by PCI bus number
-temps, fans, gpu_bus = {}, {}, {}
+def sensor(values, index):
+    try:
+        return int(values[index])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return 0
+
+
+temps, fans = {}, {}
 try:
-    g = json.load(open(gpu_stats_path))
-    for i, bus in enumerate(g.get("busids", [])):
+    with open(gpu_stats_path) as f:
+        g = json.load(f)
+    for i, bus in enumerate(g.get("busids") or []):
         try:
-            n = int(bus.split(":")[0], 16)
-        except ValueError:
+            # Accept domain:bus:slot.function and bus:slot.function.
+            n = int(bus.split(":")[-2], 16)
+        except (ValueError, IndexError, AttributeError):
             continue
-        temps[n] = int(g["temp"][i]); fans[n] = int(g["fan"][i])
-except (OSError, ValueError, KeyError, IndexError):
+        temps[n] = sensor(g.get("temp"), i)
+        fans[n] = sensor(g.get("fan"), i)
+except (OSError, ValueError, AttributeError):
     pass
 
 hs = [round(m.get("hashrate", 0)) for m in miners]

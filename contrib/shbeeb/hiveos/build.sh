@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 export COPYFILE_DISABLE=1   # no macOS ._ files in the archive
 . shbeeb/h-manifest.conf
 out=$PWD/dist; rm -rf "$out/stage"; mkdir -p "$out/stage"
-cp -r shbeeb "$out/stage/shbeeb"
+mkdir "$out/stage/shbeeb"
+cp shbeeb/h-*.sh shbeeb/h-manifest.conf shbeeb/*.py shbeeb/turbo.cu shbeeb/TURBO-LICENSE ../../../COPYING "$out/stage/shbeeb/"
 cp ../gpu_miner.py ../shbeebhash.py ../shbeebhash.cl "$out/stage/shbeeb/"
 chmod +x "$out/stage/shbeeb/"*.sh "$out/stage/shbeeb/"*.py
 if tar --version 2>/dev/null | grep -q bsdtar; then   # macOS: leave out Apple metadata
@@ -14,4 +15,10 @@ else
   tar -C "$out/stage" --owner=0 --group=0 -czf "$out/shbeeb-$CUSTOM_VERSION.tar.gz" shbeeb
 fi
 rm -rf "$out/stage"
-shasum -a 256 "$out/shbeeb-$CUSTOM_VERSION.tar.gz" 2>/dev/null || sha256sum "$out/shbeeb-$CUSTOM_VERSION.tar.gz"
+cd "$out"
+archive="shbeeb-$CUSTOM_VERSION.tar.gz"
+if command -v shasum >/dev/null; then
+  shasum -a 256 "$archive"
+else
+  sha256sum "$archive"
+fi | tee "$archive.sha256"
