@@ -74,6 +74,14 @@ def test_waits_for_a_late_checkpoint():
     assert me.replays == [0, 1] and len(me.sent) == 1, "one verdict, both slices"
 
 
+def test_final_pass_waits_long_enough_for_a_slow_peer():
+    # the default final wait must cover a peer still sending a checkpoint (it was 5 s and burned honest deposits)
+    import inspect
+    src = inspect.getsource(part.Participant.__init__)
+    assert "self.final_wait = 90" in src, "final_wait default"
+    assert "self.final_wait = 5\n" not in src
+
+
 def test_fails_a_checkpoint_withheld_to_the_end():
     me = checker({BASE})
     assert me.check(7, final=False) is None

@@ -148,7 +148,10 @@ class Participant:
         self.pending_wait = 20       # seconds a non-final check waits for a missing checkpoint before retrying later
         # The final pass starts FINAL_BLOCKS before the window ends and the verdict must be sent before it closes, so
         # it can't use the store's long default wait (900 s): one withheld checkpoint would block every verdict.
-        self.final_wait = 5          # seconds the final pass waits for a checkpoint still missing
+        # seconds the final pass waits for a checkpoint still missing. 5 s was far too short: a file a peer is still
+        # sending counted as withheld, and the checker lost its deposit. The final pass runs in the last FINAL_BLOCKS of
+        # the window, which is long enough for a few of these waits.
+        self.final_wait = 90
         self._deltas = {}            # checkpoint fp -> (delta index fp, its size, base fp), from commits' manifests
         self._manifests = set()      # manifests already read
         self._bases = {}             # base fp -> model (the last two), to rebuild checkpoints from deltas
