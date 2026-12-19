@@ -32,6 +32,7 @@ NETWORKS = {  # network ID bytes -> (name, local P2P port, RPC port, data subfol
 }
 MAX_CLIENTS = 300
 HTTP_LIMIT = 8192
+SEND_STALL = 60               # seconds a download may make no progress before it is dropped
 # Models are not stored here: this page serves the main node's own copy of the shared training files
 # (<datadir>/trainingfiles, named by SHA256 = model fingerprint), which nodes fetch from each other.
 stats = {}           # network name -> latest numbers
@@ -3034,6 +3035,19 @@ def respond(status, body, ctype="text/html; charset=utf-8", extra="", csp=None):
     return head.encode() + body
 
 
+async def send_file(writer, fpath):
+    """Sends a file a piece at a time, and hangs up on a client that stops reading. Holding whole model files in
+    memory for stalled downloads used up the server's memory and froze the site (2026-12-18)."""
+    with open(fpath, "rb") as f:
+        while chunk := f.read(65536):
+            writer.write(chunk)
+            try:
+                await asyncio.wait_for(writer.drain(), SEND_STALL)
+            except asyncio.TimeoutError:
+                writer.transport.abort()       # close() would keep waiting to send what is buffered
+                return
+
+
 async def serve_http(first, reader, writer):
     data = first
     while b"\r\n\r\n" not in data and len(data) < HTTP_LIMIT:
@@ -3098,10 +3112,12 @@ async def serve_http(first, reader, writer):
         if not os.path.isfile(fpath):
             writer.write(respond("404 Not Found", b"not found\n", "text/plain"))
             return
-        blob = open(fpath, "rb").read()
-        name = f'Content-Disposition: attachment; filename="shbeeb-model-{ck.group(1)[:12]}.bin"\r\n'
-        writer.write(respond("200 OK", blob, "application/octet-stream", name) if method == "GET"
-                     else respond("200 OK", b"", "application/octet-stream", name))
+        size = os.path.getsize(fpath)
+        writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\n"
+                     f'Content-Disposition: attachment; filename="shbeeb-model-{ck.group(1)[:12]}.bin"\r\n'
+                     f"X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".encode())
+        if method == "GET":
+            await send_file(writer, fpath)
         return
     if path in ("/explorer", "/search") or re.match(r"/(block|tx|address|round|api/address)/", path):
         ip = writer.get_extra_info("peername")[0]
@@ -3156,10 +3172,7 @@ async def serve_http(first, reader, writer):
                      f'Content-Disposition: attachment; filename="{name}"\r\nCache-Control: public, max-age=31536000, immutable\r\n'
                      f"X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".encode())
         if method == "GET":
-            with open(fpath, "rb") as f:
-                while chunk := f.read(65536):
-                    writer.write(chunk)
-                    await writer.drain()
+            await send_file(writer, fpath)
         return
     elif path == "/gpu-rental.js":
         out = respond("200 OK", RENT_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
@@ -3188,10 +3201,7 @@ async def serve_http(first, reader, writer):
                      f"Cache-Control: public, max-age=300\r\n"
                      f'Content-Disposition: attachment; filename="{path[11:]}"\r\nConnection: close\r\n\r\n'.encode())
         if method == "GET":
-            with open(fpath, "rb") as f:
-                while chunk := f.read(65536):
-                    writer.write(chunk)
-                    await writer.drain()
+            await send_file(writer, fpath)
         return
     else:
         out = respond("404 Not Found", b"not found\n", "text/plain")
