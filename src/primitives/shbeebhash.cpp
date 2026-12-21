@@ -13,6 +13,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 namespace {
 constexpr size_t N{32}, K{512}, M{512};
 
@@ -37,6 +41,21 @@ void Expand(const unsigned char seed[32], int8_t* out, size_t count)
         }
     }
 }
+
+//! row += av * brow over M entries, modulo 2^16.
+inline void AddScaledRow(uint16_t* row, const uint16_t* brow, uint16_t av)
+{
+#if defined(__SSE2__)
+    const __m128i va{_mm_set1_epi16(static_cast<short>(av))};
+    for (size_t j = 0; j < M; j += 8) {
+        const __m128i vb{_mm_loadu_si128(reinterpret_cast<const __m128i*>(brow + j))};
+        const __m128i vr{_mm_loadu_si128(reinterpret_cast<const __m128i*>(row + j))};
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(row + j), _mm_add_epi16(vr, _mm_mullo_epi16(va, vb)));
+    }
+#else
+    for (size_t j = 0; j < M; ++j) row[j] = static_cast<uint16_t>(row[j] + uint32_t{av} * brow[j]);
+#endif
+}
 } // namespace
 
 uint256 ShbeebPowHash(std::span<const unsigned char> header)
@@ -47,23 +66,22 @@ uint256 ShbeebPowHash(std::span<const unsigned char> header)
     Sha256d(header.data(), 76, seed_b);
 
     thread_local std::vector<int8_t> a(N * K), b(K * M);
-    thread_local std::vector<int32_t> c(N * M);
+    thread_local std::vector<uint16_t> bw(K * M), c(N * M);
     Expand(seed_a, a.data(), a.size());
     Expand(seed_b, b.data(), b.size());
 
-    // C = A x B. Every |value| <= 512 * 64 * 64, so int32 is exact.
+    // C = A x B. Only the low byte of each entry is used, so 16-bit arithmetic that wraps around gives the
+    // same result as exact integers, and lets the CPU do several entries at once.
+    for (size_t i = 0; i < b.size(); ++i) bw[i] = static_cast<uint16_t>(b[i]);
     std::fill(c.begin(), c.end(), 0);
     for (size_t i = 0; i < N; ++i) {
-        int32_t* row{c.data() + i * M};
         for (size_t k = 0; k < K; ++k) {
-            const int32_t av{a[i * K + k]};
-            const int8_t* brow{b.data() + k * M};
-            for (size_t j = 0; j < M; ++j) row[j] += av * brow[j];
+            AddScaledRow(c.data() + i * M, bw.data() + k * M, static_cast<uint16_t>(a[i * K + k]));
         }
     }
 
     std::array<unsigned char, N * M> low;
-    for (size_t i = 0; i < N * M; ++i) low[i] = static_cast<unsigned char>(static_cast<uint32_t>(c[i]) & 0xFF);
+    for (size_t i = 0; i < N * M; ++i) low[i] = static_cast<unsigned char>(c[i] & 0xFF);
     unsigned char digest[32];
     CSHA256().Write(low.data(), low.size()).Finalize(digest);
 

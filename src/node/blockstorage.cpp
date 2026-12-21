@@ -1070,8 +1070,9 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
 
     const auto block_hash{block.GetHash()};
 
-    // Check the header
-    if (!CheckProofOfWork(block.GetPoWHash(), block.nBits, GetConsensus())) {
+    // Check the header. Shbeeb: ShbeebHash is slow, and a block that matches the hash we expect has a header
+    // whose proof of work was already checked when it arrived.
+    if (!(expected_hash && block_hash == *expected_hash) && !CheckProofOfWork(block.GetPoWHash(), block.nBits, GetConsensus())) {
         LogError("Errors in block header at %s while reading block", pos.ToString());
         return false;
     }

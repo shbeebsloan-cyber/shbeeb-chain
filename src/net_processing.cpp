@@ -3267,6 +3267,35 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         return;
     }
 
+    // Shbeeb: ShbeebHash is slow, so first look for a header we already marked invalid. Nodes with old rules
+    // send their whole dead branch every time they talk to us, and nothing built on it can be accepted.
+    if (CheckHeadersAreContinuous(headers)) {
+        BlockValidationState cached_state;
+        {
+            LOCK(cs_main);
+            for (const CBlockHeader& header : headers) {
+                const CBlockIndex* known{m_chainman.m_blockman.LookupBlockIndex(header.GetHash())};
+                if (!known) break; // what follows a header we don't have is not in our index either
+                if (known->nStatus & BLOCK_FAILED_VALID) {
+                    cached_state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid",
+                                         strprintf("block %s was previously marked invalid", known->GetBlockHash().ToString()));
+                    break;
+                }
+            }
+        }
+        if (cached_state.IsInvalid()) {
+            peer.m_last_getheaders_timestamp = {};
+            if (!pfrom.IsInboundConn()) {
+                LogWarning("%s (received from peer=%i). "
+                           "If this happens with all peers, consider database corruption (that -reindex may fix) "
+                           "or a potential consensus incompatibility.",
+                           cached_state.GetDebugMessage(), pfrom.GetId());
+            }
+            MaybePunishNodeForBlock(pfrom.GetId(), cached_state, via_compact_block, "invalid header received");
+            return;
+        }
+    }
+
     // Before we do any processing, make sure these pass basic sanity checks.
     // We'll rely on headers having valid proof-of-work further down, as an
     // anti-DoS criteria (note: this check is required before passing any
