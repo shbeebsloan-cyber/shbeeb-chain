@@ -215,7 +215,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 "Iowan Old 
 .wrap{max-width:980px;margin:0 auto;padding:0 28px}
 header{border-bottom:1px solid var(--ink);padding:18px 0;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;
   letter-spacing:.08em;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}
-header nav a{margin-left:18px;color:var(--ink);text-decoration:none} header nav a:hover{color:var(--accent)}
+header nav a{margin-left:14px;color:var(--ink);text-decoration:none;white-space:nowrap;display:inline-block} header nav a:hover{color:var(--accent)}
 .brand{display:flex;align-items:center;gap:10px} .brand .mark{width:26px;height:26px}
 .hero{display:grid;grid-template-columns:1.35fr 1fr;gap:48px;align-items:center;padding:64px 0 44px}
 h1{font-size:clamp(44px,7vw,82px);line-height:.95;margin:0 0 22px;font-weight:600;letter-spacing:-.02em}
@@ -287,7 +287,8 @@ a.btn:hover{background:var(--accent)}
 .model{border:1px solid var(--ink);padding:18px 20px;margin:28px 0 0}
 .model h4{margin:0 0 6px;font-size:20px}
 header nav a.on{color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent);padding-bottom:4px}
-a.brand{color:inherit;text-decoration:none}
+a.brand{color:inherit;text-decoration:none;white-space:nowrap} @media (min-width:1041px){header nav{font-size:12px;letter-spacing:.05em}}
+p.upgrade+h1.page{margin-top:28px} .pfacts code{overflow-wrap:anywhere} .pfacts th{white-space:nowrap}
 section.first{padding-top:8px}
 .figs+.figs{border-top:0}
 h4.sub{font:600 13px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--soft);margin:0 0 12px}
@@ -461,7 +462,7 @@ def schedule_text(t):
 
 
 # ---------------------------------------------------------------- site pages (main network only)
-NAV = [("/", "Home"), ("/about", "The coin"), ("/training", "AI"), ("/mine", "Mine"), ("/network", "Network"),
+NAV = [("/", "Home"), ("/about", "The coin"), ("/training", "AI"), ("/mine", "Mine"), ("/pools", "Pools"), ("/network", "Network"),
        ("/explorer", "Explorer"), ("/trade", "Trade"), ("/gpu-rental", "GPU rental"), ("/get-wallet", "Wallet"), ("/api", "API")]
 PAGES = {}                    # path -> function returning the page HTML
 HALVING = 1_050_000
@@ -1438,7 +1439,8 @@ def guide_pool():
         "<h4><span>Windows</span></h4>",
         cmd(f"{WIN_PY} {WIN_HOME}\\miner\\gpu_miner.py {tail}"),
         "<p class=note>Replace YOUR_SHB1_ADDRESS with your address (it starts with shb1). Use <code>--mode solo</code> "
-        "for solo mode, and add <code>--worker NAME</code> to name this computer on the pool&rsquo;s page.</p>")
+        "for solo mode, and add <code>--worker NAME</code> to name this computer on the pool&rsquo;s page.</p>"
+        '<p>Other pools that support SHBC: <a href="/pools">community pools</a>.</p>')
 
 
 def guide_check():
@@ -1506,6 +1508,65 @@ def guide_trouble():
         '<p>Still stuck? Ask in the <a href="https://discord.gg/hmAFEsrgeq">Shbeeb Coin Discord</a> '
         '(<code>#mining-help</code>, <code>#training-help</code> or <code>#wallet-help</code>). Nobody there will ever ask '
         'for your wallet files or recovery phrase.</p>')
+
+
+# Pools that support SHBC. Before adding one, check it yourself: its stratum port or download answers, and it names SHBC on its own site.
+# "facts" are the pool's own published terms.
+POOLS_CHECKED = "21 December 2026"
+POOLS = [
+    {"id": "shbeeb-pool", "name": "Shbeeb Pool", "url": "https://shbeebpool.com/coin/", "kind": "Shared or solo",
+     "by": "the developer of Shbeeb Coin", "fee": "2%", "hw": "Any graphics card the miner supports",
+     "about": "A hosted pool: point your miner at it and it runs the node for you. In public mode every block is shared by "
+              "everyone&rsquo;s work. In solo mode the miner&rsquo;s share of a block you find is yours, minus the fee.",
+     "facts": [("Stratum", "<code>stratum+tcp://pool.shbeebpool.com:3340</code>"),
+               ("Username", "your SHBC address, then a dot and a name for the computer: <code>shb1&hellip;.rig1</code>"),
+               ("Password", "<code>public</code> to share blocks, <code>x</code> for solo"),
+               ("Or use", 'the <a href="/mine#pool">standard miner</a>')],
+     "links": [("Open the pool", "https://shbeebpool.com/coin/"), ("Setup guide", "/mine#pool")]},
+    {"id": "hashhaven", "name": "HashHaven", "url": "https://hashhaven.eu/pools/shbc", "kind": "Shared or solo",
+     "by": "HashHaven, in Europe", "fee": "1%", "hw": "NVIDIA RTX 30, 40 and 50, or AMD",
+     "about": "A hosted pool for about 20 coins, with SHBC among them. Rewards are paid straight from the block to your "
+              "address, so the pool holds no balance for you. It had not found an SHBC block yet when we checked.",
+     "facts": [("Stratum", "<code>stratum+tcp://hashhaven.eu:6502</code>"),
+               ("Username", "your SHBC address, then a dot and a name for the computer: <code>shb1&hellip;.rig1</code>"),
+               ("Password", "<code>x</code>. Their site gives the same port and password for shared and solo, so ask them "
+                            "which one you are getting"),
+               ("Or use", 'the <a href="/mine#pool">standard miner</a> with <code>--pool http://hashhaven.eu:6503</code>')],
+     "links": [("Open the pool", "https://hashhaven.eu/pools/shbc"), ("Setup guide", "https://hashhaven.eu/connect#coin-shbc")]},
+    {"id": "myhomepool", "name": "MyHomePool", "url": "https://myhomepool.com/#coin-shbeeb", "kind": "Your own private pool",
+     "by": "the PulseMining community", "fee": "0%", "hw": "NVIDIA RTX 30, 40 and 50, on Linux",
+     "about": "Free software that makes a private pool on your home network, not a pool you join. One computer runs a node "
+              "and a proxy, and all your rigs mine through it. Blocks pay your own wallet, so it is solo mining: nothing "
+              "is shared with other people.",
+     "facts": [("You install", "a node and proxy pack on one computer, and a miner pack on each rig"),
+               ("System", "Ubuntu or Debian"),
+               ("Check the files", "each download has a SHA-256 checksum on their site; compare it before installing")],
+     "links": [("Open MyHomePool", "https://myhomepool.com/#coin-shbeeb"),
+               ("Announcement", "https://bitcointalk.org/index.php?topic=5602609.msg67438894#msg67438894")]},
+]
+
+
+@page_route("/pools")
+def page_pools():
+    rows = "".join(f'<tr><td><b><a href="#{p["id"]}">{p["name"]}</a></b></td><td>{p["kind"]}</td><td class=num>{p["fee"]}</td>'
+                   f'<td>{p["hw"]}</td></tr>' for p in POOLS)
+    each = "".join(section(p["id"], p["name"], f'{p["kind"]}, {p["fee"]} fee.',
+        f'<p>{p["about"]}</p>',
+        '<table class="list pfacts">' + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in
+            [("Run by", p["by"]), ("Hardware", p["hw"])] + p["facts"]) + "</table>",
+        "<p>" + " &middot; ".join(f'<a href="{u}">{n}</a>' for n, u in p["links"]) + "</p>") for p in POOLS)
+    body = f"""<h1 class=page>Community pools</h1>
+<section class=first><p>Every pool we know of that supports Shbeeb Coin. You can also mine without one:
+<a href="/mine">run your own node</a>.</p>
+<div class=scrollx><table class=list><tr><th>Pool</th><th>Type</th><th class=num>Fee</th><th>Hardware</th></tr>{rows}</table></div>
+<p class=note>Last checked {POOLS_CHECKED}. Fees and hardware are what each pool publishes. Except for Shbeeb Pool, these are
+run by other people: we have not reviewed their software, and a listing is not an endorsement. No pool needs your wallet
+file or recovery phrase, only an address.</p></section>
+{each}
+<section id=add><h2>Run a pool?</h2><p>Post its name, website, fee and stratum address in the
+<a href="https://discord.gg/hmAFEsrgeq">Discord</a> and, once we have checked that it works, it goes on this page. To add SHBC to your pool, start with the
+<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/blob/main/contrib/shbeeb/pool/STRATUM.md">stratum guide</a>.</p></section>"""
+    return layout("Community pools", body, "/pools", script=True)
 
 
 @page_route("/mine")
@@ -2823,7 +2884,7 @@ LINK = re.compile(rb'((?:href|src|action)=["\']?)/(?!/)')
 DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
 # Pages with copy buttons may run this site's own /copy.js and nothing else.
 SCRIPT_CSP = DEFAULT_CSP + "; script-src 'self'"
-SCRIPT_PAGES = {"/mine", "/benchmarks"}
+SCRIPT_PAGES = {"/mine", "/pools", "/benchmarks"}
 AI_CSP = DEFAULT_CSP + "; script-src 'self'; worker-src 'self'; connect-src 'self'"   # the AI page's playground
 COPY_JS = b"""document.querySelectorAll("div.cmd").forEach(function (box) {
   var code = box.querySelector("code"), bar = document.createElement("div"), b = document.createElement("button");
