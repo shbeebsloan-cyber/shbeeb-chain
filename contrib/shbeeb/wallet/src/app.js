@@ -35,11 +35,11 @@ const DEFAULTS = {
   tronApi: 'https://api.trongrid.io',
   solRpc: 'https://solana-rpc.publicnode.com https://solana.publicnode.com',
   bitcoreApi: 'https://api.bitcore.io/api',
-  baseRpc: 'https://mainnet.base.org https://base-rpc.publicnode.com https://base.llamarpc.com',
+  baseRpc: 'https://base-rpc.publicnode.com https://mainnet.base.org https://base.drpc.org',
   bridgeApi: '',                // wSHBC bridge; blank = <Shbeeb Coin server>/api/b
   // ShbeebSwap addresses (native coins), and ShbeebTokenSwap addresses for USDC (usdc = on Ethereum, usdcpol = on Polygon)
   contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F', usdc: '', usdcpol: '',
-    wshbc: '' },                  // wSHBC token on Base (WRAPPED.md): set once it is deployed
+    wshbc: '0x2d2b3Abb2B4B4Aa88CfE76b138aA002a29A98B4a' },   // wSHBC token on Base (WRAPPED.md)
 };
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem('shbx.' + k)); } catch { return null; } },
@@ -110,9 +110,10 @@ function toast(msg, bad = false) {
   setTimeout(() => t.remove(), 5000);
 }
 const copy = async (text, what = 'Copied') => { await navigator.clipboard.writeText(text); toast(what); };
-const busy = async (btn, fn) => {
-  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Working…';
-  try { return await fn(); } catch (e) { toast(e.message || String(e), true); } finally { btn.disabled = false; btn.textContent = label; }
+const busy = async (el, fn, waiting = 'Working…') => {
+  const btn = el.closest?.('button') || el, label = [...btn.childNodes];      // a click can land on the icon inside
+  btn.disabled = true; btn.textContent = waiting;
+  try { return await fn(); } catch (e) { toast(e.message || String(e), true); } finally { btn.disabled = false; btn.replaceChildren(...label); }
 };
 
 // ------------------------------------------------------------------ session
@@ -189,7 +190,7 @@ document.addEventListener('focusout', () => setTimeout(() => { if (S.pending) so
 
 function lock() {
   S.timers.forEach(clearInterval); S.timers = [];
-  Object.assign(S, { acc: null, wallets: null, engine: null, secret: null, balances: {}, errors: {}, offers: [], bridgeAsked: false, bridgeMine: null, wrapTo: null });
+  Object.assign(S, { acc: null, wallets: null, engine: null, secret: null, balances: {}, errors: {}, offers: [], bridgeAsked: false, bridgeMine: null, wrapTo: null, wrapAmt: '' });
   render();
 }
 
@@ -1284,16 +1285,37 @@ const wrapTarget = () => S.wrapTo || S.wallets?.base.address || null;
 const wshbcAddress = () => settings().contracts.wshbc || null;
 const confWait = n => (n >= 25 ? 'about an hour' : `about ${Math.max(2, n * 2)} minutes`);       // 2-minute SHBC blocks
 
+// Every wallet extension wants to be window.ethereum, and only one gets it, so ask for MetaMask by name (EIP-6963).
+const announced = [];
+globalThis.addEventListener?.('eip6963:announceProvider', e => announced.push(e.detail));
+globalThis.dispatchEvent?.(new Event('eip6963:requestProvider'));
+const OPEN_MM = 'Approve it in MetaMask…';
 async function metaMask() {
-  const eth = globalThis.ethereum;
+  globalThis.dispatchEvent(new Event('eip6963:requestProvider'));           // answered at once by wallets that loaded late
+  const eth = announced.find(d => /^io\.metamask/.test(d?.info?.rdns))?.provider
+    || globalThis.ethereum?.providers?.find(p => p.isMetaMask) || globalThis.ethereum;
   if (!eth) throw new Error('MetaMask was not found in this browser. Install it, or add the token by hand with the details shown.');
-  try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: baseChain().chainId }] }); }
-  catch (e) {
-    if (e.code === 4902 || e.data?.originalError?.code === 4902) await eth.request({ method: 'wallet_addEthereumChain', params: [baseChain()] });
-    else throw e;
+  const ask = async (method, params) => {
+    try { return await eth.request({ method, params }); }
+    catch (e) {
+      if (e.code === 4001) throw new Error('Cancelled in MetaMask');
+      if (e.code === -32002) throw new Error('MetaMask is already waiting for your answer. Open it from the toolbar (the fox), then try again.');
+      throw e;
+    }
+  };
+  await ask('eth_requestAccounts', []);
+  const want = baseChain().chainId;
+  if (await ask('eth_chainId', []) !== want) {
+    try { await ask('wallet_switchEthereumChain', [{ chainId: want }]); }
+    catch (e) {
+      if (e.code === 4902 || e.data?.originalError?.code === 4902) await ask('wallet_addEthereumChain', [baseChain()]);
+      else throw e;
+    }
   }
   return eth;
 }
+/** The desktop app has no browser extensions, so everything that needs MetaMask is done on the web wallet. */
+const webForMetaMask = () => h('a', { class: 'btn', href: `${COIN_SITE}/wallet/`, target: '_blank', rel: 'noopener' }, 'Open the web wallet for MetaMask ↗');
 async function addToMetaMask() {
   const address = wshbcAddress();
   if (!address) throw new Error('wSHBC is not launched yet');
@@ -1305,8 +1327,14 @@ async function useMetaMaskAddress() {
   const eth = await metaMask();
   const [a] = await eth.request({ method: 'eth_requestAccounts' });
   if (!a) throw new Error('MetaMask gave no address');
+  await pickWrapTo(a);
+}
+/** The user chose where wSHBC goes: always redraw, even with something typed in the form (softRender would wait). */
+async function pickWrapTo(a) {
   S.wrapTo = a; S.bridgeMine = null;
   await refreshBridge();
+  render();
+  toast(a ? `wSHBC will go to ${a.slice(0, 6)}…${a.slice(-4)}` : 'wSHBC will go to this wallet');
 }
 
 const DEPOSIT_STATUS = { confirming: 'Confirming', mint: 'Minting soon', minting: 'Minting', minted: 'Done',
@@ -1333,9 +1361,10 @@ function wrapView() {
       ' ', h('a', { href: `https://basescan.org/token/${addr}`, target: '_blank', rel: 'noopener' }, 'BaseScan ↗')))
       : kv('Contract address', h('b', {}, 'Not launched yet. It appears here once the contract is live.')),
     kv('Network', settings().network === 'regtest' ? 'Local test chain standing in for Base (chain ID 31337)' : 'Base (chain ID 8453)'), kv('Symbol', 'wSHBC'), kv('Decimals', '8 (same as SHBC)'),
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: !addr, onclick: e => busy(e.target, addToMetaMask) },
+    DESKTOP ? h('div', { class: 'row' }, webForMetaMask()) : h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: !addr, onclick: e => busy(e.target, addToMetaMask, OPEN_MM) },
       h('img', { src: 'data:image/svg+xml;utf8,' + encodeURIComponent(MM_FOX), width: 18, height: 18, alt: '', class: 'mm' }), ' Add wSHBC to MetaMask')),
-    h('p', { class: 'muted small' }, 'The button adds the Base network to MetaMask if it is missing, then the token. Other wallets: add a custom token on Base with the contract address above.')));
+    DESKTOP ? h('p', { class: 'muted small' }, 'MetaMask lives in your browser, so adding wSHBC to it is done on the web wallet: open it there, choose “Wrapped SHBC” and press “Add wSHBC to MetaMask”. You don’t need to sign in. Or add a custom token on Base with the contract address above.')
+      : h('p', { class: 'muted small' }, 'MetaMask asks you to connect, then to add the token. If no window opens, click the fox in your browser’s toolbar. Other wallets: add a custom token on Base with the contract address above.')));
 
   // ---- the backing, read live from both chains by the bridge
   if (b) {
@@ -1363,10 +1392,10 @@ function wrapView() {
       h('button', { class: 'btn', onclick: e => busy(e.target, async () => {
         const v = toInp.value.trim();
         if (v && !isAddress(v)) throw new Error('That is not a Base (0x…) address');
-        S.wrapTo = v || null; S.bridgeMine = null; await refreshBridge();
+        await pickWrapTo(v || null);
       }) }, unlocked ? 'Use this address' : 'Show my deposit address'),
-      h('button', { class: 'btn', onclick: e => busy(e.target, useMetaMaskAddress) }, 'Use MetaMask'),
-      unlocked && S.wrapTo ? h('button', { class: 'linkbtn', onclick: () => { S.wrapTo = null; S.bridgeMine = null; refreshBridge(); render(); } }, 'Use this wallet') : null));
+      DESKTOP ? null : h('button', { class: 'btn', onclick: e => busy(e.target, useMetaMaskAddress, OPEN_MM) }, 'Use MetaMask'),
+      unlocked && S.wrapTo ? h('button', { class: 'linkbtn', onclick: e => busy(e.target, () => pickWrapTo(null)) }, 'Use this wallet') : null));
   if (!addr) add(wrapCard, h('p', { class: 'muted' }, 'Deposit addresses appear here once wSHBC is launched.'));
   else if (to && mine?.deposit) {
     const depAddr = mine.deposit;
@@ -1378,9 +1407,9 @@ function wrapView() {
       b ? h('p', { class: 'muted small' }, `Fee ${sh(fee)} SHBC per deposit (pays the Base network fee). Minimum ${sh(min)}, maximum ${sh(max)} SHBC per deposit.`) : null,
       h('button', { class: 'btn', onclick: () => copy(depAddr, 'Deposit address copied') }, 'Copy address'))));
     if (unlocked) {
-      const amt = h('input', { class: 'inp', placeholder: 'Amount of SHBC', inputmode: 'decimal' });
+      const amt = h('input', { class: 'inp', placeholder: 'Amount of SHBC', inputmode: 'decimal', value: S.wrapAmt || '' });
       const note = h('div', { class: 'muted small' });
-      amt.oninput = () => { try { const v = toBase('shbc', amt.value); note.textContent = fee != null && v > fee ? `You get ${fmtBase('shbc', v - fee)} wSHBC.` : ''; } catch { note.textContent = ''; } };
+      amt.oninput = () => { S.wrapAmt = amt.value; try { const v = toBase('shbc', amt.value); note.textContent = fee != null && v > fee ? `You get ${fmtBase('shbc', v - fee)} wSHBC.` : ''; } catch { note.textContent = ''; } };
       const go = h('button', { class: 'btn primary' }, 'Wrap from this wallet');
       go.onclick = () => busy(go, async () => {
         const v = toBase('shbc', amt.value);
@@ -1390,7 +1419,7 @@ function wrapView() {
         if (!confirm(`Send ${fmtBase('shbc', v)} SHBC to the bridge? You get ${fmtBase('shbc', v - (fee ?? 0n))} wSHBC on Base in ${confWait(b?.wrapConf ?? 30)}.`)) return;
         const t = await S.wallets.shbc.send(depAddr, v);
         toast(`Sent. Transaction ${t.txid.slice(0, 16)}…`);
-        amt.value = ''; setTimeout(() => { refreshBalances(); refreshBridge(); }, 4000);
+        amt.value = S.wrapAmt = ''; setTimeout(() => { refreshBalances(); refreshBridge(); }, 4000);
       });
       add(wrapCard, h('label', {}, `Wrap from this wallet (you have ${S.balances.shbc != null ? fmtBase('shbc', S.balances.shbc) : '…'} SHBC)`), h('div', { class: 'row' }, amt, go), note);
     }
@@ -1436,7 +1465,7 @@ function wrapView() {
     unlocked ? h('p', { class: 'muted small' }, `You have ${S.balances.wshbc != null ? fmtBase('wshbc', S.balances.wshbc) : '…'} wSHBC and ${S.balances.base != null ? fmtBase('base', S.balances.base, 6) : '…'} ETH on Base (for the fee).`) : null,
     h('label', {}, 'Amount'), uamt, unote, h('label', {}, 'Send the SHBC to'), uto,
     b ? h('p', { class: 'muted small' }, `Fee ${sh(ufee)} SHBC per unwrap (pays the SHBC network fee), minimum ${sh(umin)} wSHBC. You also pay a small Base network fee in ETH (usually under one cent).`) : null,
-    h('div', { class: 'row' }, ubtn, umm),
+    h('div', { class: 'row' }, ubtn, DESKTOP ? webForMetaMask() : umm),
     mine?.unwraps?.length ? [h('h4', {}, 'Your unwraps'), h('table', { class: 'tbl' }, h('tr', {}, h('th', {}, 'wSHBC'), h('th', {}, 'To'), h('th', {}, 'Status')),
       mine.unwraps.slice(0, 20).map(u => h('tr', {}, h('td', {}, fmtBase('wshbc', u.amount)), h('td', { class: 'mono' }, `${u.addr.slice(0, 10)}…`),
         h('td', {}, UNWRAP_STATUS[u.status] || u.status, u.txid ? [' ', h('a', { href: `${settings().shbcApi.replace(/\/+$/, '')}/tx/${u.txid}`, target: '_blank', rel: 'noopener' }, 'SHBC tx ↗')] : null))))] : null));
@@ -1445,14 +1474,14 @@ function wrapView() {
   wrap.append(card(h('h3', {}, 'How to wrap and unwrap'),
     h('h4', {}, 'Wrap SHBC into wSHBC'),
     h('ol', {},
-      h('li', {}, 'Pick where the wSHBC should go: this wallet\u2019s Base address, or your MetaMask address (press “Use MetaMask”).'),
+      h('li', {}, 'Pick where the wSHBC should go: this wallet\u2019s Base address, or your MetaMask address (' + (DESKTOP ? 'copy it from MetaMask and paste it' : 'press “Use MetaMask”') + ').'),
       h('li', {}, 'You get your own SHBC deposit address. Send SHBC to it, from this wallet (“Wrap from this wallet”) or from any SHBC wallet or node.'),
       h('li', {}, `After ${b?.wrapConf ?? 30} SHBC confirmations (${confWait(b?.wrapConf ?? 30)}) the bridge sends wSHBC to your Base address: the amount minus the ${fee != null ? sh(fee) : ''} SHBC fee.`),
-      h('li', {}, 'Press “Add wSHBC to MetaMask” to see it there.')),
+      h('li', {}, DESKTOP ? 'To see it in MetaMask, open the web wallet and press “Add wSHBC to MetaMask”.' : 'Press “Add wSHBC to MetaMask” to see it there.')),
     h('h4', {}, 'Unwrap wSHBC back into SHBC'),
     h('ol', {},
       h('li', {}, 'You need a little ETH on Base for the network fee (a few cents covers many unwraps).'),
-      h('li', {}, 'Enter the amount and your SHBC address, then press “Unwrap from this wallet” or “Unwrap with MetaMask”. The wSHBC is burned right away.'),
+      h('li', {}, 'Enter the amount and your SHBC address, then press “Unwrap from this wallet” or, for coins in MetaMask, “Unwrap with MetaMask”' + (DESKTOP ? ' on the web wallet' : '') + '. The wSHBC is burned right away.'),
       h('li', {}, `About a minute later the bridge sends the SHBC (minus the ${ufee != null ? sh(ufee) : ''} SHBC fee) to your address.`)),
     h('p', { class: 'muted small' }, 'Without this page: on BaseScan, open the contract, Write Contract, “unwrap”, and enter the amount in units (1 wSHBC = 100000000) and your SHBC address.'),
     h('h4', {}, 'What to know'),

@@ -1,9 +1,15 @@
 # Wrapped SHBC on Base (wSHBC)
 
-Status (2026-12-21): **built and tested locally, not deployed.** Chain: **Base** (cheapest busy chain for small-coin
+Status (2026-12-21): **live; a real wrap and unwrap were done.** Chain: **Base** (cheapest busy chain for small-coin
 trading, MetaMask + Uniswap). Control: **automatic bridge for normal amounts, a 2-of-3 Safe for everything else.**
 
 ## What is built
+
+**Live on Base since 2026-12-21.** Token `0x2d2b3Abb2B4B4Aa88CfE76b138aA002a29A98B4a` (block 73584906), owner Safe (2 of 3)
+`0xc14bda104a4A2F52dd89e53f7a47Af86AA41b9e7`, minter `0xbf05f3BfA289F6eBeee2882553F0D8C9E0CBdfF2`, cold 2-of-3 SHBC address
+`shb1qtq5p3fufsnkrujeykld0zj044j8pww65nrjwv5tq0celvjgz94qqsuqv44`. `dev/owner-key.mjs` makes a paper key;
+`test/cold.multisig.test.js` shows how two keys spend the cold address. The desktop apps (0.2.0) wrap and unwrap too; they
+have no browser extensions, so for MetaMask they open the web wallet.
 
 | File | What |
 |---|---|

@@ -1,7 +1,7 @@
 {
   "name": "shbeeb-wallet-desktop",
   "productName": "Shbeeb Wallet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Shbeeb Wallet for Mac and Windows: SHBC, BTC, ETH, BNB, TRX and SOL with peer-to-peer swaps",
   "main": "main.cjs",

@@ -32,6 +32,7 @@ export const BRIDGE_DEFAULTS = {
   hotMax: 20_000n * SHBC,       // hot SHBC above this moves to the cold address (when nothing is waiting)
   coldAddress: '',              // 2-of-3 SHBC address of the owners (createmultisig 2 [...] bech32)
   logChunk: 2000,               // blocks per eth_getLogs call (public RPCs cap the range)
+  logOverlap: 300,              // blocks read again every time: a public RPC that lags can answer "no events" by mistake
   startBlock: 0,                // contract deployment block
   newAddrsPerHour: 30,          // per caller (the API passes an IP), deposit addresses handed out
 };
@@ -154,9 +155,11 @@ export class Bridge {
     const head = Number(await this.provider.send('eth_blockNumber', []));     // not getBlockNumber(): ethers caches it
     const to = head - this.o.evmConf;
     const ev = this.token.interface.getEvent('Unwrap');
-    while (s.evmFrom <= to) {
-      const end = Math.min(to, s.evmFrom + this.o.logChunk - 1);
-      const logs = await this.provider.getLogs({ address: this.contract, topics: [ev.topicHash], fromBlock: s.evmFrom, toBlock: end });
+    const onChain = Number(await this.token.unwraps());        // read before the logs, so later unwraps can't look missing
+    let from = Math.max(this.o.startBlock, s.evmFrom - this.o.logOverlap);
+    while (from <= to) {
+      const end = Math.min(to, from + this.o.logChunk - 1);
+      const logs = await this.provider.getLogs({ address: this.contract, topics: [ev.topicHash], fromBlock: from, toBlock: end });
       for (const l of logs) {
         const e = this.token.interface.parseLog(l);
         const uid = String(e.args.id);
@@ -170,9 +173,22 @@ export class Bridge {
         s.unwraps[uid] = u;
         this.log(`unwrap #${uid}: ${Number(amount) / 1e8} wSHBC from ${u.from} to ${addr} (${u.status})`);
       }
-      s.evmFrom = end + 1;
+      from = end + 1;
+      s.evmFrom = Math.max(s.evmFrom, from);
       this.save();
     }
+    // The contract counts its unwraps. If we know fewer for 10 minutes (new ones wait evmConf blocks), an RPC gave us an
+    // incomplete answer: read the last day again, and tell the owners until it is found. Known ones are never paid twice.
+    const missing = onChain - Object.keys(s.unwraps).length, now = Math.floor(this.now() / 1000);
+    if (missing <= 0) { s.missingSince = null; s.missingTries = 0; if (this.missingAlarm) { this.alarm = null; this.missingAlarm = false; } return; }
+    s.missingSince = s.missingSince || now;
+    if (now - s.missingSince < 600) return;
+    s.evmFrom = Math.max(this.o.startBlock, s.evmFrom - 43_200 * (s.missingTries = (s.missingTries || 0) + 1));
+    s.missingSince = now;
+    this.missingAlarm = true;
+    this.alarm = `${missing} unwrap(s) on Base are not in the bridge's list; reading older blocks again`;
+    this.log(this.alarm);
+    this.save();
   }
 
   async mintDeposits() {
