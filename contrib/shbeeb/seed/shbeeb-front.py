@@ -7,6 +7,8 @@ the installer downloads. Standard library only.
 
   shbeeb-front.py --listen 0.0.0.0:8090 --datadir ~/.shbeeb --downloads ~/shbeeb-downloads
 """
+import faulthandler, signal as _sig
+faulthandler.register(_sig.SIGUSR1, all_threads=True)   # kill -USR1 <pid> writes every thread stack to the journal
 import argparse
 import asyncio
 import contextvars
@@ -22,6 +24,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,9 +68,12 @@ def block_summary(h):
             "reward": sum(o["value"] for o in outs)}
 
 
+BACKFILL = 40                  # new blocks fetched per refresh on a cold start, so one pass never blocks for minutes
+
 def refresh_chain(tip):
     global chain
     new = {}
+    fetched = 0
     for h in range(tip, max(-1, tip - HISTORY - SPEED_WIN - 1), -1):   # extra blocks so every chart point has its history
         old = chain.get(h)
         if old and tip - h >= 6:
@@ -76,7 +82,10 @@ def refresh_chain(tip):
         if old and old["hash"] == rpc(MAIN, "getblockhash", h):
             new[h] = old
             continue
+        if fetched >= BACKFILL:   # keep older blocks for the next refresh instead of fetching them all at once
+            continue
         new[h] = block_summary(h)
+        fetched += 1
     chain = new
 
 
@@ -94,6 +103,9 @@ def refresh_rounds(cur):
             continue
         new[e] = {"commits": len(t["commits"]), "accepted": len(t["accepted"]), "complete": t["complete"]}
     rounds = new
+
+
+STATS_KEEP = 900              # seconds the last numbers stay up while the node doesn't answer
 
 
 def refresh():
@@ -128,21 +140,37 @@ def refresh():
             pass
         stats["main"] = s
     except Exception:
-        stats.pop("main", None)
+        # A busy node misses a turn now and then: keep showing the last numbers (each page says how old they are)
+        # and only call the node down after a while.
+        if time.time() - stats.get("main", {}).get("updated", 0) > STATS_KEEP:
+            stats.pop("main", None)
         return
     try:
         refresh_chain(s["height"])
+        supply_info(refresh=True)
         if s.get("training"):
             refresh_rounds(s["training"]["round"])
+            refresh_explorer_rounds(s["height"])
             threading.Thread(target=archive_models, args=(s["training"]["round"],), daemon=True).start()
     except Exception:
         pass
 
 
-async def refresher():
+_refresh_lock = threading.Lock()   # the chain refresh runs in its own thread, never the page-render pool
+
+def _refresh_forever():
     while True:
-        await asyncio.to_thread(refresh)
-        await asyncio.sleep(20)
+        if _refresh_lock.acquire(blocking=False):
+            try:
+                refresh()
+            except Exception:
+                pass
+            finally:
+                _refresh_lock.release()
+        time.sleep(20)
+
+async def refresher():
+    threading.Thread(target=_refresh_forever, daemon=True).start()
 
 
 def ago(t):
@@ -173,13 +201,12 @@ stroke=currentColor stroke-width=2.5 /><circle cx=32 cy=32 r=24.5 fill=none stro
 COIN_CELLS = "".join(f'<rect x="{19 + 7 * c}" y="{19 + 7 * r}" width=5 height=5 rx=1 '
                      f'{"" if (r * 5 + c * 3) % 4 < 2 else "fill-opacity=.22"} />'
                      for r in range(4) for c in range(4))
-# Shown on every page until the upgrade is past (remove once block 18,000 is well behind us).
-UPGRADE_BANNER = ('<p class=upgrade><b>Upgrade to v0.2.5 before block 10,080.</b> '
-                  'Node operators, solo miners and pool operators need the new deposit rules. '
-                  'Trainers should update their trainer files too. The change starts with round 168 '
-                  'and leaves past rounds unchanged. '
+# Shown on every page while v0.2.6 is new. v0.2.5 stays valid: only older versions have to update.
+UPGRADE_BANNER = ('<p class=upgrade><b>v0.2.6 is out: recommended, not mandatory.</b> '
+                  'It keeps nodes from falling behind, especially on small servers. Pool miners don&rsquo;t need to do '
+                  'anything. Only nodes older than v0.2.5 have to update to stay on the network. '
                   '<a href="/mine">Download</a> &middot; '
-                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.5">Release notes</a></p>')
+                  '<a href="https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.6">Release notes</a></p>')
 
 CSS = """.upgrade{margin:14px 0 0;padding:10px 14px;border:1px solid #c2410c;border-radius:8px;background:#c2410c14;font-size:14px;line-height:1.45}
 :root{--paper:#f4f1ea;--ink:#16140f;--soft:#5f5a4f;--rule:#d9d3c4;--accent:#c2410c}
@@ -573,16 +600,21 @@ def sats_str(sats):
     return f"{whole}.{frac:08d}".rstrip("0").rstrip(".")
 
 
-def supply_info():
+def supply_info(refresh=False):
     """Circulating = value of every unspent coin per the node (unclaimed trainer pay and the unspendable genesis
-    output aren't in the UTXO set). Falls back to the issuance schedule if the node can't answer."""
+    output aren't in the UTXO set). Falls back to the issuance schedule if the node can't answer.
+    The count is slow, so the refresh thread makes it and pages show the last one."""
+    if _supply["v"] and not (refresh and time.time() - _supply["t"] >= SUPPLY_TTL):
+        return _supply["v"]
     with _supply_lock:
-        if _supply["v"] and time.time() - _supply["t"] < SUPPLY_TTL:
+        if _supply["v"] and not refresh:          # another request made it while this one waited
             return _supply["v"]
         try:
             u = rpc(MAIN, "gettxoutsetinfo", "none")
             sats, height, how = round(u["total_amount"] * COIN), u["height"], "utxo set (gettxoutsetinfo)"
         except Exception:
+            if _supply["v"] and "utxo" in _supply["v"]["method"]:
+                return _supply["v"]               # keep the last real count; tried again at the next refresh
             height = stats.get("main", {}).get("height") or max(chain, default=0)
             sats, how = issued_sats(height), "issuance schedule (node unavailable)"
         v = {"height": height, "circulating": sats_str(sats), "total": sats_str(sats), "max": sats_str(cap_sats()),
@@ -2196,6 +2228,7 @@ def limited(hits, ip, per_min):
     if len(hits) > 5000:
         hits.clear()
     return False
+BLOCK_CACHE = 16                      # whole blocks kept; 300 was more than this small server has room for
 block_cache = {}                      # block hash -> verbose block (blocks deep enough not to change)
 scan_lock = threading.Lock()          # scantxoutset runs one at a time
 scan_cache = {}                       # address -> (time, result)
@@ -2208,6 +2241,10 @@ class NotFound(Exception):
     pass
 
 
+class NodeBusy(Exception):
+    """The node didn't answer in time."""
+
+
 def main_rpc(method, *params):
     net = next(n for n in NETWORKS.values() if n[0] == "main")
     try:
@@ -2218,6 +2255,8 @@ def main_rpc(method, *params):
         except Exception:
             msg = str(e)
         raise NotFound(msg)
+    except OSError as e:                  # refused, reset or timed out (URLError and TimeoutError are both OSErrors)
+        raise NodeBusy(str(e))
 
 
 def shell(title, body, crumbs=""):
@@ -2249,8 +2288,8 @@ def block_verbose(h):
         return block_cache[h]
     b = main_rpc("getblock", h, 3)                  # 3: inputs carry the output they spend (address, amount)
     if tip - b["height"] >= 6:
-        if len(block_cache) > 300:
-            block_cache.pop(next(iter(block_cache)))
+        while len(block_cache) >= BLOCK_CACHE:
+            block_cache.pop(next(iter(block_cache)), None)
         block_cache[h] = b
     return b
 
@@ -2306,41 +2345,69 @@ def addr_link(a):
     return f'<a class=mono href="/address/{html.escape(a)}">{html.escape(a)}</a>'
 
 
+round_rows = {}                       # training round -> its explorer row, once it can't change any more
+rounds_html = ""                      # the explorer's rounds table, made by the refresh thread
+
+
 def page_explorer():
-    tip = main_rpc("getblockcount")
+    """Only from memory. It used to ask the node ~50 questions per visit; on a busy node one of them always timed out
+    and the page never loaded (2026-12-20)."""
+    ch = chain
+    if not ch:
+        raise NodeBusy
+    tip = max(ch)
     rows = []
     for h in range(tip, max(-1, tip - 20), -1):
-        b = block_verbose(main_rpc("getblockhash", h))
-        cb = b["tx"][0]
-        paid = sum(sats(o["value"]) for o in cb["vout"])
-        rows.append(f'<tr><td><a href="/block/{h}">{h:,}</a></td><td>{ago(b["time"])} ago</td>'
-                    f'<td class=num>{len(b["tx"])}</td><td class=num>{b["size"]:,} B</td>'
-                    f'<td class=num>{amt(paid)}</td></tr>')
-    L = stats.get("main", {}).get("training", {}).get("length", 60)
-    cur = tip // L
-    rounds = []
-    for e in range(cur, max(-1, cur - 6), -1):
-        try:
-            t = main_rpc("gettraininginfo", e)
-        except NotFound:
+        b = ch.get(h)
+        if not b:
             continue
-        if not t["complete"]:
-            state = "in progress"
-        elif t.get("version", 1) >= 3:
-            fin = final_of(e)
-            state = f'{len(fin["paid"])} paid' if fin else f'{len(t["accepted"])} accepted, final after round {e + 1}'
-        else:
-            state = f'{len(t["accepted"])} paid'
-        rounds.append(f'<tr><td><a href="/round/{e}">Round {e}</a></td><td>{t["first_height"]:,}–{t["first_height"] + L - 1:,}</td>'
-                      f'<td class=num>{len(t["commits"])}</td><td>{state}</td>'
-                      f'<td class=mono>{t["next_model"][:16]}…</td></tr>')
+        rows.append(f'<tr><td><a href="/block/{h}">{h:,}</a></td><td>{ago(b["time"])} ago</td>'
+                    f'<td class=num>{b["ntx"]}</td><td class=num>{b["size"]:,} B</td>'
+                    f'<td class=num>{amt(sats(b["reward"]))}</td></tr>')
+    L = stats.get("main", {}).get("training", {}).get("length", 60)
     body = (f'<h1 class=page>Explorer</h1>{search_form()}'
             f'<section><h2>Latest blocks</h2><table class=list><tr><th>Height</th><th>Mined</th>'
             f'<th class=num>Txs</th><th class=num>Size</th><th class=num>Coinbase pays</th></tr>{"".join(rows)}</table></section>'
             f'<section><h2>Training rounds</h2><p class=note>Every {L} blocks trainers improve the shared model and '
-            f'check each other\'s work.</p><table class=list><tr><th>Round</th><th>Blocks</th><th class=num>Commits</th>'
-            f'<th>Result</th><th>Model after</th></tr>{"".join(rounds)}</table></section>')
+            f'check each other\'s work.</p>'
+            + (f'<table class=list><tr><th>Round</th><th>Blocks</th><th class=num>Commits</th>'
+               f'<th>Result</th><th>Model after</th></tr>{rounds_html}</table>' if rounds_html else
+               '<p class=note>Loading the rounds; they show up within a minute.</p>') + '</section>')
     return shell("Explorer", body)
+
+
+def refresh_explorer_rounds(tip):
+    """The last six training rounds, made between visits. Finished rounds are asked for only once."""
+    global rounds_html
+    L = stats.get("main", {}).get("training", {}).get("length", 60)
+    cur = tip // L
+    out = []
+    for e in range(cur, max(-1, cur - 6), -1):
+        if e in round_rows:
+            out.append(round_rows[e])
+            continue
+        try:
+            t = main_rpc("gettraininginfo", e)
+        except NotFound:
+            continue
+        done = e < cur - 2                        # two rounds on, its result is final
+        if not t["complete"]:
+            state, done = "in progress", False
+        elif t.get("version", 1) >= 3:
+            fin = final_of(e)
+            state = f'{len(fin["paid"])} paid' if fin else f'{len(t["accepted"])} accepted, final after round {e + 1}'
+            done = done and bool(fin)
+        else:
+            state = f'{len(t["accepted"])} paid'
+        row = (f'<tr><td><a href="/round/{e}">Round {e}</a></td><td>{t["first_height"]:,}–{t["first_height"] + L - 1:,}</td>'
+               f'<td class=num>{len(t["commits"])}</td><td>{state}</td>'
+               f'<td class=mono>{t["next_model"][:16]}…</td></tr>')
+        if done:
+            round_rows[e] = row
+        out.append(row)
+    for e in [e for e in round_rows if e < cur - 20]:
+        del round_rows[e]
+    rounds_html = "".join(out)
 
 
 FLOW_MAX = 12                 # lines per side before "+N more"
@@ -2436,7 +2503,7 @@ def page_tx(txid, blockhash=None):
                                                             f'<span class=mono>{html.escape(spk.get("type", ""))}</span>')
         outs.append(f'<tr><td class=num>{o["n"]}</td><td>{what}</td><td class=num>{amt(sats(o["value"]))}</td></tr>')
     bh = tx.get("blockhash")
-    where = (f'<a href="/block/{bh}">block {block_verbose(bh)["height"]:,}</a>, {tx.get("confirmations", 0):,} confirmations'
+    where = (f'<a href="/block/{bh}">block {main_rpc("getblockheader", bh)["height"]:,}</a>, {tx.get("confirmations", 0):,} confirmations'
              if bh else "waiting in the mempool")
     fee = f'<tr><th>Fee</th><td>{amt(sats(tx["fee"]))}</td></tr>' if "fee" in tx else ""
     body = (f'<h1 class=page>Transaction</h1><table class=net><tr><th>ID</th><td class=mono>{txid}</td></tr>'
@@ -2695,6 +2762,10 @@ def explore(path, query):
         if not ref.isdigit() or len(ref) > 7:
             raise NotFound("not a round")
         return "200", page_round(int(ref))
+    except NodeBusy:
+        return "503", shell("Busy", '<h1 class=page>One moment</h1><p>The Shbeeb Coin node behind this site is busy and '
+                                    'didn\'t answer in time. Your coins and the network are fine. Please reload the page '
+                                    'in a few seconds.</p>', " / Busy")
     except (NotFound, KeyError, ValueError) as e:
         msg = str(e)
         if "No such mempool" in msg:
@@ -3048,6 +3119,16 @@ async def send_file(writer, fpath):
                 return
 
 
+async def render(fn, *args):
+    """Runs a page in a thread. A node timeout must not look like a visitor's: those are dropped without an answer."""
+    def run():
+        try:
+            return fn(*args)
+        except OSError as e:
+            raise NodeBusy(str(e)) from e
+    return await asyncio.to_thread(run)
+
+
 async def serve_http(first, reader, writer):
     data = first
     while b"\r\n\r\n" not in data and len(data) < HTTP_LIMIT:
@@ -3129,9 +3210,15 @@ async def serve_http(first, reader, writer):
         explorer_hits[ip] = hits + [now]
         if len(explorer_hits) > 5000:
             explorer_hits.clear()
-        res = await asyncio.to_thread(explore, path, query)
+        res = await render(explore, path, query)
         if res is None:
             out = respond("404 Not Found", b"not found\n", "text/plain")
+        elif res[0] == "503":
+            if path.startswith("/api/"):
+                out = respond("503 Service Unavailable", b'{"error": "the node is busy, try again in a few seconds"}',
+                              "application/json", "Access-Control-Allow-Origin: *\r\nRetry-After: 5\r\n")
+            else:
+                out = respond("503 Service Unavailable", res[1].encode(), extra="Retry-After: 5\r\n")
         elif res[0] == "json":
             out = respond("200 OK", res[1].encode(), "application/json", "Access-Control-Allow-Origin: *\r\n")
         elif path.startswith("/api/"):
@@ -3145,7 +3232,7 @@ async def serve_http(first, reader, writer):
         key = path if path in PAGES else path[:-1]
         PAGE_PATH.set(key)
         PAGE_QUERY.set(query)
-        out = respond("200 OK", (await asyncio.to_thread(PAGES[key][0])).encode(),
+        out = respond("200 OK", (await render(PAGES[key][0])).encode(),
                       csp=AI_CSP if key == "/training" else RENT_CSP if key.startswith("/gpu-rental") else SCRIPT_CSP if key in SCRIPT_PAGES else None)
     elif path == "/robots.txt":
         out = respond("200 OK", f"User-agent: *\nAllow: /api/supply\nDisallow: /api/\nDisallow: /search\nAllow: /\n\nSitemap: {COIN_SITE}/sitemap.xml\n".encode(),
@@ -3183,7 +3270,7 @@ async def serve_http(first, reader, writer):
     elif path == "/copy.js":
         out = respond("200 OK", COPY_JS, "text/javascript; charset=utf-8", "Cache-Control: no-cache\r\n")
     elif path in ("/api/supply", "/api/supply/circulating", "/api/supply/total", "/api/supply/max"):
-        sup = await asyncio.to_thread(supply_info)
+        sup = await render(supply_info)
         hdr = "Access-Control-Allow-Origin: *\r\nCache-Control: public, max-age=300\r\n"
         if path == "/api/supply":
             out = respond("200 OK", json.dumps(sup).encode(), "application/json", hdr)
@@ -3274,7 +3361,14 @@ async def handle(reader, writer):
             up_w.write(first)
             await asyncio.gather(pipe(reader, up_w), pipe(up_r, writer))
         else:
-            await serve_http(first, reader, writer)
+            try:
+                await serve_http(first, reader, writer)
+            except (asyncio.TimeoutError, ConnectionError):
+                raise
+            except Exception:             # never hang up without an answer: Cloudflare shows that as "error 520"
+                traceback.print_exc()
+                writer.write(respond("503 Service Unavailable", b"The site hit a problem. Please try again in a moment.\n",
+                                     "text/plain; charset=utf-8", "Retry-After: 5\r\n"))
             await writer.drain()
     except (asyncio.TimeoutError, ConnectionError, ValueError):
         pass
@@ -3317,6 +3411,10 @@ def tls_context():
 
 
 async def main():
+    # Pages and APIs are rendered in threads; give them a pool of their own so a slow node call
+    # (or the chain refresh) can never starve them. The default pool on a small box is only a few.
+    import concurrent.futures
+    asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="page"))
     host, port = ARGS.listen.rsplit(":", 1)
     server = await asyncio.start_server(handle, host, int(port))
     ctx = tls_context()

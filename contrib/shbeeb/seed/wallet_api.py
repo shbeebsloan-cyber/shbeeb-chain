@@ -31,6 +31,8 @@ import urllib.request
 
 MAGIC = b"SHBX"
 CHAINS = {1: "btc", 2: "eth", 3: "bnb", 4: "tron", 5: "sol", 6: "ltc", 7: "pol", 8: "usdcpol", 9: "usdc"}
+STATE = os.environ.get("WALLET_INDEX")  # where the index is kept between restarts (building it again takes hours)
+SAVE_EVERY = 200                  # blocks, while catching up
 SCAN_BACK = 30 * 720              # blocks of history indexed (~30 days at 2-minute blocks)
 MIN_TICKET = 1000
 PRICE_DIR = os.environ.get("SHBEEB_PRICE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "price-history"))
@@ -168,7 +170,7 @@ class Index:
 
     def __init__(self, rpc):
         self.rpc = rpc
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()     # refresh() takes it again inside a query
         self.height = -1                  # last block indexed
         self.hashes = {}                  # height -> block hash (to notice reorgs)
         self.msgs = {}                    # txid -> message (+ txid, height, vout info)
@@ -177,6 +179,34 @@ class Index:
         self.outputs = {}                 # "txid:vout" -> {"script", "amount", "height"}
         self.mempool_seen = 0
         self.times = {}                   # height -> block time
+        self._load()
+
+    def _load(self):
+        try:
+            with open(STATE) as f:
+                d = json.load(f)
+        except (TypeError, OSError, ValueError):
+            return
+        if d.get("v") != 1:
+            return
+        self.height, self.msgs, self.spends, self.scripts, self.outputs = d["height"], d["msgs"], d["spends"], d["scripts"], d["outputs"]
+        self.hashes = {int(h): v for h, v in d["hashes"].items()}
+        self.times = {int(h): v for h, v in d["times"].items()}
+
+    def _save(self):
+        """Only blocks: unconfirmed entries are dropped and fetched again at every refresh."""
+        if not STATE:
+            return
+        keep = lambda d: {k: v for k, v in d.items() if v["height"] is not None}
+        d = {"v": 1, "height": self.height, "hashes": self.hashes, "times": self.times, "msgs": keep(self.msgs),
+             "spends": keep(self.spends), "outputs": keep(self.outputs),
+             "scripts": {s: [k for k in ks if self.outputs.get(k, {}).get("height") is not None] for s, ks in self.scripts.items()}}
+        try:
+            with open(STATE + ".new", "w") as f:
+                json.dump(d, f)
+            os.replace(STATE + ".new", STATE)
+        except OSError:
+            pass
 
     def _add_tx(self, tx, height):
         for vin in tx.get("vin", []):
@@ -225,6 +255,7 @@ class Index:
                     break
                 self._drop_from(h)
             self._drop_from(10**12)                              # forget mempool entries (height None)
+            added = 0
             while self.height < tip:
                 h = self.height + 1
                 b = self.rpc("getblock", self.rpc("getblockhash", h), 2)
@@ -233,6 +264,11 @@ class Index:
                 self.hashes[h] = b["hash"]
                 self.times[h] = b["time"]
                 self.height = h
+                added += 1
+                if added % SAVE_EVERY == 0:
+                    self._save()
+            if added:
+                self._save()
             for txid in self.rpc("getrawmempool"):
                 try:
                     self._add_tx(self.rpc("getrawtransaction", txid, True), None)
@@ -298,6 +334,9 @@ class Api:
         self.scan_lock = threading.Lock()   # the node runs one scantxoutset at a time
         self.index = Index(rpc)
         self.last_refresh = 0
+        self.price_lock = threading.Lock()
+        self.tip_cache = (0, None)
+        self.price_cache = {}               # range -> (time, bars)
 
     def _fresh(self):
         if time.time() - self.last_refresh > 5:
@@ -355,18 +394,28 @@ class Api:
             if m:
                 if m.group(1) not in PRICE_RANGES:
                     return 400, {"error": "range must be one of " + " ".join(PRICE_RANGES)}
-                return 200, price_history(m.group(1))
+                with self.price_lock:             # parses the whole history file: one at a time, and not for every request
+                    at, bars = self.price_cache.get(m.group(1), (0, None))
+                    if time.time() - at > 20:
+                        bars = price_history(m.group(1))
+                        self.price_cache[m.group(1)] = (time.time(), bars)
+                return 200, bars
             if p == "network":
                 info = self.rpc("getblockchaininfo")
                 halvings = info["blocks"] // (150 if info["chain"] == "regtest" else 1_050_000)
                 return 200, {"height": info["blocks"], "hashps": self.rpc("getnetworkhashps", 120),
                              "subsidy": (10 * 100_000_000) >> halvings if halvings < 64 else 0,
                              "training_share": 0.25, "spacing": 120}
-            if p == "tip":
+            if p == "tip":                        # every open wallet polls this
+                at, tip = self.tip_cache
+                if time.time() - at < 4:
+                    return 200, tip
                 info = self.rpc("getblockchaininfo")
                 fee = self.rpc("estimatesmartfee", 6).get("feerate")
-                return 200, {"height": info["blocks"], "mediantime": info["mediantime"], "chain": info["chain"],
-                             "fee_rate": max(2, round((fee or 0) * 1e8 / 1000))}
+                tip = {"height": info["blocks"], "mediantime": info["mediantime"], "chain": info["chain"],
+                       "fee_rate": max(2, round((fee or 0) * 1e8 / 1000))}
+                self.tip_cache = (time.time(), tip)
+                return 200, tip
             m = re.fullmatch(r"utxos/([A-Za-z0-9]{20,90})", p)
             if m:
                 if not self.rpc("validateaddress", m.group(1)).get("isvalid"):
@@ -380,20 +429,32 @@ class Api:
                     return 404, {"error": "unknown transaction"}
                 tx.setdefault("confirmations", 0)
                 return 200, tx
-            self._fresh()
-            if p == "trades":
-                return 200, {"trades": self.index.trades()}
-            if p == "offers":
-                return 200, {"offers": self.index.offers(int(time.time()))}
-            m = re.fullmatch(r"swap/([0-9a-f]{64})", p)
-            if m:
-                return 200, self.index.swap(m.group(1))
-            m = re.fullmatch(r"htlc/([0-9a-f]{68})", p)
-            if m:
-                return 200, {"outputs": self.index.htlc(m.group(1))}
-            return 404, {"error": "unknown API path"}
+            # While the index is being built (minutes after a restart) or refreshed, a request waits a
+            # little and then gives up, rather than holding one of the site's page threads: waiting
+            # without a limit filled them all and took the whole site down (2026-12-20).
+            if not self.index.lock.acquire(timeout=3):
+                return 503, {"error": "the swap list is still loading; try again in a minute"}
+            try:
+                self._fresh()
+                return self._from_index(p)
+            finally:
+                self.index.lock.release()
         except RpcError as e:
             return 400, {"error": str(e)}
+
+    def _from_index(self, p):
+        """Answers that come from the index (its lock held, refreshed)."""
+        if p == "trades":
+            return 200, {"trades": self.index.trades()}
+        if p == "offers":
+            return 200, {"offers": self.index.offers(int(time.time()))}
+        m = re.fullmatch(r"swap/([0-9a-f]{64})", p)
+        if m:
+            return 200, self.index.swap(m.group(1))
+        m = re.fullmatch(r"htlc/([0-9a-f]{68})", p)
+        if m:
+            return 200, {"outputs": self.index.htlc(m.group(1))}
+        return 404, {"error": "unknown API path"}
 
 
 def main():

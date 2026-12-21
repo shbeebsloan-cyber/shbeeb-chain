@@ -4,10 +4,9 @@
 
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
-> **Upgrade to [v0.2.5](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.5) before block 10,080.**
-> Node operators, solo miners and pool operators need the new consensus rules. Trainers should update their
-> trainer files too. Starting with round 168, an incorrect ordinary FAIL vote alone costs the reward and
-> leaves the deposit eligible for return. Round 168 settles at block 10,200. Earlier rounds are unchanged.
+> **[v0.2.6](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.6) is out: recommended, not mandatory.**
+> It keeps nodes from falling behind, especially on small servers. The coin's rules are the same as in v0.2.5.
+> Pool miners don't need to do anything. Only nodes older than v0.2.5 have to update to stay on the network.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).
