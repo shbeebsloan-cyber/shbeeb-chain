@@ -4,8 +4,8 @@
 
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
-> **[v0.2.6](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.6) is out: recommended, not mandatory.**
-> It keeps nodes from falling behind, especially on small servers. The coin's rules are the same as in v0.2.5.
+> **[v0.2.7](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.7) is out: recommended, not mandatory.**
+> Training files download more reliably. The coin's rules are the same as in v0.2.5 and v0.2.6.
 > Pool miners don't need to do anything. Only nodes older than v0.2.5 have to update to stay on the network.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
