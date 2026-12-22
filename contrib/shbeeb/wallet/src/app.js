@@ -1262,6 +1262,7 @@ const BASE_CHAIN = { chainId: '0x2105', chainName: 'Base', nativeCurrency: { nam
 // coins up with real Base.
 const baseChain = () => settings().network !== 'regtest' ? BASE_CHAIN
   : { chainId: '0x7a69', chainName: 'Shbeeb local test (Base stand-in)', nativeCurrency: BASE_CHAIN.nativeCurrency, rpcUrls: [rpcUrls(settings().baseRpc)[0]] };
+const WRAP_VIDEO = 'https://youtu.be/lvxP6NMkOqA';
 const WSHBC_IMAGE = `${COIN_SITE}/wallet/wshbc.svg`;
 const bridgeApi = () => { const c = settings(); return c.bridgeApi || c.shbcApi.replace(/\/+$/, '') + '/api/b'; };
 const shbcExplorer = a => `${settings().shbcApi.replace(/\/+$/, '')}/address/${a}`;
@@ -1353,6 +1354,11 @@ function wrapView() {
     unlocked ? h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshBridge(); await refreshBalances(); }) }, 'Refresh')
       : h('button', { class: 'btn', onclick: () => { S.publicWrap = false; render(); } }, 'Back')));
   wrap.append(h('p', { class: 'muted' }, 'wSHBC is Shbeeb Coin as a token on Base, so it works in MetaMask and other Ethereum wallets and can be traded on Base exchanges. 1 wSHBC is always backed by 1 SHBC held by the bridge, and you can turn it back into SHBC at any time.'));
+
+  // ---- how-to video: a plain link, because the wallet page loads nothing from other sites
+  wrap.append(h('div', { class: 'card video-card' }, h('span', { class: 'play', 'aria-hidden': 'true' }, '\u25B6'),
+    h('div', {}, h('h3', {}, 'New here? Watch how it works'), h('p', { class: 'muted small' }, 'How to wrap, add wSHBC to MetaMask, and unwrap. Under 3 minutes, on YouTube.')),
+    h('a', { class: 'btn', href: WRAP_VIDEO, target: '_blank', rel: 'noopener' }, 'Watch the video \u2197')));
 
   // ---- the token: contract address, network, Add to MetaMask
   const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, k), h('span', {}, v));
