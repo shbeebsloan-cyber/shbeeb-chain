@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/app.js --bundle --format=esm --minify --sourcemap --target=es2022 --outfile=web/wallet.js",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "wshbc-test": "node dev/bridge-dev.mjs",
+    "wshbc-check": "node dev/bridge-dev.mjs --check"
   },
   "dependencies": {
     "@noble/curves": "^2.5.0",

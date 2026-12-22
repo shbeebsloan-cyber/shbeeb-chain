@@ -1,6 +1,34 @@
-# Wrapped SHBC on Polygon (wSHBC) — plan
+# Wrapped SHBC on Base (wSHBC)
 
-Status: **plan only, nothing built or deployed.** Open decisions are at the end.
+Status (2026-12-21): **built and tested locally, not deployed.** Chain: **Base** (cheapest busy chain for small-coin
+trading, MetaMask + Uniswap). Control: **automatic bridge for normal amounts, a 2-of-3 Safe for everything else.**
+
+## What is built
+
+| File | What |
+|---|---|
+| `contracts/WrappedShbc.sol` → `src/wshbcContract.js` | ERC-20, 8 decimals. Owner (the Safe) can do everything; the minter (bridge key) can mint at most `dailyLimit` per 24 h, within `cap`, once per deposit id, and may pause but not unpause. Anyone can `unwrap(amount, "shb1…")`. Two-step ownership. No proxy. |
+| `src/bridge.js`, `src/bridge-server.js` | The bridge service: per-Base-address SHBC deposit addresses, mint after 30 confirmations, pays unwraps in batches (signed + saved before broadcast, resent never rebuilt), holds odd/big cases for the owners, moves hot SHBC above `HOT_MAX` to the cold 2-of-3 address, pauses the contract if wSHBC out + owed > SHBC held. API `/api/b/{info,deposit/<0x>,history/<0x>,activity}`. |
+| `src/app.js` (wSHBC tab) | Contract address, network, **Add to MetaMask** (adds Base, then `wallet_watchAsset`), live backing, wrap (deposit address + QR, or "Wrap from this wallet"), unwrap (this wallet or MetaMask), history, how-to. Also reachable without a wallet from the welcome/unlock screen. New coins: `wshbc`, and `base` (ETH on Base, for gas). |
+| `seed/shbeeb-front.py` | Proxies `/api/b/` to the bridge (127.0.0.1:8099); serves `/wallet/wshbc.svg` (token logo for MetaMask). |
+| Tests | `test/wshbc.contract.test.js`, `test/bridge.integration.test.js` (regtest SHBC + ganache: wrap, no double mint, crash before broadcast, held cases, daily limit, cold move, reserve pause). `dev/bridge-dev.mjs` runs the whole stack for the wallet page. |
+
+## Launch steps (each needs the owners; nobody else ever sees a key)
+
+1. **Safe**: at app.safe.global create a Safe on Base with 3 owner addresses, threshold 2.
+2. **Cold SHBC address**: each owner makes a key in their node (`getnewaddress` → `getaddressinfo` pubkey); then
+   `createmultisig 2 '["pub1","pub2","pub3"]' bech32` → the `shb1q…` cold address. Keep the redeem script.
+3. **Bridge** on the seed: `node bridge.mjs --init` (seed, back it up offline), `node bridge.mjs --addresses` → minter
+   address. Send the minter ~0.002 ETH on Base (hundreds of mints).
+4. **Deploy**: `DEPLOY_KEY=… WSHBC_OWNER=<Safe> WSHBC_MINTER=<minter> node scripts_deploy.mjs wshbc` (~$0.05 of ETH on
+   Base). It prints the contract address and block.
+5. Put the address in `DEFAULTS.contracts.wshbc` in src/app.js, rebuild, deploy the wallet; start the bridge with
+   `WSHBC_CONTRACT`, `START_BLOCK`, `COLD_ADDRESS` (systemd unit like shbeeb-escrow).
+6. Liquidity pool (below), then announce plainly that wSHBC is custodial.
+
+---
+
+The original plan follows; where it says Polygon, read Base, and the deposit flow is per-address (no OP_RETURN).
 
 wSHBC is an ERC-20 on Polygon, backed 1:1 by real SHBC locked in a public SHBC address. Anyone can check the backing
 at any time. Unlike the atomic swaps in [SWAPS.md](SWAPS.md), this is **custodial**: the keyholders of the reserve

@@ -26,9 +26,10 @@ const LOGOS = {
   bnb: circle('#F3BA2F') + '<g fill="#fff"><path d="M16 12.6l3.4 3.4-3.4 3.4-3.4-3.4z"/><path d="M16 6.5l5.9 5.9-2 2L16 10.5l-3.9 3.9-2-2z"/>'
     + '<path d="M16 25.5l-5.9-5.9 2-2 3.9 3.9 3.9-3.9 2 2z"/><path d="M8.2 14l2 2-2 2-2-2z"/><path d="M23.8 14l2 2-2 2-2-2z"/></g>',
   pol: circle('#8247E5') + '<path fill="#fff" d="M20.3 12.6c-.3-.2-.7-.2-1 0l-2.3 1.3-1.5.9-2.3 1.3c-.3.2-.7.2-1 0l-1.8-1c-.3-.2-.5-.5-.5-.9v-2c0-.4.2-.7.5-.9l1.8-1c.3-.2.7-.2 1 0l1.8 1c.3.2.5.5.5.9v1.3l1.5-.9v-1.3c0-.4-.2-.7-.5-.9l-3.3-1.9c-.3-.2-.7-.2-1 0l-3.4 1.9c-.3.2-.5.5-.5.9v3.8c0 .4.2.7.5.9l3.4 1.9c.3.2.7.2 1 0l2.3-1.3 1.5-.9 2.3-1.3c.3-.2.7-.2 1 0l1.8 1c.3.2.5.5.5.9v2c0 .4-.2.7-.5.9l-1.8 1c-.3.2-.7.2-1 0l-1.8-1c-.3-.2-.5-.5-.5-.9v-1.3l-1.5.9v1.3c0 .4.2.7.5.9l3.4 1.9c.3.2.7.2 1 0l3.4-1.9c.3-.2.5-.5.5-.9v-3.8c0-.4-.2-.7-.5-.9z"/>',
+  base: circle('#0052FF') + '<path fill="#fff" d="M15.97 25.5a9.5 9.5 0 1 0-9.45-10.43h12.56v1.86H6.52a9.5 9.5 0 0 0 9.45 8.57z"/>',
 };
 /** Token -> [the token's own logo, the chain it lives on]. */
-const TOKENS = { usdc: ['usdc', 'eth'], usdt: ['usdt', 'eth'], usdcpol: ['usdc', 'pol'], usdttrx: ['usdt', 'tron'] };
+const TOKENS = { usdc: ['usdc', 'eth'], usdt: ['usdt', 'eth'], usdcpol: ['usdc', 'pol'], usdttrx: ['usdt', 'tron'], wshbc: ['shbc', 'base'], base: ['eth', 'base'] };
 
 let uid = 0;
 const svg = (key, size) => {

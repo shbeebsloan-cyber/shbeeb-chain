@@ -1,6 +1,7 @@
 // Compiles the swap contracts to src/*.js (ABI + bytecode) with solc 0.8.28, optimizer on:
 //   contracts/ShbeebSwap.sol      -> src/swapContract.js       (native coins: ETH, BNB, POL)
 //   contracts/ShbeebTokenSwap.sol -> src/tokenSwapContract.js  (ERC-20 tokens: USDC)
+//   contracts/WrappedShbc.sol     -> src/wshbcContract.js      (wSHBC on Base, WRAPPED.md)
 import fs from 'node:fs';
 import solc from 'solc';
 
@@ -18,3 +19,4 @@ function compile(file, name, out) {
 }
 compile('ShbeebSwap.sol', 'ShbeebSwap', 'src/swapContract.js');
 compile('ShbeebTokenSwap.sol', 'ShbeebTokenSwap', 'src/tokenSwapContract.js');
+compile('WrappedShbc.sol', 'WrappedShbc', 'src/wshbcContract.js');

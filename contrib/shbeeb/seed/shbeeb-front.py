@@ -2201,7 +2201,7 @@ WALLET_PER_MIN = 240                  # wallet API requests per IP per minute (a
 wallet_hits = {}
 WALLET_BODY_LIMIT = 400_000           # raw transaction hex
 WALLET_FILES = {"index.html": "text/html; charset=utf-8", "wallet.js": "text/javascript; charset=utf-8",
-                "wallet.css": "text/css; charset=utf-8"}
+                "wallet.css": "text/css; charset=utf-8", "wshbc.svg": "image/svg+xml"}   # wshbc.svg: token logo for MetaMask
 # The wallet page runs its own code (keys never leave the browser) and talks to public RPC servers of other chains.
 WALLET_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src *; "
               "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
@@ -2803,6 +2803,7 @@ PAGE_PATH = contextvars.ContextVar("PAGE_PATH", default="/")
 PAGE_QUERY = contextvars.ContextVar("PAGE_QUERY", default="")
 COIN_SITE = "https://shbeebcoin.com"
 ESCROW_UPSTREAM = os.environ.get("SHBEEB_ESCROW", "127.0.0.1:8098")
+BRIDGE_UPSTREAM = os.environ.get("SHBEEB_BRIDGE", "127.0.0.1:8099")      # wSHBC bridge (wallet/WRAPPED.md)
 BRAND_FILES = {"/og.png": "og.png", "/favicon.png": "favicon.png", "/favicon.ico": "favicon.png",
                "/apple-touch-icon.png": "apple-touch-icon.png"}
 INDEXNOW_KEY = "1389f5978f911cf4136d1183a5351a5e"
@@ -3171,6 +3172,9 @@ async def serve_http(first, reader, writer):
         return
     if path.startswith("/api/e/"):      # escrow trades (wallet/ESCROW.md), a separate service
         await proxy_to(ESCROW_UPSTREAM, data, reader, writer)
+        return
+    if path.startswith("/api/b/"):      # wSHBC bridge, a separate service
+        await proxy_to(BRIDGE_UPSTREAM, data, reader, writer)
         return
     if path in ("/wallet", "/wallet/") or path[8:] in WALLET_FILES and path.startswith("/wallet/"):
         if path == "/wallet":

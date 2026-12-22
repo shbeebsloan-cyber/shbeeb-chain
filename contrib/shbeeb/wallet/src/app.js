@@ -5,7 +5,7 @@ import { hex } from '@scure/base';
 import { accounts, newPhrase, validPhrase, normalize, encryptPhrase, encryptSecret, decryptPhrase, parseNodeKey, parseNodeKeys, nodeKeys, SHBC_NETS, BTC_NETS, LTC_NETS } from './keys.js';
 import { UtxoWallet, validAddress } from './utxo.js';
 import { ShbeebApi, EsploraApi } from './backends.js';
-import { EvmWallet, TokenWallet, evmAdapter, tokenAdapter } from './evm.js';
+import { EvmWallet, TokenWallet, evmAdapter, tokenAdapter, rpcUrls } from './evm.js';
 import { TronApi, TronWallet, TronTokenWallet, tronAdapter } from './tron.js';
 import { LegacyWallet, BitcoreApi, validLegacy, legacyAddress } from './legacy.js';
 import { coinIcon } from './icons.js';
@@ -15,7 +15,8 @@ import { tronToHex20, p2wpkhAddress } from './keys.js';
 import { estimateShbcUsd, escrowTrades, escrowOffers } from './price.js';
 import { SwapEngine, utxoAdapter } from './swap.js';
 import { roles, SYMBOL, UNITS, toUnits } from './swapmsg.js';
-import { isAddress } from 'ethers';
+import { isAddress, Contract, BrowserProvider } from 'ethers';
+import { ABI as WSHBC_ABI } from './wshbcContract.js';
 
 // ------------------------------------------------------------------ settings & storage
 const DESKTOP = !!globalThis.shbeebDesktop;
@@ -34,8 +35,11 @@ const DEFAULTS = {
   tronApi: 'https://api.trongrid.io',
   solRpc: 'https://solana-rpc.publicnode.com https://solana.publicnode.com',
   bitcoreApi: 'https://api.bitcore.io/api',
+  baseRpc: 'https://mainnet.base.org https://base-rpc.publicnode.com https://base.llamarpc.com',
+  bridgeApi: '',                // wSHBC bridge; blank = <Shbeeb Coin server>/api/b
   // ShbeebSwap addresses (native coins), and ShbeebTokenSwap addresses for USDC (usdc = on Ethereum, usdcpol = on Polygon)
-  contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F', usdc: '', usdcpol: '' },
+  contracts: { eth: '', bnb: '', tron: '', pol: '0x3DA1435A9608c9b54E1119c518f6E34aed70b17F', usdc: '', usdcpol: '',
+    wshbc: '' },                  // wSHBC token on Base (WRAPPED.md): set once it is deployed
 };
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem('shbx.' + k)); } catch { return null; } },
@@ -50,22 +54,25 @@ const settings = () => {
   for (const [k, v] of Object.entries(OLD_RPC)) if (s[k] === v) s[k] = DEFAULTS[k];
   s.contracts = { ...DEFAULTS.contracts, ...Object.fromEntries(Object.entries(s.contracts || {}).filter(([, v]) => v)) };   // a blank saved value keeps the default
   for (const [k, v] of new URLSearchParams(location.search)) if (k in DEFAULTS && k !== 'contracts') s[k] = v;   // dev overrides
+  // the wSHBC contract can come from the address bar only on regtest: on main a link could point people at a fake token
+  if (s.network === 'regtest' && new URLSearchParams(location.search).get('wshbc')) s.contracts.wshbc = new URLSearchParams(location.search).get('wshbc');
   return s;
 };
 
-const COINS = ['shbc', 'btc', 'ltc', 'doge', 'bch', 'eth', 'usdc', 'usdt', 'pol', 'usdcpol', 'bnb', 'sol', 'tron', 'usdttrx'];
+const COINS = ['shbc', 'wshbc', 'btc', 'ltc', 'doge', 'bch', 'eth', 'usdc', 'usdt', 'base', 'pol', 'usdcpol', 'bnb', 'sol', 'tron', 'usdttrx'];
 const NAMES = { shbc: 'Shbeeb Coin', btc: 'Bitcoin', ltc: 'Litecoin', doge: 'Dogecoin', bch: 'Bitcoin Cash', eth: 'Ethereum', usdc: 'USD Coin on Ethereum',
-  usdt: 'Tether on Ethereum', pol: 'Polygon', usdcpol: 'USD Coin on Polygon', bnb: 'BNB Smart Chain', tron: 'TRON', usdttrx: 'Tether on TRON', sol: 'Solana' };
-const DECIMALS = { shbc: 8, btc: 8, ltc: 8, doge: 8, bch: 8, eth: 18, usdc: 6, usdt: 6, pol: 18, usdcpol: 6, bnb: 18, tron: 6, usdttrx: 6, sol: 9 };   // base unit of each balance
+  usdt: 'Tether on Ethereum', pol: 'Polygon', usdcpol: 'USD Coin on Polygon', bnb: 'BNB Smart Chain', tron: 'TRON', usdttrx: 'Tether on TRON', sol: 'Solana',
+  wshbc: 'Wrapped SHBC on Base', base: 'Ethereum on Base' };
+const DECIMALS = { shbc: 8, btc: 8, ltc: 8, doge: 8, bch: 8, eth: 18, usdc: 6, usdt: 6, pol: 18, usdcpol: 6, bnb: 18, tron: 6, usdttrx: 6, sol: 9, wshbc: 8, base: 18 };   // base unit of each balance
 // Token contracts. Sends need a little of the chain's own coin (ETH / POL / TRX) for the network fee.
 const USDC = { usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', usdcpol: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', usdt: '0xdAC17F958D2ee523a2206206994597C13D831ec7' };
 const USDT_TRON = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
-const GAS_COIN = { usdc: 'eth', usdt: 'eth', usdcpol: 'pol', usdttrx: 'tron' };
-const LABEL = c => (SYMBOL[c] === 'USDC' || SYMBOL[c] === 'USDT') ? `${SYMBOL[c]} (${{ usdc: 'ETH', usdt: 'ETH', usdcpol: 'Polygon', usdttrx: 'TRON' }[c]})` : SYMBOL[c];
-const EVM_NATIVE = ['eth', 'bnb', 'pol'];                                          // amounts sent as ether strings
+const GAS_COIN = { usdc: 'eth', usdt: 'eth', usdcpol: 'pol', usdttrx: 'tron', wshbc: 'base' };
+const LABEL = c => c === 'base' ? 'ETH (Base)' : (SYMBOL[c] === 'USDC' || SYMBOL[c] === 'USDT') ? `${SYMBOL[c]} (${{ usdc: 'ETH', usdt: 'ETH', usdcpol: 'Polygon', usdttrx: 'TRON' }[c]})` : SYMBOL[c];
+const EVM_NATIVE = ['eth', 'bnb', 'pol', 'base'];                                          // amounts sent as ether strings
 // CoinGecko ids for the USD prices shown next to balances and on the exchange (SHBC's comes from its own trades).
 const PRICE_IDS = { btc: 'bitcoin', ltc: 'litecoin', doge: 'dogecoin', bch: 'bitcoin-cash', eth: 'ethereum', usdc: 'usd-coin', usdcpol: 'usd-coin',
-  usdt: 'tether', usdttrx: 'tether', pol: 'polygon-ecosystem-token', bnb: 'binancecoin', tron: 'tron', sol: 'solana' };
+  usdt: 'tether', usdttrx: 'tether', pol: 'polygon-ecosystem-token', bnb: 'binancecoin', tron: 'tron', sol: 'solana', base: 'ethereum' };
 const usd = v => v == null || !isFinite(v) ? '' : '$' + (v >= 1 || v === 0 ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   : v.toLocaleString('en-US', { maximumSignificantDigits: 4 }));
 const fmtBase = (coin, n, max = 8) => {
@@ -141,6 +148,10 @@ function connect(secret) {
     usdt: new TokenWallet('usdt', cfg.ethRpc, acc.eth, USDC.usdt, null),
     tron: new TronWallet(new TronApi(cfg.tronApi), acc.tron, cfg.contracts.tron || null),
     usdttrx: new TronTokenWallet(new TronApi(cfg.tronApi), acc.tron, USDT_TRON),
+    base: new EvmWallet('base', cfg.baseRpc, acc.eth, null),
+    // before the contract is deployed there is nothing to hold: a zero balance, and the wSHBC tab says so
+    wshbc: cfg.contracts.wshbc ? new TokenWallet('wshbc', cfg.baseRpc, acc.eth, cfg.contracts.wshbc, null)
+      : { address: acc.eth.address, notLaunched: true, balance: async () => 0n, send: async () => { throw new Error('wSHBC is not launched yet'); } },
   };
   const chains = { btc: utxoAdapter(w.btc), ltc: utxoAdapter(w.ltc) };
   if (cfg.contracts.pol) chains.pol = evmAdapter(w.pol);
@@ -168,7 +179,8 @@ function shbcWallet(shbcKey, shbcExtra, net, api, phraseAccount) {
 
 /** Re-render after a background refresh, unless the user is typing in a form (then wait until they finish). */
 function softRender() {
-  const busyForm = [...document.querySelectorAll('main input, main textarea')].some(i => i.type !== 'checkbox' && i.type !== 'radio' && i.value) ||
+  // a field counts as being filled in once the user changed it (a pre-filled, untouched field does not hold renders up)
+  const busyForm = [...document.querySelectorAll('main input, main textarea, .wrap-public input')].some(i => i.type !== 'checkbox' && i.type !== 'radio' && i.value && i.value !== i.defaultValue) ||
     ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (busyForm) { S.pending = true; return; }
   S.pending = false; render();
@@ -177,7 +189,7 @@ document.addEventListener('focusout', () => setTimeout(() => { if (S.pending) so
 
 function lock() {
   S.timers.forEach(clearInterval); S.timers = [];
-  Object.assign(S, { acc: null, wallets: null, engine: null, secret: null, balances: {}, errors: {}, offers: [] });
+  Object.assign(S, { acc: null, wallets: null, engine: null, secret: null, balances: {}, errors: {}, offers: [], bridgeAsked: false, bridgeMine: null, wrapTo: null });
   render();
 }
 
@@ -218,7 +230,7 @@ function shbcUsd() {
 const valueUsd = c => {
   const bal = S.balances[c];
   if (bal == null) return null;
-  const p = c === 'shbc' ? shbcUsd()?.usd : S.prices[c]?.usd;
+  const p = c === 'shbc' || c === 'wshbc' ? shbcUsd()?.usd : S.prices[c]?.usd;
   return p == null ? null : Number(bal) / 10 ** DECIMALS[c] * p;
 };
 
@@ -251,6 +263,7 @@ function startTimers() {
 function render() {
   const root = $('#app');
   root.innerHTML = '';
+  if (!S.acc && S.publicWrap) { root.append(h('div', { class: 'center wrap-public' }, wrapView())); return; }
   if (!S.acc) { root.append(store.get('vault') ? unlockScreen() : welcomeScreen()); return; }
   root.append(shell());
 }
@@ -264,7 +277,8 @@ function welcomeScreen() {
     h('p', { class: 'muted' }, 'One wallet for Shbeeb Coin, Bitcoin, Litecoin, Dogecoin, Bitcoin Cash, Ethereum, USDT, USDC, Solana, TRON, BNB and Polygon, with a built-in exchange. Your recovery phrase is encrypted with your password and never leaves this device.'),
     h('div', { class: 'stack' },
       h('button', { class: 'btn primary big', onclick: () => createFlow() }, 'Create a new wallet'),
-      h('button', { class: 'btn big', onclick: () => restoreFlow() }, 'I already have a recovery phrase'))));
+      h('button', { class: 'btn big', onclick: () => restoreFlow() }, 'I already have a recovery phrase')),
+    wrapLink()));
 }
 
 function swapIn(el) { const root = $('#app'); root.innerHTML = ''; root.append(el); }
@@ -345,7 +359,7 @@ function unlockScreen() {
   const err = h('div', { class: 'err' });
   const go = h('button', { class: 'btn primary big' }, 'Unlock');
   const submit = () => busy(go, async () => {
-    try { const secret = await decryptPhrase(store.get('vault'), pw.value); connect(secret); S.view = 'wallet'; render(); startTimers(); }
+    try { const secret = await decryptPhrase(store.get('vault'), pw.value); connect(secret); S.view = 'wallet'; S.publicWrap = false; S.bridgeAsked = false; render(); startTimers(); }
     catch { err.textContent = 'Wrong password.'; pw.select(); }
   });
   go.onclick = submit;
@@ -354,7 +368,7 @@ function unlockScreen() {
     h('h2', {}, 'Welcome back'), pw, err, go,
     h('button', { class: 'link', onclick: () => {
       if (confirm('Remove this wallet from this device? You will need your recovery phrase to get it back. Coins are not affected.')) { store.del('vault'); render(); }
-    } }, 'Forgot password? Restore from your recovery phrase')));
+    } }, 'Forgot password? Restore from your recovery phrase'), wrapLink()));
   setTimeout(() => pw.focus());
   return el;
 }
@@ -367,11 +381,12 @@ function shell() {
   if (S.view === 'wallet') main.append(walletView());
   else if (S.view === 'exchange') main.append(exchangeView());
   else if (S.view === 'offers') main.append(offersView());
+  else if (S.view === 'wrap') main.append(wrapView());
   else main.append(settingsView());
   const net = settings().network;
   return h('div', { class: 'shell' },
     h('aside', {}, brand(),
-      h('nav', {}, nav('wallet', 'Wallet', '◎'), nav('exchange', 'Trade', '⇄'), nav('offers', 'Offers', '☰'), nav('settings', 'Settings', '⚙')),
+      h('nav', {}, nav('wallet', 'Wallet', '◎'), nav('exchange', 'Trade', '⇄'), nav('offers', 'Offers', '☰'), nav('wrap', 'wSHBC', '⟲'), nav('settings', 'Settings', '⚙')),
       net !== 'main' ? h('div', { class: 'pill warn' }, `${net} network`) : null,
       h('button', { class: 'nav lockbtn', onclick: lock }, h('span', { class: 'ico' }, '🔒'), 'Lock')),
     main);
@@ -395,21 +410,22 @@ function walletView() {
   const grid = h('div', { class: 'coins' });
   for (const c of COINS) {
     const bal = S.balances[c], err = S.errors[c];
-    const pr = c === 'shbc' ? shbcUsd() : S.prices[c];
+    const pr = c === 'shbc' || c === 'wshbc' ? shbcUsd() : S.prices[c];
     const v = valueUsd(c);
     grid.append(h('div', { class: 'coin' },
       h('div', { class: 'coin-top' }, coinIcon(c, 36), h('div', {}, h('b', {}, NAMES[c]), h('small', {}, SYMBOL[c]))),
       h('div', { class: 'amount' }, bal != null ? fmtBase(c, bal) : err ? '—' : '…', h('span', {}, ' ' + SYMBOL[c])),
       h('div', { class: 'muted small' }, v != null && bal > 0n ? `≈ ${usd(v)} · ` : '',
-        pr ? `1 ${SYMBOL[c]} = ${usd(pr.usd)}` : c === 'shbc' ? 'No market price yet' : '',
+        pr ? `1 ${SYMBOL[c]} = ${usd(pr.usd)}` : c === 'shbc' || c === 'wshbc' ? 'No market price yet' : '',
         pr?.change != null ? h('span', { class: pr.change >= 0 ? 'up' : 'down' }, ` ${pr.change >= 0 ? '+' : ''}${pr.change.toFixed(1)}%`) : null,
-        c === 'shbc' && pr ? ` (${pr.why})` : null),
+        c === 'shbc' && pr ? ` (${pr.why})` : null, c === 'wshbc' && pr ? ' (same as SHBC, 1:1)' : null),
       err ? h('div', { class: 'err small', title: err }, 'Could not load the balance') : null,
       c === 'shbc' && S.wallets.shbc.immature > 0n ? h('div', { class: 'muted small' }, `+ ${fmtBase('shbc', S.wallets.shbc.immature)} from mining, spendable after 100 blocks`) : null,
       c === 'shbc' && S.shbcSource === 'node' ? h('div', { class: 'muted small' }, 'Using your node wallet’s keys') : null,
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => showReceive(c) }, 'Receive'),
-        h('button', { class: 'btn', onclick: () => showSend(c) }, 'Send'))));
+        h('button', { class: 'btn', onclick: () => showSend(c) }, 'Send'),
+        c === 'shbc' || c === 'wshbc' ? h('button', { class: 'btn', onclick: () => { S.view = 'wrap'; S.panel = null; render(); } }, c === 'shbc' ? 'Wrap' : 'Unwrap') : null)));
   }
   wrap.append(grid);
   wrap.append(h('p', { class: 'muted small' }, 'Balances come from public servers for each network (change them in Settings). SHBC is experimental and has no promised value.'));
@@ -427,7 +443,9 @@ async function showReceive(c) {
     ltc: 'Only send Litecoin (LTC) to this address.',
     pol: 'Same address as ETH, on Polygon. Only send POL on the Polygon network.',
     usdc: 'Your Ethereum address. Only send USDC on the Ethereum network (ERC-20). Sending it needs a little ETH for the fee.',
-    usdcpol: 'Your Polygon address (same as ETH). Only send USDC on the Polygon network. Sending it needs a little POL for the fee.' }[c];
+    usdcpol: 'Your Polygon address (same as ETH). Only send USDC on the Polygon network. Sending it needs a little POL for the fee.',
+    base: 'Same address as ETH, on Base. Only send ETH on the Base network. You need a little to send or unwrap wSHBC.',
+    wshbc: 'Your Base address (same as ETH). Only send wSHBC on the Base network. Sending it needs a little ETH on Base for the fee.' }[c];
   setPanel(card(h('div', { class: 'head' }, h('h2', {}, `Receive ${SYMBOL[c]}`), h('button', { class: 'x', onclick: () => setPanel(null) }, '×')),
     h('div', { class: 'receive' }, qr, h('div', {},
       h('div', { class: 'addr' }, addr),
@@ -449,7 +467,7 @@ function checkAddress(c, a) {
   if (c === 'shbc') return validAddress(a, SHBC_NETS[net] || SHBC_NETS.main);
   if (c === 'btc') return validAddress(a, net === 'regtest' ? SHBC_NETS.regtest : BTC_NETS[net] || BTC_NETS.main);
   if (c === 'ltc') return validAddress(a, LTC_NETS[net] || LTC_NETS.main);
-  if (['eth', 'bnb', 'pol', 'usdc', 'usdcpol'].includes(c)) return isAddress(a);
+  if (['eth', 'bnb', 'pol', 'usdc', 'usdcpol', 'base', 'wshbc'].includes(c)) return isAddress(a);
   if (c === 'tron' || c === 'usdttrx') { try { tronToHex20(a); return /^T/.test(a); } catch { return false; } }
   if (c === 'doge' || c === 'bch') return validLegacy(c, a, net === 'main' ? 'main' : 'test');
   if (c === 'usdt') return isAddress(a);
@@ -458,7 +476,7 @@ function checkAddress(c, a) {
 }
 
 function showSend(c) {
-  const to = h('input', { class: 'inp mono', placeholder: { shbc: 'shb1…', btc: 'bc1…', ltc: 'ltc1…', doge: 'D…', bch: 'bitcoincash:q…', eth: '0x…', bnb: '0x…', pol: '0x…', usdc: '0x…', usdt: '0x…', usdcpol: '0x…', tron: 'T…', usdttrx: 'T…', sol: 'Solana address' }[c], spellcheck: 'false', autocapitalize: 'off' });
+  const to = h('input', { class: 'inp mono', placeholder: { shbc: 'shb1…', btc: 'bc1…', ltc: 'ltc1…', doge: 'D…', bch: 'bitcoincash:q…', eth: '0x…', bnb: '0x…', pol: '0x…', usdc: '0x…', usdt: '0x…', usdcpol: '0x…', base: '0x…', wshbc: '0x…', tron: 'T…', usdttrx: 'T…', sol: 'Solana address' }[c], spellcheck: 'false', autocapitalize: 'off' });
   const amt = h('input', { class: 'inp', placeholder: '0.00', inputmode: 'decimal' });
   const err = h('div', { class: 'err' });
   const review = h('button', { class: 'btn primary' }, 'Review');
@@ -1236,6 +1254,219 @@ function showKey(key) {
     h('p', { class: 'muted small' }, 'Amounts are whole numbers in each coin\'s smallest unit (satoshis; gwei for ETH/BNB/POL; lamports; sun; 6-decimal units for USDT/USDC). A new order answers with a deposit address and amount: send exactly that, and the order is listed once it confirms.')));
 }
 
+// ------------------------------------------------------------------ wSHBC: wrapped Shbeeb Coin on Base (WRAPPED.md)
+const BASE_CHAIN = { chainId: '0x2105', chainName: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  rpcUrls: ['https://mainnet.base.org'], blockExplorerUrls: ['https://basescan.org'] };
+// The local test stack (dev/bridge-dev.mjs) runs a stand-in for Base as chain 31337, so MetaMask never mixes its test
+// coins up with real Base.
+const baseChain = () => settings().network !== 'regtest' ? BASE_CHAIN
+  : { chainId: '0x7a69', chainName: 'Shbeeb local test (Base stand-in)', nativeCurrency: BASE_CHAIN.nativeCurrency, rpcUrls: [rpcUrls(settings().baseRpc)[0]] };
+const WSHBC_IMAGE = `${COIN_SITE}/wallet/wshbc.svg`;
+const bridgeApi = () => { const c = settings(); return c.bridgeApi || c.shbcApi.replace(/\/+$/, '') + '/api/b'; };
+const shbcExplorer = a => `${settings().shbcApi.replace(/\/+$/, '')}/address/${a}`;
+async function bridgeGet(p) {
+  const r = await fetch(bridgeApi() + p);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `bridge server ${r.status}`);
+  return j;
+}
+/** Bridge status, and the deposits/unwraps of the Base address wSHBC goes to (getting its deposit address). */
+async function refreshBridge() {
+  try { S.bridge = await bridgeGet('/info'); S.bridgeError = null; } catch (e) { S.bridgeError = e.message; }
+  const to = wrapTarget();
+  if (to && settings().contracts.wshbc) {
+    try { S.bridgeMine = await bridgeGet('/deposit/' + to); S.bridgeMineError = null; } catch (e) { S.bridgeMineError = e.message; }
+  }
+  if (S.view === 'wrap' || S.publicWrap) softRender();
+}
+/** Where wrapped coins go: an address the user picked (e.g. MetaMask), else this wallet's own Base address. */
+const wrapTarget = () => S.wrapTo || S.wallets?.base.address || null;
+const wshbcAddress = () => settings().contracts.wshbc || null;
+const confWait = n => (n >= 25 ? 'about an hour' : `about ${Math.max(2, n * 2)} minutes`);       // 2-minute SHBC blocks
+
+async function metaMask() {
+  const eth = globalThis.ethereum;
+  if (!eth) throw new Error('MetaMask was not found in this browser. Install it, or add the token by hand with the details shown.');
+  try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: baseChain().chainId }] }); }
+  catch (e) {
+    if (e.code === 4902 || e.data?.originalError?.code === 4902) await eth.request({ method: 'wallet_addEthereumChain', params: [baseChain()] });
+    else throw e;
+  }
+  return eth;
+}
+async function addToMetaMask() {
+  const address = wshbcAddress();
+  if (!address) throw new Error('wSHBC is not launched yet');
+  const eth = await metaMask();
+  const ok = await eth.request({ method: 'wallet_watchAsset', params: { type: 'ERC20', options: { address, symbol: 'wSHBC', decimals: 8, image: WSHBC_IMAGE } } });
+  toast(ok ? 'wSHBC added to MetaMask' : 'MetaMask did not add it');
+}
+async function useMetaMaskAddress() {
+  const eth = await metaMask();
+  const [a] = await eth.request({ method: 'eth_requestAccounts' });
+  if (!a) throw new Error('MetaMask gave no address');
+  S.wrapTo = a; S.bridgeMine = null;
+  await refreshBridge();
+}
+
+const DEPOSIT_STATUS = { confirming: 'Confirming', mint: 'Minting soon', minting: 'Minting', minted: 'Done',
+  'held-small': 'Held: below the minimum, returned by hand', 'held-large': 'Held: above the limit, the team mints it by hand',
+  'held-mint-failed': 'Held: the team is checking it' };
+const UNWRAP_STATUS = { pay: 'Paying soon', sending: 'Sent, confirming', paid: 'Done', 'held-address': 'Held: not a valid SHBC address, the team returns it',
+  'held-large': 'Held: above the automatic limit, the team pays it by hand', 'held-small': 'Held: below the fee' };
+
+function wrapView() {
+  const add = (el, ...kids) => el.append(...kids.flat().filter(k => k != null && k !== false));   // native append prints null
+  if (!S.bridgeAsked) { S.bridgeAsked = true; refreshBridge(); S.timers.push(setInterval(refreshBridge, 30_000)); }
+  const b = S.bridge, addr = wshbcAddress(), unlocked = !!S.wallets;
+  const net = settings().network, shbcNet = SHBC_NETS[net] || SHBC_NETS.main;
+  const sh = n => n == null ? '–' : fmtBase('shbc', n);
+  const wrap = h('div', { class: 'view' }, h('div', { class: 'head' }, h('h1', {}, 'Wrapped SHBC (wSHBC)'),
+    unlocked ? h('button', { class: 'btn', onclick: e => busy(e.target, async () => { await refreshBridge(); await refreshBalances(); }) }, 'Refresh')
+      : h('button', { class: 'btn', onclick: () => { S.publicWrap = false; render(); } }, 'Back')));
+  wrap.append(h('p', { class: 'muted' }, 'wSHBC is Shbeeb Coin as a token on Base, so it works in MetaMask and other Ethereum wallets and can be traded on Base exchanges. 1 wSHBC is always backed by 1 SHBC held by the bridge, and you can turn it back into SHBC at any time.'));
+
+  // ---- the token: contract address, network, Add to MetaMask
+  const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, k), h('span', {}, v));
+  wrap.append(card(h('h3', {}, 'Token details'),
+    addr ? kv('Contract address', h('span', { class: 'mono addr-inline' }, addr, ' ', h('button', { class: 'linkbtn', onclick: () => copy(addr, 'Contract address copied') }, 'Copy'),
+      ' ', h('a', { href: `https://basescan.org/token/${addr}`, target: '_blank', rel: 'noopener' }, 'BaseScan ↗')))
+      : kv('Contract address', h('b', {}, 'Not launched yet. It appears here once the contract is live.')),
+    kv('Network', settings().network === 'regtest' ? 'Local test chain standing in for Base (chain ID 31337)' : 'Base (chain ID 8453)'), kv('Symbol', 'wSHBC'), kv('Decimals', '8 (same as SHBC)'),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: !addr, onclick: e => busy(e.target, addToMetaMask) },
+      h('img', { src: 'data:image/svg+xml;utf8,' + encodeURIComponent(MM_FOX), width: 18, height: 18, alt: '', class: 'mm' }), ' Add wSHBC to MetaMask')),
+    h('p', { class: 'muted small' }, 'The button adds the Base network to MetaMask if it is missing, then the token. Other wallets: add a custom token on Base with the contract address above.')));
+
+  // ---- the backing, read live from both chains by the bridge
+  if (b) {
+    const held = BigInt(b.reserve.total), out = BigInt(b.supply) + BigInt(b.reserve.owed), ok = held >= out;
+    wrap.append(card(h('h3', {}, 'Backing'),
+      kv('wSHBC in circulation', `${sh(b.supply)} wSHBC`),
+      kv('SHBC held by the bridge', h('span', {}, `${sh(b.reserve.total)} SHBC (`,
+        h('a', { href: shbcExplorer(b.hotAddress), target: '_blank', rel: 'noopener' }, `hot ${sh(b.reserve.hot)}`),
+        b.coldAddress ? [' + ', h('a', { href: shbcExplorer(b.coldAddress), target: '_blank', rel: 'noopener' }, `cold ${sh(b.reserve.cold)}`)] : null, ')')),
+      BigInt(b.reserve.owed) > 0n ? kv('Being paid out', `${sh(b.reserve.owed)} SHBC`) : null,
+      h('p', { class: ok ? 'ok-text' : 'warn-text' }, ok ? 'Fully backed.' : 'Not fully backed right now: wrapping and unwrapping are paused until the team fixes it.'),
+      b.paused ? h('p', { class: 'warn-text' }, 'Wrapping and unwrapping are paused. Holding and sending wSHBC still work.') : null,
+      h('p', { class: 'muted small' }, 'The cold address needs 2 of 3 keys to move coins. Big amounts are kept there; the hot wallet pays unwraps.')));
+  } else if (S.bridgeError && addr) wrap.append(card(h('p', { class: 'err' }, `Could not reach the bridge: ${S.bridgeError}`)));
+
+  // ---- wrap
+  const to = wrapTarget();
+  const mine = S.bridgeMine && S.bridgeMine.evm?.toLowerCase() === to?.toLowerCase() ? S.bridgeMine : null;
+  const fee = b ? BigInt(b.wrapFee) : null, min = b ? BigInt(b.minWrap) : null, max = b ? BigInt(b.maxWrap) : null;
+  const wrapCard = card(h('h3', {}, 'Wrap: SHBC → wSHBC'));
+  const toInp = h('input', { class: 'inp mono', placeholder: '0x… Base address (MetaMask)', value: S.wrapTo || '', spellcheck: 'false', autocapitalize: 'off' });
+  add(wrapCard, h('label', {}, 'wSHBC goes to'),
+    unlocked && !S.wrapTo ? h('p', {}, 'Your Base address in this wallet ', h('span', { class: 'mono' }, S.wallets.base.address), '.') : null,
+    h('div', { class: 'row' }, toInp,
+      h('button', { class: 'btn', onclick: e => busy(e.target, async () => {
+        const v = toInp.value.trim();
+        if (v && !isAddress(v)) throw new Error('That is not a Base (0x…) address');
+        S.wrapTo = v || null; S.bridgeMine = null; await refreshBridge();
+      }) }, unlocked ? 'Use this address' : 'Show my deposit address'),
+      h('button', { class: 'btn', onclick: e => busy(e.target, useMetaMaskAddress) }, 'Use MetaMask'),
+      unlocked && S.wrapTo ? h('button', { class: 'linkbtn', onclick: () => { S.wrapTo = null; S.bridgeMine = null; refreshBridge(); render(); } }, 'Use this wallet') : null));
+  if (!addr) add(wrapCard, h('p', { class: 'muted' }, 'Deposit addresses appear here once wSHBC is launched.'));
+  else if (to && mine?.deposit) {
+    const depAddr = mine.deposit;
+    const qr = h('div', { class: 'qr small-qr' });
+    QRCode.toString(depAddr, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }).then(svg => { qr.innerHTML = svg; });
+    add(wrapCard, h('div', { class: 'receive' }, qr, h('div', {},
+      h('label', {}, 'Your SHBC deposit address'), h('div', { class: 'addr' }, depAddr),
+      h('p', { class: 'muted small' }, `Any SHBC sent here becomes wSHBC at ${to.slice(0, 6)}…${to.slice(-4)} after ${b?.wrapConf ?? 30} confirmations (${confWait(b?.wrapConf ?? 30)}). This address is yours for good: use it again any time.`),
+      b ? h('p', { class: 'muted small' }, `Fee ${sh(fee)} SHBC per deposit (pays the Base network fee). Minimum ${sh(min)}, maximum ${sh(max)} SHBC per deposit.`) : null,
+      h('button', { class: 'btn', onclick: () => copy(depAddr, 'Deposit address copied') }, 'Copy address'))));
+    if (unlocked) {
+      const amt = h('input', { class: 'inp', placeholder: 'Amount of SHBC', inputmode: 'decimal' });
+      const note = h('div', { class: 'muted small' });
+      amt.oninput = () => { try { const v = toBase('shbc', amt.value); note.textContent = fee != null && v > fee ? `You get ${fmtBase('shbc', v - fee)} wSHBC.` : ''; } catch { note.textContent = ''; } };
+      const go = h('button', { class: 'btn primary' }, 'Wrap from this wallet');
+      go.onclick = () => busy(go, async () => {
+        const v = toBase('shbc', amt.value);
+        if (min != null && v < min) throw new Error(`The minimum is ${sh(min)} SHBC`);
+        if (max != null && v > max) throw new Error(`The maximum per deposit is ${sh(max)} SHBC`);
+        if (S.balances.shbc != null && v > S.balances.shbc) throw new Error('That is more SHBC than you have');
+        if (!confirm(`Send ${fmtBase('shbc', v)} SHBC to the bridge? You get ${fmtBase('shbc', v - (fee ?? 0n))} wSHBC on Base in ${confWait(b?.wrapConf ?? 30)}.`)) return;
+        const t = await S.wallets.shbc.send(depAddr, v);
+        toast(`Sent. Transaction ${t.txid.slice(0, 16)}…`);
+        amt.value = ''; setTimeout(() => { refreshBalances(); refreshBridge(); }, 4000);
+      });
+      add(wrapCard, h('label', {}, `Wrap from this wallet (you have ${S.balances.shbc != null ? fmtBase('shbc', S.balances.shbc) : '…'} SHBC)`), h('div', { class: 'row' }, amt, go), note);
+    }
+    if (mine.deposits?.length) add(wrapCard, h('h4', {}, 'Your wraps'), h('table', { class: 'tbl' }, h('tr', {}, h('th', {}, 'SHBC'), h('th', {}, 'Status'), h('th', {}, '')),
+      mine.deposits.slice(0, 20).map(d => h('tr', {}, h('td', {}, fmtBase('shbc', d.amount)),
+        h('td', {}, d.status === 'confirming' ? `Confirming (${Math.max(0, d.confs)}/${b?.wrapConf ?? 30})` : DEPOSIT_STATUS[d.status] || d.status, d.wait ? h('div', { class: 'muted small' }, d.wait) : null),
+        h('td', {}, d.mintTx ? h('a', { href: `https://basescan.org/tx/${d.mintTx}`, target: '_blank', rel: 'noopener' }, 'Base tx ↗') : '')))));
+  } else if (S.bridgeMineError) add(wrapCard, h('p', { class: 'err' }, S.bridgeMineError));
+  else if (to) add(wrapCard, h('p', { class: 'muted' }, 'Loading your deposit address…'));
+  wrap.append(wrapCard);
+
+  // ---- unwrap
+  const ufee = b ? BigInt(b.unwrapFee) : null, umin = b ? BigInt(b.minUnwrap) : null, umax = b ? BigInt(b.maxAutoUnwrap) : null;
+  const uamt = h('input', { class: 'inp', placeholder: 'Amount of wSHBC', inputmode: 'decimal' });
+  const uto = h('input', { class: 'inp mono', placeholder: 'shb1… Shbeeb Coin address', value: unlocked ? S.wallets.shbc.account.address : '', spellcheck: 'false', autocapitalize: 'off' });
+  const unote = h('div', { class: 'muted small' });
+  uamt.oninput = () => { try { const v = toBase('wshbc', uamt.value); unote.textContent = ufee != null && v > ufee ? `You get ${fmtBase('shbc', v - ufee)} SHBC.` : ''; } catch { unote.textContent = ''; } };
+  const doUnwrap = async useMM => {
+    const v = toBase('wshbc', uamt.value), dest = uto.value.trim();
+    if (!validAddress(dest, shbcNet)) throw new Error('That is not a valid Shbeeb Coin address');
+    if (umin != null && v < umin) throw new Error(`The minimum is ${sh(umin)} wSHBC`);
+    let signer;
+    if (useMM) signer = await new BrowserProvider(await metaMask()).getSigner();
+    else {
+      if (S.balances.wshbc != null && v > S.balances.wshbc) throw new Error('That is more wSHBC than you have');
+      if (S.balances.base === 0n) throw new Error('Unwrapping needs a little ETH on Base for the network fee, and you have none');
+      signer = S.wallets.wshbc.signer;
+    }
+    if (umax != null && v > umax && !confirm(`Unwraps above ${sh(umax)} wSHBC are paid by hand by the team (can take a day). Continue?`)) return;
+    if (!confirm(`Unwrap ${fmtBase('wshbc', v)} wSHBC? It is burned now, and ${fmtBase('shbc', v - (ufee ?? 0n))} SHBC is sent to ${dest} in a few minutes.`)) return;
+    const c = new Contract(addr, WSHBC_ABI, signer);
+    const tx = await c.unwrap(v, dest);
+    toast(`Unwrap sent. Base transaction ${tx.hash.slice(0, 14)}…`);
+    uamt.value = '';
+    await tx.wait(1).catch(() => {});
+    setTimeout(() => { refreshBalances(); refreshBridge(); }, 3000);
+  };
+  const ubtn = h('button', { class: 'btn primary', disabled: !addr || !unlocked }, 'Unwrap from this wallet');
+  ubtn.onclick = () => busy(ubtn, () => doUnwrap(false));
+  const umm = h('button', { class: 'btn', disabled: !addr }, 'Unwrap with MetaMask');
+  umm.onclick = () => busy(umm, () => doUnwrap(true));
+  wrap.append(card(h('h3', {}, 'Unwrap: wSHBC → SHBC'),
+    unlocked ? h('p', { class: 'muted small' }, `You have ${S.balances.wshbc != null ? fmtBase('wshbc', S.balances.wshbc) : '…'} wSHBC and ${S.balances.base != null ? fmtBase('base', S.balances.base, 6) : '…'} ETH on Base (for the fee).`) : null,
+    h('label', {}, 'Amount'), uamt, unote, h('label', {}, 'Send the SHBC to'), uto,
+    b ? h('p', { class: 'muted small' }, `Fee ${sh(ufee)} SHBC per unwrap (pays the SHBC network fee), minimum ${sh(umin)} wSHBC. You also pay a small Base network fee in ETH (usually under one cent).`) : null,
+    h('div', { class: 'row' }, ubtn, umm),
+    mine?.unwraps?.length ? [h('h4', {}, 'Your unwraps'), h('table', { class: 'tbl' }, h('tr', {}, h('th', {}, 'wSHBC'), h('th', {}, 'To'), h('th', {}, 'Status')),
+      mine.unwraps.slice(0, 20).map(u => h('tr', {}, h('td', {}, fmtBase('wshbc', u.amount)), h('td', { class: 'mono' }, `${u.addr.slice(0, 10)}…`),
+        h('td', {}, UNWRAP_STATUS[u.status] || u.status, u.txid ? [' ', h('a', { href: `${settings().shbcApi.replace(/\/+$/, '')}/tx/${u.txid}`, target: '_blank', rel: 'noopener' }, 'SHBC tx ↗')] : null))))] : null));
+
+  // ---- how to
+  wrap.append(card(h('h3', {}, 'How to wrap and unwrap'),
+    h('h4', {}, 'Wrap SHBC into wSHBC'),
+    h('ol', {},
+      h('li', {}, 'Pick where the wSHBC should go: this wallet\u2019s Base address, or your MetaMask address (press “Use MetaMask”).'),
+      h('li', {}, 'You get your own SHBC deposit address. Send SHBC to it, from this wallet (“Wrap from this wallet”) or from any SHBC wallet or node.'),
+      h('li', {}, `After ${b?.wrapConf ?? 30} SHBC confirmations (${confWait(b?.wrapConf ?? 30)}) the bridge sends wSHBC to your Base address: the amount minus the ${fee != null ? sh(fee) : ''} SHBC fee.`),
+      h('li', {}, 'Press “Add wSHBC to MetaMask” to see it there.')),
+    h('h4', {}, 'Unwrap wSHBC back into SHBC'),
+    h('ol', {},
+      h('li', {}, 'You need a little ETH on Base for the network fee (a few cents covers many unwraps).'),
+      h('li', {}, 'Enter the amount and your SHBC address, then press “Unwrap from this wallet” or “Unwrap with MetaMask”. The wSHBC is burned right away.'),
+      h('li', {}, `About a minute later the bridge sends the SHBC (minus the ${ufee != null ? sh(ufee) : ''} SHBC fee) to your address.`)),
+    h('p', { class: 'muted small' }, 'Without this page: on BaseScan, open the contract, Write Contract, “unwrap”, and enter the amount in units (1 wSHBC = 100000000) and your SHBC address.'),
+    h('h4', {}, 'What to know'),
+    h('ul', {},
+      h('li', {}, 'wSHBC is custodial: the SHBC behind it is held by the bridge, run by the Shbeeb team. The backing above is read live from both chains, and the bridge pauses itself if it ever doesn\u2019t add up.'),
+      h('li', {}, 'Only send SHBC to your deposit address, and only send wSHBC on the Base network.'),
+      h('li', {}, 'Big wraps and unwraps are handled by hand by the team, which can take up to a day.'))));
+  return wrap;
+}
+function wrapLink() {
+  return h('button', { class: 'link', onclick: () => { S.publicWrap = true; render(); } }, 'Wrapped SHBC (wSHBC): contract address, MetaMask, how to wrap');
+}
+const MM_FOX = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#E2761B" d="M29 3 17.6 11.4l2.1-5z"/><path fill="#E4761B" d="m3 3 11.3 8.5-2-5zM24.9 22.4l-3 4.6 6.5 1.8 1.9-6.3zM1.7 22.5l1.8 6.3L10 27l-3-4.6z"/><path fill="#E4761B" d="m9.6 14.6-1.8 2.7 6.4.3-.2-6.9zM22.4 14.6l-4.5-4-.1 7 6.4-.3zM10 27l3.9-1.9-3.4-2.6zM18.1 25.1 22 27l-.5-4.5z"/><path fill="#F6851B" d="m22 27-3.9-1.9.3 2.5v1.1zM10 27l3.6 1.7v-1.1l.3-2.5z"/><path fill="#763D16" d="m13.6 20.9-3.2-1 2.3-1zM18.4 20.9l.9-2 2.3 1z"/><path fill="#CD6116" d="m10 27 .6-4.6-3.6.1zM21.4 22.4l.6 4.6 3-4.5zM24.2 17.3l-6.4.3.6 3.3.9-2 2.3 1zM10.4 19.9l2.3-1 .9 2 .6-3.3-6.4-.3z"/><path fill="#E4751F" d="m7.8 17.3 2.7 5.3-.1-2.7zM21.6 19.9l-.1 2.7 2.7-5.3zM14.2 17.6l-.6 3.3.7 3.9.2-5.2zM17.8 17.6l-.4 2 .2 5.2.8-3.9z"/></svg>';
+
 function settingsView() {
   const cfg = settings();
   const field = (key, label, help) => {
@@ -1247,7 +1478,8 @@ function settingsView() {
     field('btcApi', 'Bitcoin server', 'An Esplora API such as mempool.space/api.'),
     field('ltcApi', 'Litecoin server', 'An Esplora API such as litecoinspace.org/api.'),
     field('ethRpc', 'Ethereum RPC'), field('polRpc', 'Polygon RPC'), field('bnbRpc', 'BNB Smart Chain RPC'),
-    field('solRpc', 'Solana RPC'),
+    field('solRpc', 'Solana RPC'), field('baseRpc', 'Base RPC'),
+    field('contracts.wshbc', 'wSHBC token contract on Base'), field('bridgeApi', 'wSHBC bridge server', 'Blank: the Shbeeb Coin server\u2019s /api/b.'),
     field('contracts.eth', 'ShbeebSwap contract on Ethereum'), field('contracts.bnb', 'ShbeebSwap contract on BNB Smart Chain'),
     field('contracts.pol', 'ShbeebSwap contract on Polygon'),
     field('contracts.usdcpol', 'ShbeebTokenSwap contract on Polygon (USDC swaps)'), field('contracts.usdc', 'ShbeebTokenSwap contract on Ethereum (USDC swaps)'),
