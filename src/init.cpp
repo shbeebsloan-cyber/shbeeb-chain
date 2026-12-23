@@ -54,6 +54,7 @@
 #include <netgroup.h>
 #include <node/blockmanager_args.h>
 #include <node/blockstorage.h>
+#include <node/blobs.h>
 #include <node/caches.h>
 #include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
@@ -551,6 +552,8 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-shutdownnotify=<cmd>", "Execute command immediately before beginning shutdown. The need for shutdown may be urgent, so be careful not to delay it long (if the command doesn't require interaction with the server, consider having it fork into the background).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #endif
     argsman.AddArg("-trainingkeepnew=<n>", "Keep training files added in the last <n> seconds even if nothing needs them (default: 10800)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-trainingmaxmb=<n>", strprintf("Keep at most <n> MiB of training files (checkpoints, training text) on disk; past it, downloads wait (except files this node's own trainer asks for) and files that checking doesn't need right now are deleted. 0 = no cap (default: %d)", node::BLOB_MAX_MB_DEFAULT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-trainingminfreemb=<n>", strprintf("Download training files only while the disk keeps at least <n> MiB free; below it, files that checking doesn't need right now are deleted (default: %d)", node::BLOB_MIN_FREE_MB_DEFAULT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-trainingservemb=<n>", "Upload at most <n> MiB of training files (checkpoints, training text) to peers per day, all peers together; 0 = no limit (default: 0)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-txindex", strprintf("Maintain a full transaction index, used by the getrawtransaction rpc call (default: %u)", DEFAULT_TXINDEX), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-txospenderindex", strprintf("Maintain a transaction output spender index, used by the gettxspendingprevout rpc call (default: %u)", DEFAULT_TXOSPENDERINDEX), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);

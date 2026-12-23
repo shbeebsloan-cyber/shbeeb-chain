@@ -7,6 +7,8 @@
 > **[v0.2.8](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.8) is mandatory: update before block 18,600 (around 31 December 2026).**
 > It returns round 204's deposits at that block and keeps trainers from missing their checks.
 > Nodes on older versions will fall off the network at block 18,600. Pool miners don't need to do anything.
+>
+> [v0.2.9](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.9) (optional, includes v0.2.8) keeps training files from filling your disk.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).

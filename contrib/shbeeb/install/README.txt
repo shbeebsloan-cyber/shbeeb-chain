@@ -13,5 +13,9 @@ Remove the background service with --uninstall / -Uninstall; your wallet and blo
 
 Trainer: trainer/shbeeb_trainer.py earns SHBC by training the network's shared AI model (proof of training).
 The node downloads the training text and models from other nodes by itself; no server or open port needed.
+Training files can take tens of GB. The node stops downloading them while the disk has less than 10 GB free
+(trainingminfreemb=10240). To cap them at a size of your own, add a line such as  trainingmaxmb=20000  (MiB) at
+the end of shbeeb.conf and restart the node.
+`shbeeb-cli listtrainingfiles` shows their disk use and why downloads are waiting, if they are.
 GPU miner engines: NVIDIA (CuPy + cuBLAS), any OpenCL GPU (AMD, Intel, Apple), or PyTorch.
 More: SHBEEB.md in the source.

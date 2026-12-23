@@ -61,6 +61,20 @@ static constexpr uint32_t BLOB_LATER{0x20000000u};
 static constexpr std::chrono::seconds BLOB_LATER_DELAY{600};
 /** Downloads buffer in memory; don't start new ones beyond this many bytes moving or part-way (at least one runs). */
 static constexpr uint64_t BLOB_MAX_DOWNLOADING{256ull * 1024 * 1024};
+/** -trainingminfreemb default: training downloads stop while the disk has less than this free (a full disk stops
+ *  the whole node, and every other program on the machine). */
+static constexpr int64_t BLOB_MIN_FREE_MB_DEFAULT{10 * 1024};
+/** -trainingmaxmb default: no cap of its own beyond the free-space floor. */
+static constexpr int64_t BLOB_MAX_MB_DEFAULT{0};
+
+/** The store's disk use and limits (listtrainingfiles). */
+struct BlobDisk {
+    uint64_t bytes{0};    // training files on disk
+    uint64_t max{0};      // -trainingmaxmb in bytes (0 = no cap)
+    uint64_t free{0};     // free space on the disk that holds them
+    uint64_t min_free{0}; // -trainingminfreemb in bytes
+    std::string paused;   // why downloads are held, or empty
+};
 
 struct BlobStatus {
     uint256 hash;
@@ -109,6 +123,7 @@ public:
                                                                          bool outside = false, uint64_t group = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     std::vector<BlobStatus> Status() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    BlobDisk Disk() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     size_t PeerCount() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
 private:
@@ -144,6 +159,13 @@ private:
     /** m_wanted from m_wanted_raw: piece indexes we have expanded into their pieces; then start downloads. */
     void Refresh() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Free bytes on the store's disk (looked up at most every few seconds; unknown counts as plenty). */
+    uint64_t FreeSpace() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Whether a new download of n bytes may start (reserved: bytes of downloads already moving). Our trainer's own
+     *  needs (urgent) may pass -trainingmaxmb, never the free-space floor. Otherwise notes why and warns. */
+    bool RoomFor(uint64_t n, bool urgent) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void Hold(const std::string& why) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    bool OverLimits() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
 
     const fs::path m_dir;
     mutable Mutex m_mutex;
@@ -160,6 +182,14 @@ private:
     std::chrono::steady_clock::time_point m_day_start GUARDED_BY(m_mutex){};
     uint64_t m_day_bytes GUARDED_BY(m_mutex){0};
     std::chrono::steady_clock::time_point m_last_prune GUARDED_BY(m_mutex){};
+    uint64_t m_max_bytes{0};                                       // -trainingmaxmb in bytes (0 = no cap)
+    uint64_t m_min_free{0};                                        // -trainingminfreemb in bytes
+    uint64_t m_disk_bytes GUARDED_BY(m_mutex){0};                  // training files on disk (recounted at every prune)
+    uint64_t m_free_cache GUARDED_BY(m_mutex){0};
+    std::chrono::steady_clock::time_point m_free_at GUARDED_BY(m_mutex){};
+    std::string m_paused GUARDED_BY(m_mutex);                      // why a download was last held back
+    std::chrono::steady_clock::time_point m_paused_at GUARDED_BY(m_mutex){};
+    std::chrono::steady_clock::time_point m_warned GUARDED_BY(m_mutex){};
 };
 
 /** The node's file store (<datadir>/trainingfiles). */

@@ -8,11 +8,13 @@
 #include <crypto/common.h>
 #include <crypto/sha256.h>
 #include <logging.h>
+#include <tinyformat.h>
 #include <util/strencodings.h>
 
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <tuple>
 
 namespace node {
@@ -42,8 +44,76 @@ BlobManager::BlobManager(fs::path dir) : m_dir{std::move(dir)}
     // node on a metered connection (e.g. a cloud server) has a bounded upload bill.
     m_daily_limit = uint64_t(std::max<int64_t>(0, gArgs.GetIntArg("-trainingservemb", 0))) * 1024 * 1024;
     m_keep_new = std::chrono::seconds{std::max<int64_t>(0, gArgs.GetIntArg("-trainingkeepnew", std::chrono::seconds{KEEP_NEW}.count()))};
+    // -trainingmaxmb / -trainingminfreemb: training files never fill the disk. Past either limit, downloads wait and
+    // files the network doesn't need for checking right now (kept only to serve, or no longer needed) are deleted.
+    m_max_bytes = uint64_t(std::max<int64_t>(0, gArgs.GetIntArg("-trainingmaxmb", BLOB_MAX_MB_DEFAULT))) * 1024 * 1024;
+    m_min_free = uint64_t(std::max<int64_t>(0, gArgs.GetIntArg("-trainingminfreemb", BLOB_MIN_FREE_MB_DEFAULT))) * 1024 * 1024;
     std::error_code ec;
     fs::create_directories(m_dir, ec);
+    uint64_t total = 0;
+    for (const auto& ent : fs::directory_iterator(m_dir, ec)) {
+        std::error_code ec2;
+        const auto n = fs::file_size(ent.path(), ec2);
+        if (!ec2) total += n;
+    }
+    LOCK(m_mutex);
+    m_disk_bytes = total;
+}
+
+static std::string Gb(uint64_t n) { return n < 1000000000 ? strprintf("%.0f MB", n / 1e6) : strprintf("%.1f GB", n / 1e9); }
+
+uint64_t BlobManager::FreeSpace()
+{
+    const auto now = Clock::now();
+    if (m_free_at == Clock::time_point{} || now - m_free_at > std::chrono::seconds{5}) {
+        std::error_code ec;
+        const auto sp = fs::space(m_dir, ec);
+        m_free_cache = ec ? std::numeric_limits<uint64_t>::max() : uint64_t(sp.available);
+        m_free_at = now;
+    }
+    return m_free_cache;
+}
+
+bool BlobManager::OverLimits()
+{
+    return (m_max_bytes && m_disk_bytes > m_max_bytes) || FreeSpace() < m_min_free;
+}
+
+void BlobManager::Hold(const std::string& why)
+{
+    const auto now = Clock::now();
+    m_paused = why;
+    m_paused_at = now;
+    if (m_warned == Clock::time_point{} || now - m_warned > std::chrono::minutes{10}) {
+        m_warned = now;
+        LogWarning("training files: downloads wait: %s\n", why);
+    }
+}
+
+bool BlobManager::RoomFor(uint64_t n, bool urgent)
+{
+    const uint64_t free = FreeSpace();
+    if (free < m_min_free || free - m_min_free < n) {
+        Hold(strprintf("the disk has %s free and training files leave at least %s free (-trainingminfreemb)", Gb(free), Gb(m_min_free)));
+        return false;
+    }
+    if (m_max_bytes && !urgent && m_disk_bytes + n > m_max_bytes) {
+        Hold(strprintf("training files use %s of the %s allowed (-trainingmaxmb)", Gb(m_disk_bytes), Gb(m_max_bytes)));
+        return false;
+    }
+    return true;
+}
+
+BlobDisk BlobManager::Disk()
+{
+    LOCK(m_mutex);
+    BlobDisk d;
+    d.bytes = m_disk_bytes;
+    d.max = m_max_bytes;
+    d.free = FreeSpace();
+    d.min_free = m_min_free;
+    if (m_paused_at != Clock::time_point{} && Clock::now() - m_paused_at < std::chrono::minutes{2}) d.paused = m_paused;
+    return d;
 }
 
 bool BlobManager::Have(const uint256& h) const
@@ -87,11 +157,16 @@ std::optional<uint256> BlobManager::Import(const fs::path& src, std::string& err
         return std::nullopt;
     }
     const uint256 h = BlobHash(data.data(), data.size());
-    if (!Have(h) && !WriteAtomic(PathOf(h), data)) {
+    const bool had = Have(h);
+    if (!had && !WriteAtomic(PathOf(h), data)) {
         err = "cannot write to " + fs::PathToString(m_dir);
         return std::nullopt;
     }
     LOCK(m_mutex);
+    if (!had) {
+        m_disk_bytes += data.size();
+        m_free_cache -= std::min<uint64_t>(m_free_cache, data.size());
+    }
     m_downloads.erase(h);
     m_own.try_emplace(h);
     return h;
@@ -101,23 +176,67 @@ void BlobManager::Prune(const std::map<uint256, uint32_t>& wanted)
 {
     std::error_code ec;
     const auto now = fs::file_time_type::clock::now();
+    struct Spare {
+        bool needed; // kept only to serve to others (BLOB_KEEP_ONLY): deleted after the files nobody needs
+        fs::file_time_type at;
+        fs::path path;
+        uint64_t size;
+        uint256 h;
+    };
+    std::vector<Spare> spare; // what may go to get back within -trainingmaxmb / -trainingminfreemb
+    uint64_t total = 0;
     for (const auto& ent : fs::directory_iterator(m_dir, ec)) {
         const std::string name = fs::PathToString(ent.path().filename());
         const bool tmp = name.size() == 68 && name.ends_with(".tmp");
-        if (name.size() != 64 && !tmp) continue;
-        if (!tmp) {
-            auto h = uint256::FromHex(name);
-            if (!h || wanted.count(*h)) continue;
-        }
         std::error_code ec2;
-        const auto age = now - fs::last_write_time(ent.path(), ec2);
-        if (ec2 || age < m_keep_new) continue;
-        fs::remove(ent.path(), ec2);
-        if (!tmp) {
-            if (auto h = uint256::FromHex(name)) m_own.erase(*h);
+        const uint64_t size = fs::file_size(ent.path(), ec2);
+        const uint64_t counted = ec2 ? 0 : size;
+        if (name.size() != 64 && !tmp) {
+            total += counted;
+            continue;
         }
-        if (!ec2) LogDebug(BCLog::NET, "training files: removed %s (no longer needed)\n", name);
+        const auto h = tmp ? std::nullopt : uint256::FromHex(name);
+        if (!tmp && !h) {
+            total += counted;
+            continue;
+        }
+        const auto at = fs::last_write_time(ent.path(), ec2);
+        const bool own = h && m_own.count(*h);
+        if (h) {
+            if (auto w = wanted.find(*h); w != wanted.end()) {
+                total += counted;
+                if ((w->second & BLOB_KEEP_ONLY) && !own && !ec2) spare.push_back({true, at, ent.path(), counted, *h});
+                continue;
+            }
+        }
+        if (ec2 || now - at < m_keep_new) {
+            total += counted;
+            if (h && !own && !ec2) spare.push_back({false, at, ent.path(), counted, *h}); // an import may still be writing a .tmp
+            continue;
+        }
+        fs::remove(ent.path(), ec2);
+        if (ec2) {
+            total += counted;
+            continue;
+        }
+        if (h) m_own.erase(*h);
+        LogDebug(BCLog::NET, "training files: removed %s (no longer needed)\n", name);
     }
+    m_disk_bytes = total;
+    if (!OverLimits()) return;
+    std::sort(spare.begin(), spare.end(), [](const Spare& x, const Spare& y) { return std::tie(x.needed, x.at) < std::tie(y.needed, y.at); });
+    size_t n = 0;
+    uint64_t freed = 0;
+    for (const Spare& f : spare) {
+        if (!OverLimits()) break;
+        std::error_code ec2;
+        if (!fs::remove(f.path, ec2) || ec2) continue;
+        m_disk_bytes -= std::min(m_disk_bytes, f.size);
+        if (m_free_cache != std::numeric_limits<uint64_t>::max()) m_free_cache += f.size;
+        ++n;
+        freed += f.size;
+    }
+    if (n) LogInfo("training files: removed %u files (%s) that checking doesn't need now, to stay within the disk limits\n", n, Gb(freed));
 }
 
 void BlobManager::Update(const std::map<uint256, uint32_t>& wanted)
@@ -203,7 +322,9 @@ void BlobManager::Refresh()
         d.later = later.count(h) > 0;
         ++n;
     }
-    if (Clock::now() - m_last_prune > std::min<Clock::duration>(PRUNE_EVERY, m_keep_new)) {
+    // over a disk limit: prune every minute until back within it
+    const Clock::duration every = OverLimits() ? Clock::duration{std::chrono::minutes{1}} : std::min<Clock::duration>(PRUNE_EVERY, m_keep_new);
+    if (Clock::now() - m_last_prune > every) {
         m_last_prune = Clock::now();
         Prune(wanted);
     }
@@ -294,6 +415,7 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
             const int share = d.later && !d.urgent ? 2 : 1;
             if (inflight >= (d.urgent ? BLOB_MAX_INFLIGHT * 2 : BLOB_MAX_INFLIGHT / share)) continue;
             if (memory > 0 && memory + d.size > BLOB_MAX_DOWNLOADING / share) continue;
+            if (!RoomFor(memory + d.size, d.urgent)) continue; // never fill the disk (what's moving is already counted)
         }
         const auto key = [](const Download& x) { return std::tuple{!x.urgent, x.buf.empty(), x.later, x.misses}; };
         if (!best || key(d) < key(*best)) {
@@ -331,10 +453,17 @@ void BlobManager::OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32
         Reset(d, true);
         return;
     }
+    if (FreeSpace() < m_min_free / 2 + total) { // the disk filled from elsewhere while this file was on its way
+        Hold(strprintf("the disk has %s free, too little to keep a %s file", Gb(FreeSpace()), Gb(total)));
+        Reset(d, false);
+        return;
+    }
     if (!WriteAtomic(PathOf(h), d.buf)) {
         Reset(d, false);
         return;
     }
+    m_disk_bytes += total;
+    m_free_cache -= std::min<uint64_t>(m_free_cache, total);
     LogInfo("training files: got %s (%u bytes) from peer=%d\n", h.GetHex(), total, peer);
     m_downloads.erase(it);
     Refresh(); // start downloads that waited for memory, and if this was a piece index, its pieces

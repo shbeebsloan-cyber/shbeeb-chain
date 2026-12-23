@@ -1055,6 +1055,13 @@ static RPCMethod listtrainingfiles()
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR, "dir", "folder"},
             {RPCResult::Type::NUM, "peers", "connected peers that share files"},
+            {RPCResult::Type::OBJ, "disk", "training files on disk and the limits on them", {
+                {RPCResult::Type::NUM, "bytes", "training files on disk"},
+                {RPCResult::Type::NUM, "max_bytes", "-trainingmaxmb (0 = no cap)"},
+                {RPCResult::Type::NUM, "free_bytes", "free space on that disk"},
+                {RPCResult::Type::NUM, "min_free_bytes", "-trainingminfreemb"},
+                {RPCResult::Type::STR, "paused", "why downloads are waiting, or empty"},
+            }},
             {RPCResult::Type::ARR, "files", "", {{RPCResult::Type::OBJ, "", "", {
                 {RPCResult::Type::STR_HEX, "hash", "SHA256"},
                 {RPCResult::Type::NUM, "size", "bytes"},
@@ -1073,6 +1080,14 @@ static RPCMethod listtrainingfiles()
     UniValue out(UniValue::VOBJ), files(UniValue::VARR);
     out.pushKV("dir", fs::PathToString(b.Dir()));
     out.pushKV("peers", uint64_t(b.PeerCount()));
+    const node::BlobDisk dk = b.Disk();
+    UniValue disk(UniValue::VOBJ);
+    disk.pushKV("bytes", dk.bytes);
+    disk.pushKV("max_bytes", dk.max);
+    disk.pushKV("free_bytes", dk.free);
+    disk.pushKV("min_free_bytes", dk.min_free);
+    disk.pushKV("paused", dk.paused);
+    out.pushKV("disk", std::move(disk));
     for (const auto& s : b.Status()) {
         UniValue o(UniValue::VOBJ);
         o.pushKV("hash", s.hash.GetHex());
