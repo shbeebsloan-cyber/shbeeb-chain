@@ -146,6 +146,8 @@ public:
         std::optional<int> training_fallback_height{}; // -testactivationheight=trainingfallback@N
         std::optional<int> training_experts_height{};  // -testactivationheight=trainingexperts@N
         std::optional<int> training_deposit_protection_height{};
+        std::optional<int> training_restitution_height{}; // -testactivationheight=trainingrestitution@N
+        std::optional<int> training_restitution_round{};  // -testactivationheight=trainingrestitutionround@R
         std::optional<int> training_compress_height{}; // -testactivationheight=trainingcompress@N
         std::optional<int> training_transformer_height{}; // -testactivationheight=trainingtransformer@N
         std::optional<int> training_tokt2_height{}; // -testactivationheight=trainingtokt2@N

@@ -52,6 +52,10 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
             options.training_experts_height = *height;
         } else if (deployment_name == "trainingdeposit") {
             options.training_deposit_protection_height = *height;
+        } else if (deployment_name == "trainingrestitution") {
+            options.training_restitution_height = *height;
+        } else if (deployment_name == "trainingrestitutionround") {
+            options.training_restitution_round = *height;
         } else if (deployment_name == "trainingcompress") {
             options.training_compress_height = *height;
         } else if (deployment_name == "trainingtransformer") {

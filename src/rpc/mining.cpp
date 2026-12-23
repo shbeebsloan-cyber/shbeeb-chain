@@ -806,6 +806,10 @@ static RPCMethod gettraininginfo()
     if (p.training_deposit_protection_height < std::numeric_limits<int>::max()) {
         rule.pushKV("deposit_protection_height", p.training_deposit_protection_height);
     }
+    if (p.training_restitution_height < std::numeric_limits<int>::max() && p.training_restitution_round >= 0) {
+        rule.pushKV("restitution_height", p.training_restitution_height);
+        rule.pushKV("restitution_round", p.training_restitution_round);
+    }
     if (p.training_compress_height < std::numeric_limits<int>::max()) {
         rule.pushKV("compress_height", p.training_compress_height);
         rule.pushKV("compress_phase", p.training_compress_phase);

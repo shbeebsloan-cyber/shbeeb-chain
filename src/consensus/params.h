@@ -158,6 +158,11 @@ struct Params {
     int training_compress_phase{8};
     // First commit round whose deposit survives an ordinary incorrect FAIL. Rewards are unchanged.
     int training_deposit_protection_height{std::numeric_limits<int>::max()};
+    /** One-off restitution (v0.2.8): the block at this height (a round's first block) also re-issues the deposit of
+     *  every commit of round training_restitution_round that its final result neither paid nor refunded. Main: round
+     *  204, whose checks never reached a block. Default: never. */
+    int training_restitution_height{std::numeric_limits<int>::max()};
+    int training_restitution_round{-1};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */

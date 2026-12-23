@@ -102,20 +102,21 @@ PARAMS = {
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
                      SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
-                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8),
+                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8, RESTITUTION=18600, RESTITUTION_ROUND=204),
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
                      SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
-                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8),
+                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8, RESTITUTION=NEVER, RESTITUTION_ROUND=-1),
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
                      TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER, EXPERTS=NEVER, XPHASE=0,
-                     DEPOSIT_PROTECTION=NEVER, COMPRESS=NEVER, CPHASE=0),
+                     DEPOSIT_PROTECTION=NEVER, COMPRESS=NEVER, CPHASE=0, RESTITUTION=NEVER, RESTITUTION_ROUND=-1),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
     # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N,
     # trainingexperts@N (regtest XPHASE=0: experts from phase 0, so tests can use the small byte model)
     # trainingcompress@N (regtest CPHASE=0: compressed finals from phase 0, so tests can use the small byte model)
+    # trainingrestitution@N with trainingrestitutionround@R (RESTITUTION, RESTITUTION_ROUND): see Ledger.restitution
     # FLOOR (accepted commits before Shbeeb SLM's phase may end): main = 100 tokens per weight x 126,222,336
     # weights / 122,880 tokens a commit = 102,720 exactly; regtest 3.
 }
@@ -795,11 +796,29 @@ class Ledger:
                 out += [(prev2["commits"][t]["script"], each) for t in fin["paid"]]
             if height == e * self.p["L"]:
                 out += [r for r in fin["refunds"] if r[1] > 0]
-        return out
+        return out + self.restitution(height)
+
+    def restitution(self, height):
+        """One-off restitution (v0.2.8; main: block 18,600 for round 204, whose checks never reached a block). The block
+        at RESTITUTION, if it is a round's first block and round RESTITUTION_ROUND (v3) is final, also pays back the
+        deposit of each of that round's commits its final result neither paid nor refunded, in txid order, after the
+        block's other training payouts. Mirrors node::RestitutionPayouts."""
+        k = self.p["RESTITUTION_ROUND"]
+        if height != self.p["RESTITUTION"] or k < 0 or height % self.p["L"]:
+            return []
+        if k + 2 > height // self.p["L"] or version_for(k, self.p) != 3:
+            return []
+        r = self.round(k)
+        fin = self.round(k + 1)["final_prev"]
+        paid = set(fin["paid"]) if fin else set()
+        refunded = {sc for sc, _ in fin["refunds"]} if fin else set()
+        return [(c["script"], c["deposit"]) for t, c in sorted(r["commits"].items())
+                if c["deposit"] > 0 and t not in paid and c["script"] not in refunded]
 
     def refund_total(self, height):
         """v3: extra coinbase value allowed at `height` (refunds re-issue burned deposits and bonds)."""
         e = height // self.p["L"]
+        total = sum(a for _, a in self.restitution(height))
         if e >= 2 and version_for(e - 2, self.p) == 3 and height == e * self.p["L"]:
-            return sum(a for _, a in self.round(e - 1)["final_prev"]["refunds"])
-        return 0
+            total += sum(a for _, a in self.round(e - 1)["final_prev"]["refunds"])
+        return total

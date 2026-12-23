@@ -1049,6 +1049,31 @@ std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockMan
     return out;
 }
 
+namespace {
+/** One-off restitution (v0.2.8, mirrors protocol.Ledger.restitution): at training_restitution_height, if that is a
+ *  round's first block and round training_restitution_round (v3) is final, the deposit of each of its commits that the
+ *  final result neither paid nor refunded, in txid order. Paid after the block's other training payouts. */
+std::vector<TrainingPayout> RestitutionPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& p, int height)
+{
+    const int k = p.training_restitution_round;
+    if (height != p.training_restitution_height || k < 0 || height % p.training_epoch != 0) return {};
+    if (k + 2 > height / p.training_epoch || TrainingVersion(k, p) != 3) return {};
+    const TrainingRound r = GetTrainingRound(prev, k, blockman, p);
+    const TrainingRound r1 = GetTrainingRound(prev, k + 1, blockman, p);
+    std::set<std::string> paid;
+    std::set<CScript> refunded;
+    if (r1.final_prev) {
+        paid.insert(r1.final_prev->paid.begin(), r1.final_prev->paid.end());
+        for (const TrainingPayout& x : r1.final_prev->refunds) refunded.insert(x.script);
+    }
+    std::vector<TrainingPayout> out;
+    for (const auto& [txid, c] : r.commits) {
+        if (c.deposit > 0 && !paid.count(txid) && !refunded.count(c.script)) out.push_back({c.script, c.deposit});
+    }
+    return out;
+}
+} // namespace
+
 std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockManager& blockman, const Consensus::Params& p)
 {
     if (p.training_epoch <= 0 || !prev) return {};
@@ -1077,6 +1102,7 @@ std::vector<TrainingPayout> GetTrainingPayouts(const CBlockIndex* prev, BlockMan
             }
         }
     }
+    for (const TrainingPayout& x : RestitutionPayouts(prev, blockman, p, height)) out.push_back(x);
     return out;
 }
 
@@ -1085,9 +1111,10 @@ CAmount GetTrainingRefunds(const CBlockIndex* prev, BlockManager& blockman, cons
     if (p.training_epoch <= 0 || !prev) return 0;
     const int height = prev->nHeight + 1;
     const int e = height / p.training_epoch;
-    if (e < 2 || TrainingVersion(e - 2, p) != 3 || height != e * p.training_epoch) return 0;
-    const TrainingRound r1 = GetTrainingRound(prev, e - 1, blockman, p);
     CAmount total = 0;
+    for (const TrainingPayout& x : RestitutionPayouts(prev, blockman, p, height)) total += x.amount;
+    if (e < 2 || TrainingVersion(e - 2, p) != 3 || height != e * p.training_epoch) return total;
+    const TrainingRound r1 = GetTrainingRound(prev, e - 1, blockman, p);
     if (r1.final_prev) {
         for (const TrainingPayout& r : r1.final_prev->refunds) total += r.amount;
     }
