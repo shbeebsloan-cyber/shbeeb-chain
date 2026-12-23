@@ -115,14 +115,15 @@ export class Bridge {
   }
 
   // ---------------------------------------------------------------- one pass over both chains
+  // Each step runs even if an earlier one failed (main, 23 Dec 2026: the SHBC lookup kept failing for 15 hours and every
+  // pass stopped at the first step, so nothing else ran). Each is safe alone: mints check the reserve themselves, and
+  // payouts wait while any earlier send is still open. lastTick only moves on a pass where every step worked.
   async tick() {
-    const s = this.store.state;
-    await this.scanDeposits();
-    await this.scanUnwraps();
-    await this.mintDeposits();
-    await this.checkSends();
-    await this.payUnwraps();
-    await this.checkReserve();
+    const s = this.store.state, failed = [];
+    for (const step of ['scanDeposits', 'scanUnwraps', 'mintDeposits', 'checkSends', 'payUnwraps', 'checkReserve']) {
+      try { await this[step](); } catch (e) { failed.push(`${step}: ${e.message}`); }
+    }
+    if (failed.length) { this.save(); throw new Error(failed.join('; ')); }
     s.lastTick = Math.floor(this.now() / 1000);
     this.save();
   }
