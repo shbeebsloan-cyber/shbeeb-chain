@@ -41,6 +41,11 @@ using BlobPeer = int64_t;
 static constexpr uint32_t BLOB_CHUNK{256 * 1024};
 static constexpr uint32_t BLOB_MAX_SIZE{128 * 1024 * 1024}; // byte-v5 checkpoints are 96.5 MB
 static constexpr size_t BLOB_MAX_INFLIGHT{4};
+/** Parts of a file asked for before the first of them arrives, so that a distant peer isn't idle for a round trip after
+ *  every part (one at a time, 256 KiB per 0.3 s is under 1 MB/s on any line). It starts at one and grows only while parts
+ *  follow each other within BLOB_FAST_PART: a home upload that is already full isn't given more to queue. */
+static constexpr uint32_t BLOB_MAX_AHEAD{4};
+static constexpr std::chrono::milliseconds BLOB_FAST_PART{1000};
 static constexpr size_t BLOB_MAX_WANTED{4000};
 static constexpr uint64_t BLOB_SERVE_PER_MINUTE{64ull * 1024 * 1024}; // bytes served to one peer per minute
 /** Flag on a wanted file's size: keep it if we have it (and serve it), but don't download it. */
@@ -54,7 +59,7 @@ static constexpr uint32_t BLOB_MAX_PIECES{64};
  *  the delta and imports it; nodes without a trainer get it from peers that did). */
 static constexpr uint32_t BLOB_LATER{0x20000000u};
 static constexpr std::chrono::seconds BLOB_LATER_DELAY{600};
-/** Downloads buffer in memory; don't start new ones beyond this many bytes in progress (at least one runs). */
+/** Downloads buffer in memory; don't start new ones beyond this many bytes moving or part-way (at least one runs). */
 static constexpr uint64_t BLOB_MAX_DOWNLOADING{256ull * 1024 * 1024};
 
 struct BlobStatus {
@@ -109,9 +114,13 @@ public:
 private:
     struct Download {
         uint32_t size{0};
+        bool urgent{false}; // asked for by our own trainer (Fetch), e.g. for a check it must do: before everything else
+        bool later{false}; // was BLOB_LATER: an update for it is wanted too, which goes first
         std::vector<unsigned char> buf;
         BlobPeer peer{-1};
-        bool awaiting{false};
+        uint32_t asked{0}; // the end of what we asked this peer for; beyond buf.size() while parts are on their way
+        uint32_t ahead{1}; // parts on their way at most, up to BLOB_MAX_AHEAD
+        bool Awaiting() const { return peer >= 0 && asked > buf.size(); }
         std::chrono::steady_clock::time_point last{};
         std::set<BlobPeer> tried;
         std::chrono::steady_clock::time_point tried_since{};

@@ -6177,7 +6177,10 @@ bool PeerManagerImpl::SendMessages(CNode& node)
     const auto now{NodeClock::now()};
     const auto current_time{GetTime<std::chrono::microseconds>()};
 
-    if (auto req = node::Blobs().NextRequest(node.GetId())) { // Shbeeb: fetch training files
+    // Shbeeb: fetch training files, a few parts ahead when the peer is quick
+    for (uint32_t i = 0; i < node::BLOB_MAX_AHEAD; ++i) {
+        const auto req = node::Blobs().NextRequest(node.GetId());
+        if (!req) break;
         MakeAndPushMessage(node, "getblobpart", req->first, req->second);
     }
 
