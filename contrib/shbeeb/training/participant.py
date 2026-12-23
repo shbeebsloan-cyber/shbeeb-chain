@@ -23,6 +23,7 @@ class Store:
         self.dir, self.rpc, self.wait = folder, rpc, wait
         os.makedirs(folder, exist_ok=True)
         self.deadline = None
+        self.stop_height = None  # give up waiting for peers once the chain reaches this height (see out_of_time)
         self.url = P2P_URL
 
     def _import(self, data, name):
@@ -60,6 +61,11 @@ class Store:
         index = open(self.file(fp, "delta index", wait), "rb").read()
         return b"".join(open(self.file(h, "delta piece", wait), "rb").read() for h, _ in ptrain.parse_index(index))
 
+    def out_of_time(self):
+        """True once the chain has reached stop_height: the step waiting for files must give way (main, round 204:
+        trainers spent hours waiting for missing audit checkpoints and sent no check verdict at all)."""
+        return self.stop_height is not None and self.rpc("getblockcount") >= self.stop_height
+
     def file(self, sha, what="file", wait=None):
         """Local path of a shared file, waiting (up to `wait` s, default self.wait) for the node to fetch it from peers."""
         deadline = time.monotonic() + (self.wait if wait is None else wait)
@@ -70,7 +76,7 @@ class Store:
             if info["have"]:
                 return info["path"]
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or self.out_of_time():
                 raise LookupError(f"{what} {sha[:12]} not available from any peer yet")
             time.sleep(min(3, remaining))
 
@@ -466,6 +472,8 @@ class Participant:
         targets = ([winner] if winner and winner != mine else []) + rng.sample(others, min(self.audit, len(others)))
         nslices = self.ledger.p["STEPS"] // self.ledger.p["SLICE"]
         for t in targets:
+            if getattr(self.store, "out_of_time", lambda: False)():
+                break                                        # the check window comes first: audit the rest never
             s = rng.choice(P.audit_slices(info["end_hash"], t, nslices))   # the slices nodes fetch for audits
             c = info["commits"][t]
             start_fp = c.get("base", info["base"]) if s == 0 else c["fps"][s - 1]

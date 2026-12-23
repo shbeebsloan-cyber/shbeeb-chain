@@ -111,6 +111,16 @@ def check_window(me, epoch, blocks_left):
         me.store.deadline = None
 
 
+def until_block(me, height, step):
+    """Run step() with every wait for peers' files cut off once the chain reaches `height`, so a missing checkpoint
+    can't hold the trainer past the window that matters (its own commit, then its checks)."""
+    me.store.stop_height = height
+    try:
+        return step()
+    finally:
+        me.store.stop_height = None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     net = ap.add_mutually_exclusive_group()
@@ -248,7 +258,7 @@ def main():
                         log(f"WARNING: {len(stuck)} of your checkpoint files still haven't fully reached another node; "
                             f"committing anyway (block {h}). If this keeps happening, your upload is too slow.")
                     t = time.time()
-                    txid = me.train_and_commit(e)
+                    txid = until_block(me, e * L + half - 2, lambda: me.train_and_commit(e))
                     save()
                     what = f" of {P.lane_name(me.last_lane)}" if me.last_lane is not None else ""
                     log(f"round {e}: trained {P.slice_len(me.ledger.state_for(e)['phase'], p) * (p['STEPS'] // p['SLICE'])} steps{what} in {time.time() - t:.1f}s, committed {txid[:16]}")
@@ -259,7 +269,7 @@ def main():
             watched = state.setdefault("watched", [])
             if (P.version_for(e, p) >= 3 and e >= 1 and (e - 1) not in watched and off <= half - 3
                     and P.version_for(e - 1, p) >= 3 and wrpc("getbalance") >= p["BOND"] / P.COIN + 0.002):
-                for t, why in me.watch(e - 1):
+                for t, why in until_block(me, e * L + half - 2, lambda: me.watch(e - 1)):
                     log(f"round {e - 1}: disputed {t[:16]} ({'appeal of our own commit' if why == 'appeal' else 'replay did not match'}),"
                         f" bond {p['BOND'] / P.COIN:g} SHBC")
                 watched.append(e - 1)

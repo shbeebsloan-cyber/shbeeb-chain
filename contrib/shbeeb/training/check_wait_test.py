@@ -176,6 +176,65 @@ def test_withheld_final_checkpoint_fails_without_blocking_the_verdict():
     assert "never available" in me.why[(TARGET, 0)] and len(me.sent) == 1
 
 
+def test_waits_end_at_the_stop_height():
+    """Main, round 204: trainers waited hours for missing audit checkpoints (15 minutes per file, file after file),
+    missed the check window and sent no verdict at all. A wait must end once the chain reaches the stop height."""
+    from unittest.mock import patch
+    height = [100]
+    store = part.Store(".", lambda m, *a: height[0] if m == "getblockcount" else {"have": a[0] == BASE, "path": "ready"})
+    now = [0]
+    with patch.object(part.time, "monotonic", lambda: now[0]), patch.object(
+            part.time, "sleep", lambda seconds: (now.__setitem__(0, now[0] + seconds), height.__setitem__(0, 100 + now[0] // 120))):
+        store.stop_height = 103                          # three blocks (~6 minutes) away
+        try:
+            store.file(FP0)                              # default wait: 900 s
+            assert False, "missing file"
+        except LookupError:
+            assert now[0] <= 3 * 120 + 3, now[0]
+        t = now[0]
+        try:
+            store.file(FP1)                              # the next missing file gives up at once
+            assert False, "missing file"
+        except LookupError:
+            assert now[0] == t
+        assert store.file(BASE) == "ready", "files we already have still load"
+        store.stop_height = None
+        try:
+            store.file(FP1, wait=30)
+        except LookupError:
+            assert now[0] == t + 30, "no stop height: the usual wait"
+
+
+def test_audit_gives_way_to_the_check_window():
+    """watch() audits last round's winners; once out of time it audits no more, then the check verdict still goes out."""
+    from shbeeb_trainer import until_block, check_window
+    ids = [f"{i:064x}" for i in range(1, 6)]
+    info = {"version": 3, "accepted": ids, "canonical": "ff" * 32, "end_hash": "00" * 32, "passed": ids,
+            "assign": {}, "base": BASE, "commits": {t: {"fps": [FP0, "ff" * 32], "base": BASE} for t in ids}}
+    me = checker({BASE})
+    me.ledger.round = lambda e: info if e == 6 else FakeLedger().round(e)
+    me.ledger.p = dict(FakeLedger.p, STEPS=2, SLICE=1, V3=0)
+    me.name, me.appeal, me.audit, me.disputes = "t", False, 4, {}
+    height, tried = [200], []
+
+    def model(fp, wait=None):                            # every audit checkpoint is missing; each wait takes a block
+        tried.append(fp)
+        height[0] += 1
+        raise LookupError(fp)
+    me.model = model
+    me._check_one = lambda *a, **k: (True, None, None)
+    me.store.out_of_time = lambda: me.store.stop_height is not None and height[0] >= me.store.stop_height
+    me.store.stop_height = None
+    assert until_block(me, 202, lambda: me.watch(6)) == []
+    assert len(tried) == 2, f"stopped auditing at the stop height, not after all {len(ids)} targets: {tried}"
+    assert me.store.stop_height is None, "the cut-off doesn't outlive the step"
+    me.ledger.p = FakeLedger.p                           # round 7: the usual fake rules and the real check
+    del me._check_one
+    me.model = checker({BASE, FP0, FP1}).model
+    jobs = check_window(me, 7, 6)
+    assert jobs and all(j[2] for j in jobs) and len(me.sent) == 1, "the check verdict still goes out"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
