@@ -74,6 +74,10 @@ from test_framework.messages import (
     msg_version,
     MSG_WTX,
     msg_wtxidrelay,
+    msg_sendblobs,
+    msg_getblobpart,
+    msg_blobpart,
+    msg_noblob,
     NODE_NETWORK,
     NODE_WITNESS,
     MAGIC_BYTES,
@@ -154,6 +158,10 @@ MESSAGEMAP = {
     b"verack": msg_verack,
     b"version": msg_version,
     b"wtxidrelay": msg_wtxidrelay,
+    b"sendblobs": msg_sendblobs,
+    b"getblobpart": msg_getblobpart,
+    b"blobpart": msg_blobpart,
+    b"noblob": msg_noblob,
 }
 
 
@@ -563,6 +571,10 @@ class P2PInterface(P2PConnection):
     def on_pong(self, message): pass
     def on_sendaddrv2(self, message): pass
     def on_sendcmpct(self, message): pass
+    def on_sendblobs(self, message): pass
+    def on_getblobpart(self, message): pass
+    def on_blobpart(self, message): pass
+    def on_noblob(self, message): pass
     def on_sendheaders(self, message): pass
     def on_sendtxrcncl(self, message): pass
     def on_tx(self, message): pass

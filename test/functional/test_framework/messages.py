@@ -88,10 +88,11 @@ DEFAULT_MEMPOOL_EXPIRY_HOURS = 336  # hours
 TX_MIN_STANDARD_VERSION = 1
 TX_MAX_STANDARD_VERSION = 3
 
+# Shbeeb Chain network magic (pchMessageStart in src/kernel/chainparams.cpp).
 MAGIC_BYTES = {
-    "mainnet": b"\xf9\xbe\xb4\xd9",
-    "testnet4": b"\x1c\x16\x3f\x28",
-    "regtest": b"\xfa\xbf\xb5\xda",
+    "mainnet": b"\xd3\xc8\xc2\xb1",
+    "testnet4": b"\xd3\xc8\xc2\xf4",
+    "regtest": b"\xd3\xc8\xc2\xe2",
     "signet": b"\x0a\x03\xcf\x40",
 }
 
@@ -1366,6 +1367,45 @@ class msg_wtxidrelay:
 
     def __repr__(self):
         return "msg_wtxidrelay()"
+
+
+# Shbeeb Chain: peer-to-peer training-file ("blob") messages. Minimal stubs so the
+# functional test framework can receive them without crashing; payload is kept raw.
+class msg_shbeeb_blob_generic:
+    __slots__ = ("payload",)
+    msgtype = b""
+
+    def __init__(self, payload=b""):
+        self.payload = payload
+
+    def deserialize(self, f):
+        self.payload = f.read()
+
+    def serialize(self):
+        return self.payload
+
+    def __repr__(self):
+        return "%s(len=%d)" % (self.msgtype.decode(), len(self.payload))
+
+
+class msg_sendblobs(msg_shbeeb_blob_generic):
+    __slots__ = ()
+    msgtype = b"sendblobs"
+
+
+class msg_getblobpart(msg_shbeeb_blob_generic):
+    __slots__ = ()
+    msgtype = b"getblobpart"
+
+
+class msg_blobpart(msg_shbeeb_blob_generic):
+    __slots__ = ()
+    msgtype = b"blobpart"
+
+
+class msg_noblob(msg_shbeeb_blob_generic):
+    __slots__ = ()
+    msgtype = b"noblob"
 
 
 class msg_no_witness_tx(msg_tx):
