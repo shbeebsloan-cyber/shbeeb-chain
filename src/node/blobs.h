@@ -80,6 +80,7 @@ struct BlobStatus {
     uint256 hash;
     uint32_t size{0};
     bool have{false};
+    bool keep_only{false}; // kept and served if we have it, but never downloaded
     uint32_t received{0};
     BlobPeer peer{-1};
     /** Imported here (by this node's own trainer), and how far it got out: distinct outside networks that asked for
@@ -170,6 +171,11 @@ private:
     const fs::path m_dir;
     mutable Mutex m_mutex;
     std::map<uint256, Download> m_downloads GUARDED_BY(m_mutex);
+    /** Every download that has a peer or part of its data is in here (entries that no longer do are dropped by
+     *  NextRequest), so the few that are moving are found without walking the thousands that wait. */
+    std::set<uint256> m_active GUARDED_BY(m_mutex);
+    std::map<BlobPeer, std::chrono::steady_clock::time_point> m_idle_until GUARDED_BY(m_mutex); // peers we had nothing to ask
+    std::chrono::steady_clock::time_point m_last_tidy GUARDED_BY(m_mutex){};
     std::map<uint256, uint32_t> m_wanted GUARDED_BY(m_mutex);
     std::map<uint256, uint32_t> m_wanted_raw GUARDED_BY(m_mutex); // as given to Update (with BLOB_PIECED flags)
     std::map<uint256, uint32_t> m_extra GUARDED_BY(m_mutex);      // asked for by Fetch

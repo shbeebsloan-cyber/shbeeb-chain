@@ -8,14 +8,15 @@
 > It returns round 204's deposits at that block and keeps trainers from missing their checks.
 > Nodes on older versions will fall off the network at block 18,600. Pool miners don't need to do anything.
 >
-> [v0.2.9](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.9) (optional, includes v0.2.8) keeps training files from filling your disk.
+> [v0.2.10](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.10) (recommended, includes v0.2.8 and v0.2.9) makes nodes use much less processor time.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).
 - **Proof of training.** Every 60 blocks, trainers train a shared small language model on a fixed text. Randomly
   chosen checkers replay slices of the work, and accepted trainers earn 25% of the next round's block rewards.
-  From block 3,600, every accepted trainer's work is averaged into the next model; from block 4,800 the network
-  trains transformers (tok-t1, ~17M weights, then tok-t2, ~126M, from block 6,000, then tok-t3, ~319M, from block 7,200).
+  From block 3,600, every accepted trainer's work is averaged into the next model; once the byte
+  models stop improving, the network moves on to transformers (tok-t1, ~17M weights, then tok-t2, ~126M, then tok-t3, ~319M).
+  The [AI page](https://shbeebcoin.com/training) shows which model is training now.
 - **Bitcoin's rules otherwise:** 21,000,000 max supply, 10 SHBC block reward halving every 1,050,000 blocks,
   2-minute blocks with ASERT difficulty, and SegWit and Taproot from block 1.
 

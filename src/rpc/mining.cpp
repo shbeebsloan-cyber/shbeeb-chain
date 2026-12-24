@@ -1066,6 +1066,7 @@ static RPCMethod listtrainingfiles()
                 {RPCResult::Type::STR_HEX, "hash", "SHA256"},
                 {RPCResult::Type::NUM, "size", "bytes"},
                 {RPCResult::Type::BOOL, "have", "on disk"},
+                {RPCResult::Type::BOOL, "keep_only", "kept and shared if on disk, but never downloaded"},
                 {RPCResult::Type::NUM, "received", "bytes downloaded so far (if fetching)"},
                 {RPCResult::Type::NUM, "peer", "peer id fetching from, or -1"},
                 {RPCResult::Type::BOOL, "own", "imported here (this node's trainer made it)"},
@@ -1093,6 +1094,7 @@ static RPCMethod listtrainingfiles()
         o.pushKV("hash", s.hash.GetHex());
         o.pushKV("size", uint64_t{s.size});
         o.pushKV("have", s.have);
+        o.pushKV("keep_only", s.keep_only);
         o.pushKV("received", uint64_t{s.received});
         o.pushKV("peer", s.peer);
         o.pushKV("own", s.own);

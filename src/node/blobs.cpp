@@ -27,6 +27,8 @@ static constexpr auto RETRY_MAX{std::chrono::minutes{1}};          // longest wa
 static constexpr auto KEEP_NEW{std::chrono::hours{3}};             // files added recently are kept even if not yet referenced (default)
 static constexpr int DROP_PART_AFTER{3};                           // rounds of "no" before a half-finished file is dropped
 static constexpr size_t MAX_EXTRA{100};
+static constexpr auto TIDY_EVERY{std::chrono::seconds{1}};         // how often every waiting download is looked over
+static constexpr auto IDLE_FOR{std::chrono::milliseconds{500}};    // a peer we had nothing to ask is looked at again after this
 static constexpr auto PRUNE_EVERY{std::chrono::minutes{10}};
 
 uint256 BlobHash(const unsigned char* data, size_t len)
@@ -321,6 +323,7 @@ void BlobManager::Refresh()
         d.urgent = urgent.count(h) > 0;
         d.later = later.count(h) > 0;
         ++n;
+        m_idle_until.clear(); // something new to ask for
     }
     // over a disk limit: prune every minute until back within it
     const Clock::duration every = OverLimits() ? Clock::duration{std::chrono::minutes{1}} : std::min<Clock::duration>(PRUNE_EVERY, m_keep_new);
@@ -368,6 +371,7 @@ void BlobManager::RemovePeer(BlobPeer peer)
     LOCK(m_mutex);
     m_peers.erase(peer);
     m_served.erase(peer);
+    m_idle_until.erase(peer);
     for (auto& [h, d] : m_downloads) {
         if (d.peer == peer) Reset(d, false, /*keep_data=*/true);
         d.tried.erase(peer);
@@ -379,28 +383,54 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
     LOCK(m_mutex);
     if (!m_peers.count(peer) || m_downloads.empty()) return std::nullopt;
     const auto now = Clock::now();
+    // This runs for every peer on every pass of the message loop, and thousands of files can be waiting. So only the few
+    // downloads that are moving or part-way (m_active) are looked at each time; the rest are tidied once a second.
+    if (now - m_last_tidy >= TIDY_EVERY) {
+        m_last_tidy = now;
+        for (auto& [h, d] : m_downloads) {
+            if (d.peer < 0 && !d.tried.empty() && std::includes(d.tried.begin(), d.tried.end(), m_peers.begin(), m_peers.end())) {
+                // every peer said no: back off before asking them all again
+                d.tried.clear();
+                d.next_try = now + std::min<Clock::duration>(RETRY_AFTER * (1 << (d.urgent ? 0 : std::min(d.misses, 2))), RETRY_MAX);
+                if (++d.misses >= DROP_PART_AFTER && !d.buf.empty()) Reset(d, false); // its source is gone: free the memory
+            }
+            if (!d.tried.empty() && now - d.tried_since > RETRY_MAX) d.tried.clear(); // peers that went quiet
+        }
+    }
     uint64_t memory = 0;
     size_t inflight = 0; // downloads moving data (asking a peer whether it has a file costs nothing to hold)
-    for (auto& [h, d] : m_downloads) {
-        if (d.Awaiting() && now - d.last > REQUEST_TIMEOUT) Reset(d, true, /*keep_data=*/true);
-        if (d.peer < 0 && !d.tried.empty() && std::includes(d.tried.begin(), d.tried.end(), m_peers.begin(), m_peers.end())) {
-            // every peer said no: back off before asking them all again
-            d.tried.clear();
-            d.next_try = now + std::min<Clock::duration>(RETRY_AFTER * (1 << (d.urgent ? 0 : std::min(d.misses, 2))), RETRY_MAX);
-            if (++d.misses >= DROP_PART_AFTER && !d.buf.empty()) Reset(d, false); // its source is gone: free the memory
+    Download* ours{nullptr};
+    const uint256* ours_h{nullptr};
+    for (auto a = m_active.begin(); a != m_active.end();) {
+        const auto it = m_downloads.find(*a);
+        if (it != m_downloads.end()) {
+            Download& d = it->second;
+            if (d.Awaiting() && now - d.last > REQUEST_TIMEOUT) Reset(d, true, /*keep_data=*/true);
+            if (d.peer >= 0 && !d.buf.empty()) ++inflight;
+            if (d.peer >= 0 || !d.buf.empty()) { // moving, part-way, or about to be
+                memory += d.size;
+                if (d.peer == peer && !ours) {
+                    ours = &d;
+                    ours_h = &it->first;
+                }
+                ++a;
+                continue;
+            }
         }
-        if (!d.tried.empty() && now - d.tried_since > RETRY_MAX) d.tried.clear(); // peers that went quiet
-        if (d.peer >= 0 && !d.buf.empty()) ++inflight;
-        if (d.peer >= 0 || !d.buf.empty()) memory += d.size; // moving, part-way, or about to be
+        a = m_active.erase(a); // done, dropped, or back to waiting
     }
-    for (auto& [h, d] : m_downloads) { // continue our download from this peer
-        if (d.peer != peer) continue;
+    if (ours) { // continue our download from this peer
+        Download& d = *ours;
         // one file per peer at a time, a few parts ahead once they come quickly
         if (d.asked >= d.size || d.asked - d.buf.size() >= d.ahead * BLOB_CHUNK) return std::nullopt;
         if (!d.Awaiting()) d.last = now;
         const uint32_t offset = d.asked;
         d.asked = std::min(d.size, d.asked + BLOB_CHUNK);
-        return std::pair{h, offset};
+        return std::pair{*ours_h, offset};
+    }
+    if (const auto i = m_idle_until.find(peer); i != m_idle_until.end()) {
+        if (now < i->second) return std::nullopt;
+        m_idle_until.erase(i);
     }
     // Ask this peer for the best file it hasn't refused: one our trainer waits for, one already part-way, then updates before the full checkpoints
     // they make, then the one asked about least in vain
@@ -423,7 +453,11 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
             best_h = &h;
         }
     }
-    if (!best) return std::nullopt;
+    if (!best) {
+        m_idle_until[peer] = now + IDLE_FOR;
+        return std::nullopt;
+    }
+    m_active.insert(*best_h);
     best->peer = peer;
     best->asked = std::min<uint32_t>(best->size, best->buf.size() + BLOB_CHUNK);
     best->last = now;
@@ -531,6 +565,7 @@ std::vector<BlobStatus> BlobManager::Status() const
         BlobStatus s;
         s.hash = h;
         s.size = size & ~BLOB_KEEP_ONLY;
+        s.keep_only = size & BLOB_KEEP_ONLY;
         s.have = Have(h);
         if (auto own = m_own.find(h); own != m_own.end()) {
             s.own = true;

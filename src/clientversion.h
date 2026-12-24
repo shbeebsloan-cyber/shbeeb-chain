@@ -30,6 +30,10 @@ inline constexpr int CLIENT_VERSION =
 
 extern const std::string UA_NAME;
 
+/** Shbeeb Chain's own release number (CLIENT_VERSION is the Bitcoin Core release it is built on). Nodes tell each other
+ *  this in their user agent, so the network can see who has updated. Bump it with every release. */
+inline constexpr const char* SHBEEB_VERSION{"0.2.10"};
+
 
 std::string FormatFullVersion();
 std::string FormatSubVersion(const std::string& name, int nClientVersion, const std::vector<std::string>& comments);

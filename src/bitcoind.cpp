@@ -138,7 +138,7 @@ static bool ProcessInitCommands(interfaces::Init& init, ArgsManager& args)
 {
     // Process help and version before taking care about datadir
     if (HelpRequested(args) || args.GetBoolArg("-version", false)) {
-        std::string strUsage = CLIENT_NAME " daemon version " + FormatFullVersion();
+        std::string strUsage = std::string{"Shbeeb Chain v"} + SHBEEB_VERSION + ", built on " CLIENT_NAME " daemon version " + FormatFullVersion();
         if (const char* exe_name{init.exeName()}) {
             strUsage += " ";
             strUsage += exe_name;
