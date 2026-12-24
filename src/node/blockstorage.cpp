@@ -148,6 +148,12 @@ bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, s
                 // Shbeeb: the proof of work (ShbeebHash) was checked when each header arrived. Re-checking every
                 // header here would cost a matrix multiply per block on every startup, so only the cheap
                 // difficulty-range check is kept.
+                // TRUST ASSUMPTION: the on-disk block index (blocks/index) is treated as trusted local
+                // state. Because full PoW is NOT re-verified here, a tampered or corrupted index could load
+                // headers whose ShbeebHash was never re-checked. This is acceptable only while the data
+                // directory is trusted; it is a deliberate change from Bitcoin Core, which re-checks PoW on
+                // load. If stronger assurance is wanted, re-verify PoW on a sample of blocks (e.g. the last
+                // N plus a random sample) at startup.
                 if (!DeriveTarget(pindexNew->nBits, consensusParams.powLimit)) {
                     LogError("%s: bad difficulty bits: %s\n", __func__, pindexNew->ToString());
                     return false;

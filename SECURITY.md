@@ -2,19 +2,22 @@
 
 ## Supported Versions
 
-See our website for versions of Bitcoin Core that are currently supported with
-security updates: https://bitcoincore.org/en/lifecycle/#schedule
+Shbeeb Chain (SHBC) is under active development. Only the latest published release
+receives security updates. Run the most recent version from
+https://github.com/shbeebsloan-cyber/shbeeb-chain/releases .
 
 ## Reporting a Vulnerability
 
-To report security issues send an email to security@bitcoincore.org (not for support).
+Shbeeb Chain is a fork of Bitcoin Core. Please report issues to the right place:
 
-The following keys may be used to communicate sensitive information to developers:
+- **Vulnerabilities in Shbeeb-specific code** — the proof-of-work (ShbeebHash), the
+  difficulty algorithm, the proof-of-training reward/refund/deposit rules, the
+  peer-to-peer training-file sharing, or any other SHBC change — to
+  **security@shbeebcoin.com**. This mailbox is not for user support.
+- **Vulnerabilities inherited from unmodified Bitcoin Core code** should also be
+  reported privately to security@shbeebcoin.com; we will coordinate with upstream
+  (https://bitcoincore.org/en/contact/) where appropriate. Do not assume an upstream
+  report reaches us.
 
-| Name | Fingerprint |
-|------|-------------|
-| Michael Ford | E777 299F C265 DD04 7930  70EB 944D 35F9 AC3D B76A |
-| Ava Chow | 1528 1230 0785 C964 44D3  334D 1756 5732 E08E 5E41 |
-| Niklas Gögge | 2CBB F208 E594 BF43 9B5F 276C 7465 CFFF 6793 242E |
-
-You can import a key by running the following command with that individual’s fingerprint: `gpg --keyserver hkps://keys.openpgp.org --recv-keys "<fingerprint>"` Ensure that you put quotes around fingerprints containing spaces.
+Please do not open a public GitHub issue for a security vulnerability. Give us a
+reasonable window to release a fix before any public disclosure.
