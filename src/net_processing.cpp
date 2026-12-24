@@ -103,6 +103,17 @@ static constexpr auto HEADERS_DOWNLOAD_TIMEOUT_BASE = 15min;
 static constexpr auto HEADERS_DOWNLOAD_TIMEOUT_PER_HEADER = 1ms;
 /** How long to wait for a peer to respond to a getheaders request */
 static constexpr auto HEADERS_RESPONSE_TIME{2min};
+/** Shbeeb anti-DoS: validating a header's ShbeebHash proof of work is expensive (a
+ *  matrix multiply per header), unlike Bitcoin Core's cheap SHA256d. A peer could
+ *  grind a batch of minimum-difficulty headers once and replay it to burn our CPU.
+ *  To bound that, we meter the expensive PoW check with a per-peer token bucket that
+ *  only applies to header messages which neither connect to our block index nor
+ *  continue an in-progress headers sync (i.e. the abusable "fork from nowhere" case).
+ *  Honest sync/announcement/NoBan traffic is never metered. This caps CPU only; it
+ *  never lets an invalid header through (AcceptBlockHeader re-checks PoW before any
+ *  header is stored). The burst allowance is PeerManager::Options::header_pow_budget
+ *  (default 8000 headers); the bucket refills fully over this window: */
+static constexpr auto HEADER_POW_SPAM_REFILL_WINDOW{10min};
 /** Protect at least this many outbound peers from disconnection due to slow/
  * behind headers chain.
  */
@@ -397,6 +408,14 @@ struct Peer {
 
     /** Time of the last getheaders message to this peer */
     NodeClock::time_point m_last_getheaders_timestamp GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
+
+    /** Shbeeb anti-DoS token bucket metering expensive header-PoW validation for
+     *  non-connecting, non-sync header messages from this peer. Both fields are only
+     *  accessed from ProcessHeadersMessage(), which holds g_msgproc_mutex. A negative
+     *  token count means "not yet initialised"; it is filled to the configured budget on
+     *  first use (so the per-peer start is independent of option-struct wiring). */
+    double m_header_pow_tokens GUARDED_BY(NetEventsInterface::g_msgproc_mutex){-1.0};
+    NodeClock::time_point m_header_pow_last_refill GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
 
     /** Protects m_headers_sync **/
     Mutex m_headers_sync_mutex;
@@ -3293,6 +3312,61 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
             }
             MaybePunishNodeForBlock(pfrom.GetId(), cached_state, via_compact_block, "invalid header received");
             return;
+        }
+    }
+
+    // Shbeeb anti-DoS: meter the expensive per-header ShbeebHash PoW check with a
+    // per-peer token bucket. ShbeebHash is a matrix multiply per header (unlike Bitcoin
+    // Core's cheap SHA256d), so CheckHeadersPoW below is costly, and it runs on every
+    // headers message before the low-work anti-DoS gate decides whether the chain is
+    // even worth storing. A peer can grind a batch of minimum-difficulty headers once
+    // and replay it to burn our CPU for free.
+    //
+    // We meter exactly the messages that will NOT be stored because their claimed work
+    // is below our anti-DoS threshold (mirroring TryLowWorkHeadersSync's own decision),
+    // computed CHEAPLY from nBits only — no hashing. This covers both non-connecting
+    // headers and headers that "connect" to an old/low block such as genesis (the
+    // bypass of gating on connectivity alone). Messages whose claimed work clears the
+    // threshold are not metered: to claim that much work an attacker would have to
+    // actually meet that difficulty (expensive to produce, so not a cheap flood), and
+    // such headers are the ones we genuinely want to validate. Peers with an in-progress
+    // sync (HeadersSyncState, which only does cheap nBits math) and NoBan peers are
+    // exempt, so honest initial-block-download and announcements are never metered.
+    //
+    // This is a pure CPU rate limit: it can only drop a spam message early and penalise
+    // the peer; it never accepts a header (every stored header is PoW-re-checked in
+    // AcceptBlockHeader regardless of this path).
+    {
+        const bool in_headers_sync{WITH_LOCK(peer.m_headers_sync_mutex, return (bool)peer.m_headers_sync)};
+        if (!in_headers_sync && !pfrom.HasPermission(NetPermissionFlags::NoBan)) {
+            arith_uint256 claimed_work{CalculateClaimedHeadersWork(headers)};
+            {
+                LOCK(cs_main);
+                const CBlockIndex* chain_start{m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock)};
+                if (chain_start) claimed_work += chain_start->nChainWork;
+            }
+            if (claimed_work < GetAntiDoSWorkThreshold()) {
+                const double budget{m_opts.header_pow_budget};
+                const double refill_per_sec{budget / std::chrono::duration<double>(HEADER_POW_SPAM_REFILL_WINDOW).count()};
+                const auto now{NodeClock::now()};
+                if (peer.m_header_pow_tokens < 0) {
+                    // First metered message from this peer: start with a full bucket.
+                    peer.m_header_pow_tokens = budget;
+                } else {
+                    const double elapsed{std::chrono::duration<double>(now - peer.m_header_pow_last_refill).count()};
+                    peer.m_header_pow_tokens = std::min(budget, peer.m_header_pow_tokens + elapsed * refill_per_sec);
+                }
+                peer.m_header_pow_last_refill = now;
+                if (peer.m_header_pow_tokens < static_cast<double>(headers.size())) {
+                    // Out of budget for low-work header spam from this peer. Drop the
+                    // message without paying for the expensive PoW check, and apply a
+                    // small misbehaviour score so a persistent abuser is disconnected.
+                    LogDebug(BCLog::NET, "dropping low-work headers (peer=%d) over anti-DoS PoW budget\n", pfrom.GetId());
+                    Misbehaving(peer, "low-work header PoW flood");
+                    return;
+                }
+                peer.m_header_pow_tokens -= static_cast<double>(headers.size());
+            }
         }
     }
 

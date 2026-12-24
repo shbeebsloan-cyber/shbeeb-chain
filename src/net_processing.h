@@ -105,6 +105,11 @@ public:
         //! Number of headers sent in one getheaders message result (this is
         //! a test-only option).
         uint32_t max_headers_result{MAX_HEADERS_RESULTS};
+        //! Shbeeb anti-DoS: per-peer token-bucket burst allowance (in headers) for the
+        //! expensive ShbeebHash PoW check on non-connecting, non-sync header messages.
+        //! The bucket refills fully in ~10 minutes. Overridable only for tests via the
+        //! hidden -headerpowbudget arg; the default is the production value.
+        double header_pow_budget{8000.0};
         //! Whether private broadcast is used for sending transactions.
         bool private_broadcast{DEFAULT_PRIVATE_BROADCAST};
         //! Maximum per-second rate for sending transaction inventory to peers.

@@ -29,6 +29,11 @@ void ApplyArgsManOptions(const ArgsManager& argsman, PeerManager::Options& optio
     }
 
     if (auto value{argsman.GetBoolArg("-privatebroadcast")}) options.private_broadcast = *value;
+
+    // Shbeeb test-only: shrink the header-PoW anti-DoS budget so tests can exhaust it.
+    if (auto value{argsman.GetIntArg("-headerpowbudget")}) {
+        options.header_pow_budget = double(std::clamp<int64_t>(*value, 1, std::numeric_limits<int64_t>::max()));
+    }
 }
 
 } // namespace node
