@@ -2724,7 +2724,11 @@ def page_address(a, page=1):
     hist_html = (f'<div class=scrollx><table class=list><tr><th>Block</th><th>When (UTC)</th><th>Transaction</th>'
                  f'<th class=num>Change</th></tr>{"".join(rows)}</table></div>{pager}'
                  if rows else '<p class=note>No confirmed transactions yet.</p>')
-    urows = "".join(f'<tr><td class=mono><a href="/tx/{u["txid"]}?b={u["blockhash"]}">{u["txid"][:24]}…:{u["vout"]}</a>'
+    at = {}                               # height -> block hash: the address index gives only the height, a scan gives both
+    for u in utxos[:200]:
+        if u["height"] not in at:
+            at[u["height"]] = u.get("blockhash") or main_rpc("getblockhash", u["height"])
+    urows = "".join(f'<tr><td class=mono><a href="/tx/{u["txid"]}?b={at[u["height"]]}">{u["txid"][:24]}…:{u["vout"]}</a>'
                     f'{MINED_TAG if u.get("coinbase") else ""}</td>'
                     f'<td><a href="/block/{u["height"]}">{u["height"]:,}</a></td><td class=num>{amt(sats(u["amount"]))}</td></tr>'
                     for u in utxos[:200])

@@ -162,6 +162,12 @@ def main():
             assert "scantxoutset" not in calls, "the explorer read the whole UTXO set"
         check("the explorer uses the index", explorer)
 
+        def address_page():
+            body = front.page_address(addrs[2])
+            coin = front.address_scan(addrs[2])["unspents"][0]
+            assert f'/tx/{coin["txid"]}?b={n("getblockhash", coin["height"])}' in str(body), "no link to the coin's transaction"
+        check("the address page shows the coins of an address", address_page)
+
         def fallback():
             def old_node(method, *p):
                 if method == "getaddressunspent":
