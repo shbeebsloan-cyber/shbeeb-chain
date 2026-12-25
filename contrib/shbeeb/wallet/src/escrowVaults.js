@@ -81,7 +81,7 @@ export function utxoVault(coin, { root, backend, net, network = 'main', coinType
       if (outs[1] && change >= dust) o.push({ to: outs[1].to, script: script(outs[1].to), amount: change, rest: true });
       else o[0].amount += change;
       for (const x of hs) o.push({ to: x.to, script: script(x.to), amount: big(x.amount), house: true });
-      const size = legacy ? legacySize(h.utxos.length, o.length) : 11 + h.utxos.length * 68 + o.length * 31;
+      const size = legacy ? legacySize(h.utxos.length, o.length) : 11 + h.utxos.length * 68 + o.reduce((n, x) => n + 9 + x.script.length, 0);
       const fee = BigInt(size) * h.feeRate;
       o[0].amount -= fee;
       if (o[0].amount < dust) return null;
