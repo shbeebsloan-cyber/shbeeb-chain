@@ -20,13 +20,15 @@ class FakeLedger:
         self.version = version
 
     def round(self, e):
-        return {"version": self.version, "phase": 0, "epoch": e, "base": BASE, "jury": {},
+        return {"version": self.version, "phase": 0, "epoch": e, "base": BASE, "jury": {}, "parts": {},
                 "assign": {TARGET: [(MINE, 0), (MINE, 1)]}, "mid_hash": "00" * 32,
                 "commits": {TARGET: {"script": "0014" + "00" * 20, "fps": [FP0, FP1],
                                      "wits": [P.witness("e0" * 32), P.witness("e1" * 32)]}}}
 
     def epoch_seed(self, e):
         return "seed"
+
+    work_seed = P.Ledger.work_seed
 
 
 def checker(have, corrupt=()):
@@ -172,7 +174,7 @@ def test_withheld_final_checkpoint_fails_without_blocking_the_verdict():
     me.models_only = set()                               # the target's final checkpoint (FP1) never arrives
     assert me.check(7, final=False) is None and set(me.missing) == {FP1}, "not final: wait for it"
     jobs = me.check(7, final=True)                       # its final checkpoint was never shared: FAIL, so it can't
-    assert [(s, ok, sc) for _, s, ok, sc in jobs] == [(0, False, 0), (1, False, 0)], jobs   # block the next model
+    assert [(s, ok, sc) for _, s, ok, sc in jobs] == [(0, False, P.NO_FILE), (1, False, P.NO_FILE)], jobs   # block the next model
     assert "never available" in me.why[(TARGET, 0)] and len(me.sent) == 1
 
 
@@ -233,6 +235,22 @@ def test_audit_gives_way_to_the_check_window():
     me.model = checker({BASE, FP0, FP1}).model
     jobs = check_window(me, 7, 6)
     assert jobs and all(j[2] for j in jobs) and len(me.sent) == 1, "the check verdict still goes out"
+
+
+def test_audit_never_disputes_a_late_file():
+    """Review 5, finding 4: a final checkpoint that is only late proves nothing; a dispute over it would cost the bond."""
+    ids = [f"{i:064x}" for i in range(1, 30)]
+    commits = {t: {"fps": [FP0, FP1], "base": BASE, "script": "0014" + "00" * 20, "wits": [P.witness("e0" * 32), P.witness("e1" * 32)]} for t in ids}
+    info = {"version": 3, "epoch": 6, "phase": 0, "mid_hash": "00" * 32, "accepted": ids, "canonical": "ff" * 32, "end_hash": "00" * 32,
+            "passed": ids, "assign": {}, "base": BASE, "commits": commits, "claims": [], "disputes": {}}
+    me = checker({BASE, FP0})
+    me.models_only = set()                               # nobody shares the final checkpoint yet
+    me.ledger.round = lambda e: info
+    me.ledger.p = dict(FakeLedger.p, STEPS=2, SLICE=1, V3=0, FAIR=0)
+    me.name, me.appeal, me.audit, me.disputes, sent = "t", False, len(ids), {}, []
+    me.dispute = lambda e, t, s=None: sent.append((t, s))
+    assert me.watch(6) == [] and not sent, f"{len(sent)} honest commits disputed"
+    assert me.replays.count(1), "setup: no audit of a last slice"
 
 
 if __name__ == "__main__":

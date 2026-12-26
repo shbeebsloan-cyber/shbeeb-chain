@@ -74,6 +74,9 @@ class SignalInterrupt;
 
 /** Block files containing a block-height within MIN_BLOCKS_TO_KEEP of ActiveChain().Tip() will not be pruned. */
 inline constexpr unsigned int MIN_BLOCKS_TO_KEEP = 288;
+/** Shbeeb: rounds of blocks a pruned node keeps. After a restart, working out a round's payouts can take the blocks of the
+ *  five rounds before it. */
+inline constexpr int TRAINING_ROUNDS_TO_KEEP = 8;
 inline constexpr signed int DEFAULT_CHECKBLOCKS = 6;
 inline constexpr int DEFAULT_CHECKLEVEL{3};
 // Require that user allocate at least 550 MiB for block & undo files (blk???.dat and rev???.dat)
@@ -812,6 +815,15 @@ public:
     /** Remove invalidity status from a block, its descendants and ancestors and reconsider them for activation */
     void ResetBlockFailureFlags(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+    /**
+     * Shbeeb: check every block from `height` on again: take those of the active chain off it and forget which ones
+     * were found invalid. The next ActivateBestChain picks the best chain by the present rules.
+     * False if blocks can't be taken off (a pruned node) or on shutdown; calling it again then goes on.
+     */
+    bool RecheckFrom(int height)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_chainstate_mutex)
+        LOCKS_EXCLUDED(::cs_main);
+
     /** Replay blocks that aren't fully applied to the database. */
     bool ReplayBlocks();
 
@@ -1004,6 +1016,9 @@ private:
 
 protected:
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
+
+    /** Shbeeb: RecheckAfterRuleChange has run, so what is in the databases was checked with this version's rules. */
+    bool m_rules_checked GUARDED_BY(::cs_main){false};
 
 public:
     using Options = kernel::ChainstateManagerOpts;
@@ -1377,6 +1392,20 @@ public:
     //! best header is no longer valid / guaranteed to be the most-work
     //! header in our block-index not known to be invalid, recalculate it.
     void RecalculateBestHeader() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    /**
+     * Shbeeb: call once at startup, before blocks are connected. If this program knows a height-based rule that the one
+     * which checked our blocks didn't, or at another height, everything from that height on is checked again. A node that
+     * is upgraded after a rule began would otherwise keep refusing the right chain: it once marked its blocks invalid.
+     */
+    bool RecheckAfterRuleChange() LOCKS_EXCLUDED(::cs_main);
+
+    /** Shbeeb: which blocks are marked invalid, as one value (0: none). It covers the first invalid block of each branch, so
+     *  marking what builds on them, which happens at different times, doesn't change it. */
+    uint256 InvalidFingerprint() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    /** Shbeeb: the blocks the operator refused with invalidateblock and hasn't reconsidered, `add` included from now on. */
+    std::vector<uint256> OperatorRejected(const CBlockIndex* add = nullptr) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Returns how many blocks the best header is ahead of the current tip,
     //! or nullopt if the best header does not extend the tip.

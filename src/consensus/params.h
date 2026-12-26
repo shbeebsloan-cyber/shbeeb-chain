@@ -163,6 +163,17 @@ struct Params {
      *  204, whose checks never reached a block. Default: never. */
     int training_restitution_height{std::numeric_limits<int>::max()};
     int training_restitution_round{-1};
+    /** Rounds starting at or after this height only count commits and disputes whose payout output is a standard
+     *  address (node::TrainingPayScript), so no payout can use up the paying block's signature-check limit. */
+    int training_scripts_height{std::numeric_limits<int>::max()};
+    /** "Fair checks" (node/training.h): rounds starting at or after this height use independent checker draws, always
+     *  check the final slice, repeat disputed slices before anybody is punished, fail a commit on one proven false
+     *  slice, use the middle score, and return every deposit that wasn't earned by cheating or skipped duties. */
+    int training_fair_height{std::numeric_limits<int>::max()};
+    /** Held-out batches a check scores (protocol.py HELDOUT); bounds the highest possible score. */
+    int training_heldout{4};
+    /** Blocks at or after this height may be at most MAX_FUTURE_BLOCK_TIME_TIGHT ahead of the node's clock. */
+    int block_time_limit_height{std::numeric_limits<int>::max()};
     /** First height whose round may train the first transformer (tok-t1, phase 7) and the continual phases after it. */
     int training_transformer_height{std::numeric_limits<int>::max()};
     /** First height whose round may train tok-t2 (phase 8, ~126M weights) and the continual phases after it. */

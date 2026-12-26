@@ -64,7 +64,8 @@ const token = await (await new ContractFactory(ABI, BYTECODE, ow).deploy(owner.a
 const contract = await token.getAddress();
 const br = spawn(process.execPath, [path.resolve(HERE, '../src/bridge-server.js')], { stdio: CHECK ? 'ignore' : 'inherit', env: { ...process.env,
   BRIDGE_DIR: dir, BRIDGE_NET: 'regtest', BRIDGE_PORT: String(BRIDGE), SHBC_API: `http://127.0.0.1:${SHBC_API}`, BASE_RPC: `http://127.0.0.1:${EVM}`,
-  WSHBC_CONTRACT: contract, WRAP_CONF: process.env.WRAP_CONF || '3', EVM_CONF: '1', TICK_SECONDS: '5', HOT_MAX: '2000' } });
+  BASE_RPC_2: `http://localhost:${EVM}`,   // stands in for the second, independent server
+   WSHBC_CONTRACT: contract, WRAP_CONF: process.env.WRAP_CONF || '3', EVM_CONF: '1', TICK_SECONDS: '5', HOT_MAX: '2000' } });
 kids.push(br);
 const miner = setInterval(() => A.mine(1).catch(() => {}), 10_000);
 const bridge = async p => (await fetch(`http://127.0.0.1:${BRIDGE}/api/b${p}`)).json();

@@ -77,7 +77,7 @@ test('SHBC <-> TRX swaps through the ShbeebSwap contract (TronGrid fake)', { tim
     for (const p of [maker, taker]) await A.rpc('sendtoaddress', p.shbc.account.address, 50);
     await A.mine();
     await sleep(5200);
-    const step = async () => { await A.mine(); await sleep(5200); };
+    const step = async () => { await A.mine(30); await sleep(5200); };
     const GAS = 2_000_000n;                     // gas price is 1 wei/sun in the fake
     const near = (x, y, tol, what) => assert.ok(x - y <= tol && y - x <= tol, `${what}: ${x} vs ${y}`);
 

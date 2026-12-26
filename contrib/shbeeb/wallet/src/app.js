@@ -776,7 +776,7 @@ function exOrderForm(base, quote) {
       h('div', {}, h('span', { class: 'muted' }, 'Expires'), h('span', {}, timeLeft(pick.expires)))),
       err, h('button', { class: `btn big ex-go ${f.side}`, onclick: () => { err.textContent = ''; try { confirmEscrowTake(pick); } catch (e) { err.textContent = e.message; } } },
         `${buy ? 'Buy' : 'Sell'} ${fmtUnits(base, pick.base_amount)} ${LABEL(base)}`),
-      h('p', { class: 'muted small ex-note' }, 'Escrow orders fill whole. You pay the escrow, and it sends your coins once your payment confirms.'));
+      h('p', { class: 'muted small ex-note' }, 'Escrow orders fill whole. You pay the escrow, and it sends your coins once your payment confirms (about an hour when you pay in SHBC).'));
     return box;
   }
 
@@ -1643,7 +1643,7 @@ render();
 // The coin site holds both deposits and pays both sides, so nobody has to keep the wallet open. Tokens that cancel
 // an order are kept here, per wallet, like swap secrets.
 const ESCROW_STATUS = {
-  funding: ['Waiting for the deposit', 'Your wallet sent the coins; the order is listed once they have enough confirmations.'],
+  funding: ['Waiting for the deposit', 'Your wallet sent the coins; the order is listed once they have enough confirmations (30 blocks for SHBC, about an hour).'],
   open: ['Listed', 'Your coins are held by the escrow. You can close the wallet: the trade completes without you.'],
   reserved: ['Someone is paying', 'A buyer has 60 minutes to pay. If they don’t, the order is listed again.'],
   paying: ['Paying out', 'Both sides are in; the escrow is sending the coins.'],

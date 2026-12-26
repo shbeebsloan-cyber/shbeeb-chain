@@ -84,6 +84,7 @@ When the schedule moves to a phase that trains a different model, the next round
 weights (Model(MODEL_SEEDS[model], model)) instead of the last model.
 """
 import hashlib
+import re
 import struct
 
 MAGIC, VERSION = b"SHBT", 1
@@ -102,20 +103,24 @@ PARAMS = {
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
                      SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
-                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8, RESTITUTION=18600, RESTITUTION_ROUND=204),
+                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8, RESTITUTION=18600, RESTITUTION_ROUND=204,
+                     SCRIPTS=18600, FAIR=21600),   # FAIR-CHECKS.md
     "testnet4": dict(L=60, STEPS=600, SLICE=60, HELDOUT=4, HALVING=1_050_000, V2=360, MIN=24, PATIENCE=12, GAIN=200,
                      V3=1800, DEPOSIT=10 * COIN, BOND=COIN, MODEL2=2400, LADDER=2700, MERGE=3600, TRANSFORMER=4800, TOKT2=6000, SLICE2=6,
                      TOKT3=7200, SLICE3=2,
                      SLM=8400, SLICE4=1, FLOOR=102_720, FOREVER=20_000_000, FALLBACK=12000, EXPERTS=15000, XPHASE=13,
-                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8, RESTITUTION=NEVER, RESTITUTION_ROUND=-1),
+                     DEPOSIT_PROTECTION=10080, COMPRESS=18000, CPHASE=8, RESTITUTION=NEVER, RESTITUTION_ROUND=-1,
+                     SCRIPTS=18600, FAIR=21600),   # as main
     "regtest":  dict(L=12, STEPS=60, SLICE=10, HELDOUT=2, HALVING=150, V2=0, MIN=2, PATIENCE=1, GAIN=1,
                      V3=NEVER, DEPOSIT=COIN, BOND=COIN // 10, MODEL2=NEVER, LADDER=NEVER, MERGE=NEVER, TRANSFORMER=NEVER, TOKT2=NEVER, SLICE2=2,
                      TOKT3=NEVER, SLICE3=1, SLM=NEVER, SLICE4=1, FLOOR=3, FOREVER=NEVER, FALLBACK=NEVER, EXPERTS=NEVER, XPHASE=0,
-                     DEPOSIT_PROTECTION=NEVER, COMPRESS=NEVER, CPHASE=0, RESTITUTION=NEVER, RESTITUTION_ROUND=-1),
+                     DEPOSIT_PROTECTION=NEVER, COMPRESS=NEVER, CPHASE=0, RESTITUTION=NEVER, RESTITUTION_ROUND=-1,
+                     SCRIPTS=NEVER, FAIR=NEVER),
     # tests: -testactivationheight=trainingv3@N, trainingmodel2@N, trainingladder@N, trainingmerge@N,
     # trainingtransformer@N, trainingtokt2@N, trainingtokt3@N, trainingslm@N, trainingforever@N, trainingfallback@N,
     # trainingexperts@N (regtest XPHASE=0: experts from phase 0, so tests can use the small byte model)
     # trainingcompress@N (regtest CPHASE=0: compressed finals from phase 0, so tests can use the small byte model)
+    # trainingscripts@N (SCRIPTS: payouts and refunds only to standard addresses), trainingfair@N (FAIR: fair checks)
     # trainingrestitution@N with trainingrestitutionround@R (RESTITUTION, RESTITUTION_ROUND): see Ledger.restitution
     # FLOOR (accepted commits before Shbeeb SLM's phase may end): main = 100 tokens per weight x 126,222,336
     # weights / 122,880 tokens a commit = 102,720 exactly; regtest 3.
@@ -343,9 +348,11 @@ def encode_verdicts(epoch, entries, ver=2):
     return out
 
 
-def encode_dispute(epoch, target_txid):
-    """v3: dispute a commit of round `epoch` (posted in the commit window of round epoch + 1)."""
-    return MAGIC + bytes([3]) + b"D" + struct.pack("<I", epoch) + bytes.fromhex(target_txid)
+def encode_dispute(epoch, target_txid, slice_=None):
+    """v3: dispute a commit of round `epoch` (posted in the commit window of round epoch + 1). With fair checks a dispute
+    names the slice it calls false."""
+    return (MAGIC + bytes([3]) + b"D" + struct.pack("<I", epoch) + bytes.fromhex(target_txid)
+            + (b"" if slice_ is None else struct.pack("<H", slice_)))
 
 
 def decode(data):
@@ -368,9 +375,10 @@ def decode(data):
                 return None
             return {"kind": "C", "ver": ver, "epoch": epoch, "base": base, "fps": fps, "wits": wits,
                     "url": url.decode("utf-8", "replace")}
-        if kind == b"D" and ver == 3 and len(body) == 36:
+        if kind == b"D" and ver == 3 and len(body) in (36, 38):
             epoch, = struct.unpack_from("<I", body, 0)
-            return {"kind": "D", "ver": 3, "epoch": epoch, "target": body[4:36].hex()}
+            return {"kind": "D", "ver": 3, "epoch": epoch, "target": body[4:36].hex(),
+                    "slice": struct.unpack_from("<H", body, 36)[0] if len(body) == 38 else None}
         if kind == b"V" and ver in (2, 3):
             epoch, count = struct.unpack_from("<IB", body, 0)
             off, entries = 5, []
@@ -417,6 +425,120 @@ def op_return_data(script_hex):
     else:
         return None
     return s[i:i + n] if len(s) == i + n else None
+
+
+SECOND_CHECKERS = 3             # fair checks: trainers who repeat a slice a checker failed
+MAX_REFUNDS = 1000              # fair checks: refunds per block, from the first block of the round on
+NO_FILE = 1                     # fair checks: the "score" of a FAIL that means "I could not get the checkpoint"
+MAX_REPEATS = 6                 # fair checks: slices of the round before one trainer repeats at most
+MAX_CLAIMS = 2000               # fair checks: disputes read per round
+
+
+def fair_on(e, p):
+    """Fair checks (FAIR-CHECKS.md) for round e's commits: who checks them, and how they are settled."""
+    return e * p["L"] >= p["FAIR"] and version_for(e, p) == 3
+
+
+def pay_script(h):
+    """A standard address: P2PKH (S...), P2SH, P2WPKH and P2WSH (shb1q...), P2TR (shb1p...)."""
+    return bool(re.fullmatch("76a914[0-9a-f]{40}88ac|a914[0-9a-f]{40}87|0014[0-9a-f]{40}|(00|51)20[0-9a-f]{64}", h))
+
+
+def max_score(phase, p):
+    """The highest score a slice's checkpoint can get: every held-out token predicted with certainty."""
+    model = model_of(phase)
+    tokens = 256 if model.startswith("byte-") else 1024 if model == "tok-t1" else 2048
+    return tokens * p["HELDOUT"] << 15
+
+
+def draw(h_hex, tag, k, txid, slice_=None):
+    """Fair checks: a draw no trainer can steer: the block hash is only known once the commits are in. (Its miner could
+    throw a block away for another draw, see FAIR-CHECKS.md.)"""
+    b = bytes.fromhex(h_hex) + tag.encode() + bytes([k]) + bytes.fromhex(txid)
+    return hashlib.sha256(b if slice_ is None else b + bytes([slice_])).digest()
+
+
+def shuffled(txids, h_hex, tag, k):
+    return sorted(txids, key=lambda t: (draw(h_hex, tag, k, t), t))
+
+
+def assignment_fair(commit_txids, h_hex, nslices):
+    """{target_txid: [(checker_txid, slice), ...]}. Each seat has its own shuffle, read as a ring: a commit is checked by
+    the next one in it, so every trainer gets about one job per seat. Seat 0 replays the final slice. With two trainers
+    the only checker also replays a random earlier one: nobody may know beforehand all that will be looked at."""
+    n = len(commit_txids)
+    if n < 2:
+        return {}
+    out = {t: [] for t in commit_txids}
+    for j in range(min(MAX_CHECKERS, n - 1)):
+        ring = shuffled(commit_txids, h_hex, "seat", j)
+        for i, t in enumerate(ring):
+            taken = {c for c, _ in out[t]}
+            c = 1
+            while ring[(i + c) % n] in taken:
+                c += 1
+            s = nslices - 1 if j == 0 else (int.from_bytes(draw(h_hex, "slice", 0, t), "big") + j - 1) % (nslices - 1)
+            out[t].append((ring[(i + c) % n], s))
+            if n == 2:
+                out[t].append((ring[(i + c) % n], int.from_bytes(draw(h_hex, "slice", 0, t), "big") % (nslices - 1)))
+    return out
+
+
+def middle_score(status, scores):
+    """The middle of a commit's passed checks' scores (of two, the lower one); None when it has none. 0: no score to give."""
+    xs = sorted(x for x, st in zip(scores, status) if st == "pass" and x)
+    return xs[(len(xs) - 1) // 2] if xs else None
+
+
+def parts_fair(prev, claims, order, h_hex, nslices):
+    """Fair checks: {(target, slice): part}, the slices of round `prev` this round's trainers repeat. Slices a checker
+    failed, and final slices nobody answered for, come first; then the slices disputes name."""
+    parts, opened = {}, []
+    for t in sorted(prev["assign"]):
+        js, st = prev["assign"][t], prev["jobs"][t]
+        answered = sum(x in ("pass", "fail") for x in st)
+        for (_, s), x in zip(js, st):
+            alone = len(js) == 2 and js[0][0] == js[1][0]            # a single checker with two slices: both have to pass
+            missing = x not in ("pass", "fail") and (alone or s == nslices - 1 and 2 * (answered + 1) > len(js))
+            if x == "fail" or missing:
+                opened.append((draw(h_hex, "part", 0, t, s), (t, s)))
+                parts[t, s] = {"automatic": True, "first_fail": x == "fail"}
+    opened.sort()
+    cap = max(MAX_DISPUTES, len(order))
+    for _, key in opened[cap:]:
+        del parts[key]
+    opened = opened[:cap]
+    disputed = 0
+    for c in claims:
+        key = c["target"], c["slice"]
+        if key in parts or disputed >= MAX_DISPUTES:
+            continue
+        disputed += 1
+        parts[key] = {"automatic": False, "first_fail": False}
+        opened.append((draw(h_hex, "part", 0, *key), key))
+    ring, at = shuffled(order, h_hex, "again", 0), 0
+    for part in parts.values():
+        part.update(jury=[], status=[], scores=[], verdict="open")
+    # What the checkers themselves found comes before disputes, which anybody can buy.
+    for _, key in sorted(opened, key=lambda x: (not parts[x[1]]["automatic"], x)) if ring else []:
+        seats = min(SECOND_CHECKERS if parts[key]["automatic"] else JURY, len(ring))
+        if at + seats > MAX_REPEATS * len(ring):         # nobody is asked for more: it stays open, bonds come back
+            continue
+        parts[key].update(jury=[ring[(at + i) % len(ring)] for i in range(seats)], status=[None] * seats, scores=[None] * seats)
+        at += seats
+    return parts
+
+
+def decide_part(part):
+    """Only the trainers who repeat a slice decide about it, and it always takes two who agree. The checker whose FAIL started
+    this doesn't count again (they may be drawn to repeat it too, and nobody can tell). "false": at least two FAILs, more than
+    PASSes (a disputed slice: from most of its jury). "true": more PASSes than FAILs, at least two when somebody failed it
+    before (a disputed slice: from most of its jury). Else "open"."""
+    ok, bad = part["status"].count("pass"), part["status"].count("fail")
+    if part["automatic"]:
+        return "false" if bad >= 2 and bad > ok else "true" if ok > bad and ok >= 1 + part["first_fail"] else "open"
+    n = len(part["status"])
+    return "false" if bad >= 2 and 2 * bad > n else "true" if ok > 0 and 2 * ok > n else "open"
 
 
 def assignment(commit_txids, h_hex, nslices):
@@ -467,6 +589,11 @@ def ticket_like(vout, p):
     return round(vout["value"] * COIN) >= MIN_TICKET and len(h) <= 2 * MAX_TICKET_SCRIPT and not h.startswith("6a")
 
 
+def ticket_ok(vout, e, p):
+    """ticket_like, and from SCRIPTS on (by the round the entry is in) a standard address."""
+    return ticket_like(vout, p) and (e * p["L"] < p["SCRIPTS"] or pay_script(vout["scriptPubKey"]["hex"]))
+
+
 class Ledger:
     """Reads the chain through RPC and applies the rules. Caches finished rounds."""
 
@@ -486,6 +613,12 @@ class Ledger:
 
     def epoch_seed(self, e):
         return self.rpc("getblockhash", max(e * self.p["L"] - 1, 0))
+
+    def work_seed(self, e, script, coin):
+        """The seed of one trainer's batches in round e. With fair checks it is tied to the coin that pays for the commit
+        (input 0, "txid:vout"): a coin is spent once, so the same training can't be entered, and paid, twice."""
+        seed = f"{self.epoch_seed(e)}:{script}"
+        return f"{seed}:{coin}" if fair_on(e, self.p) else seed
 
     def model_for(self, e):
         """Fingerprint of the shared model that round e trains from."""
@@ -558,6 +691,7 @@ class Ledger:
         nslices = self.p["STEPS"] // self.p["SLICE"]
         ver = version_for(e, self.p)
         prev_v3 = ver == 3 and e >= 1 and version_for(e - 1, self.p) == 3
+        fair, prev_fair = fair_on(e, self.p), prev_v3 and fair_on(e - 1, self.p)
         commits, verdicts, dispute_list = {}, {}, []
         for h in range(e * L, min((e + 1) * L, tip + 1)):
             in_commit = h < e * L + half
@@ -568,8 +702,9 @@ class Ledger:
                 msg = decode(data) if data is not None else None
                 if (not parked and msg and msg["kind"] == "D" and prev_v3 and in_commit and msg["epoch"] == e - 1
                         and len(tx["vout"]) >= 3 and tx["vout"][1]["scriptPubKey"]["hex"] == DEPOSIT_SCRIPT
-                        and round(tx["vout"][1]["value"] * COIN) >= self.p["BOND"] and ticket_like(tx["vout"][2], self.p)):
-                    dispute_list.append({"txid": tx["txid"], "target": msg["target"], "height": h,
+                        and round(tx["vout"][1]["value"] * COIN) >= self.p["BOND"] and ticket_ok(tx["vout"][2], e, self.p)
+                        and (msg["slice"] is not None) == prev_fair):
+                    dispute_list.append({"txid": tx["txid"], "target": msg["target"], "slice": msg["slice"], "height": h,
                                          "bond": round(tx["vout"][1]["value"] * COIN),
                                          "script": tx["vout"][2]["scriptPubKey"]["hex"]})
                     continue
@@ -577,7 +712,7 @@ class Ledger:
                     continue
                 if msg["kind"] == "C" and in_commit:
                     if (msg["base"] not in lane_of or len(msg["fps"]) != nslices or len(tx["vout"]) < 2
-                            or not ticket_like(tx["vout"][1], self.p)):
+                            or not ticket_ok(tx["vout"][1], e, self.p)):
                         continue
                     deposit = 0
                     if ver == 3:
@@ -587,7 +722,8 @@ class Ledger:
                         deposit = round(tx["vout"][2]["value"] * COIN)
                     commits[tx["txid"]] = {"fps": msg["fps"], "wits": msg["wits"], "url": msg["url"],
                                            "script": tx["vout"][1]["scriptPubKey"]["hex"], "height": h,
-                                           "deposit": deposit, "base": msg["base"], "lane": lane_of[msg["base"]]}
+                                           "deposit": deposit, "base": msg["base"], "lane": lane_of[msg["base"]],
+                                           "coin": "%s:%s" % (tx["vin"][0].get("txid"), tx["vin"][0].get("vout"))}
                 elif msg["kind"] == "V" and not in_commit:
                     vin = tx["vin"][0]
                     verdicts.setdefault((vin.get("txid"), vin.get("vout")), []).append(msg)
@@ -597,11 +733,13 @@ class Ledger:
             a1 = assignment(order, mid_hash, nslices) if mid_hash else {}
             assign = {t: [job] for t, job in a1.items()}
         else:
-            assign = assignment_v2(order, mid_hash, nslices) if mid_hash else {}
+            assign = (assignment_fair if fair else assignment_v2)(order, mid_hash, nslices) if mid_hash else {}
         # v3: disputes against round e-1 (first per target, at most MAX_DISPUTES), judged by a jury of this round
         prev = self.round(e - 1) if prev_v3 else None
+        claims = [d for d in dispute_list if d["target"] in prev["commits"] and d["slice"] < nslices][:MAX_CLAIMS] if prev_fair else []
+        parts = parts_fair(prev, claims, order, mid_hash, nslices) if prev_fair and mid_hash else {}
         disputes = {}
-        for d in dispute_list:
+        for d in dispute_list if not prev_fair else []:
             if len(disputes) < MAX_DISPUTES and d["target"] in prev["commits"] and d["target"] not in disputes:
                 disputes[d["target"]] = d
         jury = jury_assignment(order, mid_hash, disputes, nslices) if (disputes and mid_hash) else {}
@@ -627,15 +765,47 @@ class Ledger:
                     if ent["target"] == target and ent["slice"] == s:
                         if not ent["ok"]:
                             jobs[target][j] = "fail"
+                            scores[target][j] = ent["score"] if fair else None
                         elif witness(ent["reveal"]) == target_wits[target][s]:
                             jobs[target][j] = "pass"
                             scores[target][j] = ent["score"]
                         else:
                             jobs[target][j] = "forged"
                         break
+        if fair:                                         # a score nobody can reach proves the checker made it up
+            top = max_score(start["phase"], self.p)
+            for t in assign:
+                jobs[t] = ["forged" if st == "pass" and x > top else st for st, x in zip(jobs[t], scores[t])]
+        absent, forged, juror_bad = set(), set(), set()
+        for (t, s), part in parts.items():               # fair checks: slices of round e-1 repeated by this round
+            for j, juror in enumerate(part["jury"]):
+                for ent in next(iter(verdicts.get((juror, 1), [])), {"entries": []})["entries"]:
+                    if ent["target"] == t and ent["slice"] == s:
+                        part["status"][j] = ("fail" if not ent["ok"] else
+                                             "pass" if witness(ent["reveal"]) == prev["commits"][t]["wits"][s] else "forged")
+                        break
+            part["verdict"] = decide_part(part)
+            for juror, st in zip(part["jury"], part["status"]):
+                if st == "forged":
+                    forged.add(juror)
+                # not repeating a slice costs the pay only: strangers' disputes must not cost anyone a deposit
+                if st is None or (st, part["verdict"]) in (("fail", "true"), ("pass", "false")):
+                    juror_bad.add(juror)
+        for t, js in all_jobs:
+            for (checker, _), st in zip(js, jobs[t]):
+                if st is None and t in assign:       # jury duty: juror_bad below, never the deposit
+                    absent.add(checker)
+                if st == "forged":
+                    forged.add(checker)
         if ver == 1:
             passed = {t for t in order if jobs.get(t) and jobs[t][0] == "pass"}
             dutiful = {js[0][0] for t, js in assign.items() if jobs[t][0] is not None}
+        elif fair:
+            # seat 0 is the final slice; a commit with an open FAIL waits for the second check, and the next model does
+            # without it
+            passed = {t for t in order if t in assign and jobs[t][0] == "pass" and "fail" not in jobs[t]
+                      and 2 * jobs[t].count("pass") > len(jobs[t])}
+            dutiful = set(order) - absent - forged
         else:
             passed = {t for t in order if t in assign and 2 * jobs[t].count("pass") > len(jobs[t])}
             dutiful = set(order)
@@ -646,15 +816,16 @@ class Ledger:
                         dutiful.discard(checker)
         # v3: jury decisions, and jurors that didn't do their jury duty
         good = {t: 2 * jobs[t].count("pass") > len(js) for t, js in jury.items()}
-        juror_bad = set()
         for t, js in jury.items():
             for j, (juror, _) in enumerate(js):
                 st = jobs[t][j]
                 if st is None or st == "forged" or (st == "fail" and good[t]):
                     juror_bad.add(juror)
-        dutiful -= juror_bad
+        if not fair:
+            dutiful -= juror_bad
         accepted = [t for t in order if t in passed and t in dutiful]
-        score = {t: min(x for x, st in zip(scores[t], jobs[t]) if st == "pass") for t in accepted}
+        score = {t: middle_score(jobs[t], scores[t]) or 0 if fair else min(x for x, st in zip(scores[t], jobs[t]) if st == "pass")
+                 for t in accepted}
         if len(accepted) > MAX_PAYOUTS:
             accepted = sorted(sorted(accepted, key=lambda t: -score[t])[:MAX_PAYOUTS])   # stable: ties keep txid order
         result = {t: {"ok": t in passed, "score": score.get(t, 0), "jobs": jobs[t]} for t in assign}
@@ -667,6 +838,9 @@ class Ledger:
                 finals = sorted(commits[t]["fps"][-1] for t in acc)
                 if len(finals) == 1:
                     return finals[0], score[acc[0]], []
+                if fair:                                     # the middle of all their passed checks: one checker can't move it
+                    mid = middle_score([x for t in acc for x in jobs[t]], [x for t in acc for x in scores[t]])
+                    return merge_id(finals), mid or 0, finals
                 return merge_id(finals), sum(score[t] for t in acc) // len(acc), finals
             best = None
             for t in acc:                                    # highest score; ties go to the lowest txid
@@ -732,7 +906,8 @@ class Ledger:
                 "mid_hash": mid_hash, "result": result, "accepted": accepted, "lanes": lanes, "next_lanes": next_lanes,
                 "canonical": canonical, "merged": merged, "end_hash": end_hash,
                 "passed": passed, "jobs": jobs, "scores": scores, "juror_bad": juror_bad,
-                "disputes": disputes, "jury": jury, "good": good}
+                "disputes": disputes, "jury": jury, "good": good,
+                "absent": absent, "forged": forged, "claims": claims, "parts": parts}
         info["final_prev"] = self._final(prev, info) if prev_v3 else None
         if end_hash:
             self.rounds[e] = info
@@ -740,6 +915,8 @@ class Ledger:
 
     def _final(self, prev, cur):
         """v3: round e-1 (prev) made final by round e (cur): who is paid in round e+1, and the refunds."""
+        if fair_on(prev["epoch"], self.p):
+            return self._final_fair(prev, cur)
         final_good = {t: cur["good"][t] if t in cur["good"] else t in prev["passed"] for t in prev["order"]}
         dutiful = set(prev["order"]) - prev["juror_bad"]
         deposit_ok = dutiful.copy()
@@ -776,6 +953,67 @@ class Ledger:
                 outcome[t] = "lost"
         return {"epoch": prev["epoch"], "good": final_good, "paid": paid, "refunds": refunds, "protected": protected, "outcome": outcome}
 
+    def _final_fair(self, prev, cur):
+        """Fair checks: a commit with one slice proven false fails whole; a checker who was wrong loses the pay, not the
+        deposit; when most checks are missing nobody loses a deposit for it. Mirrors node::FinalFair."""
+        last = self.p["STEPS"] // self.p["SLICE"] - 1
+        parts = cur["parts"]
+        every = [st for t in prev["assign"] for st in prev["jobs"][t]]      # own checks only, no jury duty
+        too_few = 2 * sum(st is not None for st in every) < len(every)
+        verdict = lambda t, s: parts[t, s]["verdict"] if (t, s) in parts else None
+        proven_false = {t for (t, _), x in parts.items() if x["verdict"] == "false"}
+        caught = {t for (t, _), x in parts.items() if x["verdict"] == "false" and x["automatic"]}
+        good, wrong = set(), set()
+        for t, js in prev["assign"].items():
+            ok, final_ok, still_open = 0, False, False
+            # most of its checkers, at least two of them, could not get the files: shared too late, so they were not wrong. One
+            # checker alone can't use this as an excuse for not checking. It stops nobody's pay.
+            without = [c for (c, _), st, sc in zip(js, prev["jobs"][t], prev["scores"][t]) if st == "fail" and sc == NO_FILE]
+            withheld = len(set(without)) >= 2 and 2 * len(without) > len(js)
+            for (checker, s), st, score in zip(js, prev["jobs"][t], prev["scores"][t]):
+                v = verdict(t, s)
+                passed = st == "pass" or (v == "true" and parts[t, s]["automatic"])
+                ok += passed
+                final_ok = final_ok or (s == last and passed)
+                still_open = still_open or (st == "fail" and v != "true")
+                sorry = withheld and score == NO_FILE or excused(prev["commits"], checker, t, s)
+                if (st == "fail" and v == "true" and not sorry) or (st == "pass" and v == "false"):
+                    wrong.add(checker)
+                # fewer than three trainers in the next round can't settle it, and neither can anyone when there are more
+                # slices to repeat than places: a FAIL must not win its sender the others' share
+                judged = len(cur["commits"]) >= 3 and (t, s) in parts and parts[t, s]["jury"]
+                if st == "fail" and v not in ("true", "false") and not judged:
+                    wrong.add(checker)
+            if final_ok and not still_open and 2 * ok > len(js) and t not in proven_false:
+                good.add(t)
+        paid = [t for t in prev["order"] if t in good and t not in prev["absent"] | prev["forged"] | prev["juror_bad"] | wrong]
+        if len(paid) > MAX_PAYOUTS:
+            sc = {t: middle_score(prev["jobs"][t], prev["scores"][t]) or 0 for t in paid}
+            paid = sorted(sorted(paid, key=lambda t: -sc[t])[:MAX_PAYOUTS])
+        back = [t for t in prev["order"] if t not in proven_false and t not in prev["forged"] and (too_few or t not in prev["absent"])]
+        refunds = [(prev["commits"][t]["script"], prev["commits"][t]["deposit"]) for t in back if prev["commits"][t]["deposit"] > 0]
+        outcome, rewarded = {}, set()
+        for c in cur["claims"]:
+            v, amount = verdict(c["target"], c["slice"]), c["bond"]
+            outcome[c["txid"]] = {"true": "lost", "false": "won"}.get(v, "undecided")
+            if v == "true":
+                continue
+            if v == "false" and c["target"] not in caught and c["target"] not in rewarded:
+                rewarded.add(c["target"])        # half at most: a cheater who disputes their own commit loses the rest
+                amount += prev["commits"][c["target"]]["deposit"] // 2
+            if amount > 0:
+                refunds.append((c["script"], amount))
+        return {"epoch": prev["epoch"], "good": {t: t in good for t in prev["order"]}, "paid": paid, "refunds": refunds,
+                "protected": [t for t in back if t not in paid], "outcome": outcome, "proven_false": proven_false}
+
+    def _refunds_at(self, fin, e, height):
+        """The refunds of round e-2 the block at `height` (in round e) re-issues: all in its first block, or with fair
+        checks MAX_REFUNDS in each block until they are done."""
+        at = height - e * self.p["L"]
+        if fair_on(fin["epoch"], self.p):
+            return fin["refunds"][at * MAX_REFUNDS:(at + 1) * MAX_REFUNDS]
+        return [r for r in fin["refunds"] if r[1] > 0] if at == 0 else []
+
     def payouts(self, height):
         """[(scriptPubKey hex, sats)] the coinbase at `height` must pay, in order, after the miner's output.
         v1/v2 rounds are paid in the next round; v3 rounds two rounds later, with refunds in that round's first block."""
@@ -794,9 +1032,13 @@ class Ledger:
             if n:
                 each = subsidy(height, self.p) * SHARE_PCT // 100 // n
                 out += [(prev2["commits"][t]["script"], each) for t in fin["paid"]]
-            if height == e * self.p["L"]:
-                out += [r for r in fin["refunds"] if r[1] > 0]
-        return out + self.restitution(height)
+            out += self._refunds_at(fin, e, height)
+        return [x for x in out + self.restitution(height) if self._payable(x, height)]
+
+    def _payable(self, x, height):
+        """From SCRIPTS on only standard addresses are paid, whatever round the entry is from: one mined before that height
+        could otherwise make the block that pays it later invalid."""
+        return height < self.p["SCRIPTS"] or pay_script(x[0])
 
     def restitution(self, height):
         """One-off restitution (v0.2.8; main: block 18,600 for round 204, whose checks never reached a block). The block
@@ -818,7 +1060,7 @@ class Ledger:
     def refund_total(self, height):
         """v3: extra coinbase value allowed at `height` (refunds re-issue burned deposits and bonds)."""
         e = height // self.p["L"]
-        total = sum(a for _, a in self.restitution(height))
-        if e >= 2 and version_for(e - 2, self.p) == 3 and height == e * self.p["L"]:
-            total += sum(a for _, a in self.round(e - 1)["final_prev"]["refunds"])
+        total = sum(x[1] for x in self.restitution(height) if self._payable(x, height))
+        if e >= 2 and version_for(e - 2, self.p) == 3:
+            total += sum(x[1] for x in self._refunds_at(self.round(e - 1)["final_prev"], e, height) if self._payable(x, height))
         return total

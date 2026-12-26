@@ -13,10 +13,13 @@ h = open(os.path.join(ROOT, "src/node/training.h")).read()
 cpp = open(os.path.join(ROOT, "src/node/training.cpp")).read()
 
 models = list(dict.fromkeys(m for m, _ in P.STAGES))
-table = re.findall(r'\{(nullptr|"([0-9a-f]{64})"), (\d+)(, true)?\}', h.split("TRAINING_MODELS[]")[1].split("};")[0])
+table = re.findall(r'\{(nullptr|"([0-9a-f]{64})"), (\d+), (\d+)(, \d+)?\}', h.split("TRAINING_MODELS[]")[1].split("};")[0])
 assert len(table) == len(models), (len(table), models)
-for i, (model, (_, fp, size, pieced)) in enumerate(zip(models, table)):
+for i, (model, (_, fp, size, tokens, pieced)) in enumerate(zip(models, table)):
     assert int(size) == ptrain.node_size(model) and bool(pieced) == ptrain.pieced(model), (model, size, pieced)
+    # the highest possible score and the real size of pieced checkpoints (file sharing refuses anything else)
+    assert P.max_score(next(k for k, (m, _) in enumerate(P.STAGES) if m == model), P.PARAMS["main"]) == int(tokens) * 4 << 15, (model, tokens)
+    assert not pieced or int(pieced[2:]) == ptrain.checkpoint_size(model), (model, pieced)
     if i:
         assert fp == P.init_fp(model, compute=True), (model, fp, P.init_fp(model, compute=True))
         assert model not in P.INIT_FPS or P.INIT_FPS[model] == fp, model

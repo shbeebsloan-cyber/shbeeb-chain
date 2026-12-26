@@ -2,6 +2,7 @@
 """The node's training file downloader against pretend peers (harness/blobs_check.cpp), about two minutes.
 
   blobs_test.py [--build build]        needs a finished build (it links the node's own library)
+  blobs_test.py --root <checkout>      test another version (its src/ and build/)
 """
 import argparse, os, shutil, subprocess, sys, tempfile
 
@@ -11,9 +12,13 @@ sys.path.insert(0, HERE)
 from schedule_test import LIBS  # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--build", default=os.path.join(ROOT, "build"))
-ap.add_argument("--blobs", default=os.path.join(ROOT, "src/node/blobs.cpp"), help="another version of blobs.cpp to test")
+ap.add_argument("--root", default=ROOT, help="another checkout to test")
+ap.add_argument("--build")
+ap.add_argument("--blobs", help="another version of blobs.cpp to test")
 a = ap.parse_args()
+ROOT = os.path.abspath(a.root)
+a.build = a.build or os.path.join(ROOT, "build")
+a.blobs = a.blobs or os.path.join(ROOT, "src/node/blobs.cpp")
 tmp = tempfile.mkdtemp(prefix="shbeeb-blobs-")
 try:
     exe = os.path.join(tmp, "check")

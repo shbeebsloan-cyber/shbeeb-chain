@@ -20,6 +20,7 @@ import { ShbeebApi, EsploraApi } from './backends.js';
 import { BitcoreApi } from './legacy.js';
 import { utxoVault, evmVault, solVault, tronVault } from './escrowVaults.js';
 import { COIN_IDS, COINS } from './coins.js';
+import { visitorOf } from './serverutil.js';
 import { newPhrase, SHBC_NETS, BTC_NETS, LTC_NETS } from './keys.js';
 
 const env = process.env;
@@ -132,7 +133,7 @@ http.createServer(async (req, res) => {
     } catch (e) { return json(res, 401, { error: e.message }); }
     let body = {};
     if (req.method === 'POST') {
-      const ip = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
+      const ip = visitorOf(req);
       const quota = rig ? limited(`r:${rig.id}`, 900) : acct ? limited(`k:${acct.id}`, 600)
         : limited(p === '/rent/rigs' ? `rig:${ip}` : ip, p === '/keys' || p === '/rent/rigs' ? 5 : 30);
       if (quota) return json(res, 429, { error: 'too many requests; try again later' });

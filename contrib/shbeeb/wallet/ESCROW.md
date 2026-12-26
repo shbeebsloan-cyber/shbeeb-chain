@@ -66,7 +66,7 @@ bot pays each deposit itself. The wallet creates keys under Settings → API key
   `m/44'/195'/<0|1>'/0/<n>`, Solana `m/44'/501'/<1000+n>'/0'`), so a payout can only spend that order's or take's coins.
 - Payouts are written to the database (signed transaction and all) before they are broadcast, and resent after a
   restart, so a crash can't pay anyone twice.
-- Limits per order keep the amount at risk small (`src/coins.js`: e.g. 20,000 SHBC, 0.01 BTC, 2 LTC, 0.5 ETH, 1,000 USDT).
+- Limits per order keep the amount at risk small (`src/coins.js`: e.g. 2,000 SHBC, 0.01 BTC, 2 LTC, 0.5 ETH, 1,000 USDT).
 - `/api/e/reserves` shows, per coin, what the escrow holds and what it owes, so anyone can check it is all there.
 - The escrow seed lives only on the server (file mode 600, its own user). Whoever controls the server controls
   the coins in open orders; that is the trade-off for not keeping a wallet open.

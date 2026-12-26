@@ -107,6 +107,16 @@ public:
     void ReadReindexing(bool& fReindexing);
     void WriteFlag(const std::string& name, bool fValue);
     bool ReadFlag(const std::string& name, bool& fValue);
+    /** Shbeeb: the height-based rules the blocks in this database were checked with (name, height). */
+    void WriteRules(const std::vector<std::pair<std::string, int>>& rules);
+    bool ReadRules(std::vector<std::pair<std::string, int>>& rules);
+    /** Shbeeb: how far they were checked: the chain's tip and the best invalid block. A version that doesn't know this
+     *  record leaves it as it was, so we can tell which blocks another version added or refused. */
+    void WriteRulesTip(const std::pair<uint256, uint256>& tip_and_invalid);
+    bool ReadRulesTip(std::pair<uint256, uint256>& tip_and_invalid);
+    /** Shbeeb: the blocks the operator refused by hand (invalidateblock), which checking blocks again must not undo. */
+    void WriteRejected(const std::vector<uint256>& blocks);
+    bool ReadRejected(std::vector<uint256>& blocks);
     bool LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex, const util::SignalInterrupt& interrupt)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 };

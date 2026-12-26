@@ -48,6 +48,14 @@ const std::string UA_NAME("Satoshi");
     #endif
 #endif
 
+#ifdef BUILD_GIT_TAG
+extern const char SHBEEB_BUILD[]{"shbeeb-build:" BUILD_GIT_TAG};
+#elif defined(BUILD_GIT_COMMIT)
+extern const char SHBEEB_BUILD[]{"shbeeb-build:" BUILD_GIT_COMMIT};
+#else
+extern const char SHBEEB_BUILD[]{"shbeeb-build:unknown"};
+#endif
+
 static std::string FormatVersion(int nVersion)
 {
     return strprintf("%d.%d.%d", nVersion / 10000, (nVersion / 100) % 100, nVersion % 100);

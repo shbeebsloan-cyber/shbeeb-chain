@@ -32,6 +32,24 @@ have no browser extensions, so for MetaMask they open the web wallet.
    `WSHBC_CONTRACT`, `START_BLOCK`, `COLD_ADDRESS` (systemd unit like shbeeb-escrow).
 6. Liquidity pool (below), then announce plainly that wSHBC is custodial.
 
+## Two sources for every payout
+
+The bridge must not trust one server's word for money.
+
+* **SHBC deposits** are read from our own node through `seed/wallet_api.py` on the same machine (`SHBC_API`, default
+  `http://127.0.0.1:8097`). On the main network the bridge doesn't start with any other machine's address.
+* **Unwraps** are found through `BASE_RPC` and paid only after a second server of another company (`BASE_RPC_2`) shows the same
+  burn: same transaction, contract, id, sender, amount and SHBC address, successful, `EVM_CONF` blocks deep, and within the
+  contract's own count of unwraps on both. If they differ the unwrap is held (`held-mismatch`) and `/api/b/info` shows an alarm. If the second
+  server is behind or down, unwraps wait and an alarm shows after 15 minutes.
+
+To set up on the server:
+
+1. Start the wallet API as a service of its own next to the node:
+   `python3 wallet_api.py --rpcport 9732 --datadir ~/.shbeeb --chain main --listen 127.0.0.1:8097`.
+2. In the bridge's unit set `SHBC_API=http://127.0.0.1:8097`, `BASE_RPC` and `BASE_RPC_2`; restart it after the wallet API.
+3. Check `lastTick` and `alarm` in `/api/b/info`, then do one small wrap and one small unwrap.
+
 ---
 
 The original plan follows; where it says Polygon, read Base, and the deposit flow is per-address (no OP_RETURN).

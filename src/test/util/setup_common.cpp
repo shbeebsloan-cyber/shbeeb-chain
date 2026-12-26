@@ -426,9 +426,10 @@ TestChain100Setup::TestChain100Setup(
 
     {
         LOCK(::cs_main);
-        assert(
-            m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "0ee6e270d6594249e548110619f7bd690695beb219b915da4a2e84e2b61ed60f");
+        const std::string tip{m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString()};
+        if (tip != "4c581f4c79c2393d7bae1e54f01d2248d7aec330c876879183ab06ef0b28b82e") {
+            throw std::runtime_error("TestChain100Setup: unexpected tip " + tip);
+        }
     }
 }
 
@@ -461,7 +462,7 @@ CBlock TestChain100Setup::CreateBlock(
     }
     RegenerateCommitments(block, *Assert(m_node.chainman));
 
-    while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+    while (!CheckProofOfWork(block.GetPoWHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
 
     return block;
 }

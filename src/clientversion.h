@@ -32,7 +32,10 @@ extern const std::string UA_NAME;
 
 /** Shbeeb Chain's own release number (CLIENT_VERSION is the Bitcoin Core release it is built on). Nodes tell each other
  *  this in their user agent, so the network can see who has updated. Bump it with every release. */
-inline constexpr const char* SHBEEB_VERSION{"0.2.10"};
+inline constexpr const char* SHBEEB_VERSION{"0.2.11"};
+/** What this program was built from: "shbeeb-build:<release tag>", or "shbeeb-build:<commit>[-dirty]" for anything else.
+ *  -version prints it, and install/make-packages.sh looks for it in every program it packs. */
+extern const char SHBEEB_BUILD[];
 
 
 std::string FormatFullVersion();

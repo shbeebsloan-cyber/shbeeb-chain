@@ -328,10 +328,30 @@ class Index:
         return [dict(self.outputs[k], outpoint=k, spent=self.spends.get(k)) for k in self.scripts.get(script_hex, [])]
 
 
+def unspent(call, error, addrs):
+    """Confirmed unspent outputs of these addresses, in scantxoutset's shape. Read from the node's address index: a lookup of
+    these addresses only, where scantxoutset reads every coin there is, one caller at a time. A node without the index (or
+    older than getaddressunspent), or an address with too long a history, still gets the scan."""
+    if not LOOKUPS.acquire(timeout=20):
+        raise error("too many address lookups at once, try again in a moment")
+    try:
+        return call("getaddressunspent", addrs)
+    except error as e:
+        if not re.search("Method not found|address index|too many transactions", str(e)):
+            raise
+    finally:
+        LOOKUPS.release()
+    with SCAN_LOCK:
+        return call("scantxoutset", "start", [f"addr({a})" for a in addrs])
+
+
+LOOKUPS = threading.BoundedSemaphore(4)   # a busy address can take the node a moment: only a few at a time
+SCAN_LOCK = threading.Lock()              # the node runs one scantxoutset at a time
+
+
 class Api:
     def __init__(self, rpc):
         self.rpc = rpc
-        self.scan_lock = threading.Lock()   # the node runs one scantxoutset at a time
         self.index = Index(rpc)
         self.last_refresh = 0
         self.price_lock = threading.Lock()
@@ -346,8 +366,7 @@ class Api:
     def utxos(self, addrs):
         """Confirmed unspent outputs of these addresses plus unconfirmed ones paying them, minus those already spent
         in the mempool. Each has its address, scriptPubKey, height (0 = unconfirmed) and whether it is mined (coinbase)."""
-        with self.scan_lock:
-            res = self.rpc("scantxoutset", "start", [f"addr({a})" for a in addrs])
+        res = unspent(self.rpc, RpcError, addrs)
         if not res.get("success", True):
             raise RpcError("scan failed")
         want = set(addrs)

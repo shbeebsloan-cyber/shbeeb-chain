@@ -17,6 +17,8 @@
 #include <limits>
 #include <tuple>
 
+#include <node/training.h>
+
 namespace node {
 
 using Clock = std::chrono::steady_clock;
@@ -44,7 +46,7 @@ BlobManager::BlobManager(fs::path dir) : m_dir{std::move(dir)}
 {
     // -trainingservemb: most MiB of training files served to all peers together per day (0 = no limit), so a
     // node on a metered connection (e.g. a cloud server) has a bounded upload bill.
-    m_daily_limit = uint64_t(std::max<int64_t>(0, gArgs.GetIntArg("-trainingservemb", 0))) * 1024 * 1024;
+    m_daily_limit = uint64_t(std::max<int64_t>(0, gArgs.GetIntArg("-trainingservemb", BLOB_SERVE_MB_DEFAULT))) * 1024 * 1024;
     m_keep_new = std::chrono::seconds{std::max<int64_t>(0, gArgs.GetIntArg("-trainingkeepnew", std::chrono::seconds{KEEP_NEW}.count()))};
     // -trainingmaxmb / -trainingminfreemb: training files never fill the disk. Past either limit, downloads wait and
     // files the network doesn't need for checking right now (kept only to serve, or no longer needed) are deleted.
@@ -241,9 +243,10 @@ void BlobManager::Prune(const std::map<uint256, uint32_t>& wanted)
     if (n) LogInfo("training files: removed %u files (%s) that checking doesn't need now, to stay within the disk limits\n", n, Gb(freed));
 }
 
-void BlobManager::Update(const std::map<uint256, uint32_t>& wanted)
+void BlobManager::Update(const std::map<uint256, uint32_t>& wanted, const std::map<uint256, BlobTotal>& totals)
 {
     LOCK(m_mutex);
+    m_totals = totals;
     m_wanted_raw = wanted;
     Refresh();
 }
@@ -283,6 +286,15 @@ void BlobManager::Refresh()
         std::ifstream f{PathOf(h).std_path(), std::ios::binary};
         std::vector<unsigned char> index{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
         if (index.empty() || index.size() % 36 || index.size() / 36 > BLOB_MAX_PIECES) continue;
+        // The index is written by whoever posted the commit: it may not make us fetch more than the model is big.
+        uint64_t total = 0;
+        for (size_t i = 0; i < index.size(); i += 36) total += ReadLE32(index.data() + i + 32);
+        const auto t = m_totals.find(h);
+        const BlobTotal most = t == m_totals.end() ? BlobTotal{0, TrainingLargestModel()} : t->second;
+        if (!most.Fits(total)) {
+            LogDebug(BCLog::NET, "training files: ignoring piece index %s: its pieces add up to %u bytes, not %u\n", h.GetHex(), total, std::max(most.model, most.update));
+            continue;
+        }
         for (size_t i = 0; i < index.size(); i += 36) {
             uint256 piece;
             std::reverse_copy(index.begin() + i, index.begin() + i + 32, piece.begin()); // same order as BlobHash
@@ -360,6 +372,7 @@ void BlobManager::Reset(Download& d, bool tried, bool keep_data)
     d.peer = -1;
     d.ahead = 1;
     if (!keep_data) { // bad data: start over. Otherwise the next peer continues where this one stopped (the
+        d.sources.clear();
         d.buf.clear(); // whole file's hash is still checked at the end)
         d.buf.shrink_to_fit();
     }
@@ -372,8 +385,9 @@ void BlobManager::RemovePeer(BlobPeer peer)
     m_peers.erase(peer);
     m_served.erase(peer);
     m_idle_until.erase(peer);
+    m_slow_until.erase(peer);
     for (auto& [h, d] : m_downloads) {
-        if (d.peer == peer) Reset(d, false, /*keep_data=*/true);
+        if (d.peer == peer) Reset(d, false, /*keep_data=*/!d.whole);
         d.tried.erase(peer);
     }
 }
@@ -399,16 +413,31 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
     }
     uint64_t memory = 0;
     size_t inflight = 0; // downloads moving data (asking a peer whether it has a file costs nothing to hold)
+    bool slow_busy = false; // a slow peer already has a download
     Download* ours{nullptr};
     const uint256* ours_h{nullptr};
     for (auto a = m_active.begin(); a != m_active.end();) {
         const auto it = m_downloads.find(*a);
         if (it != m_downloads.end()) {
             Download& d = it->second;
-            if (d.Awaiting() && now - d.last > REQUEST_TIMEOUT) Reset(d, true, /*keep_data=*/true);
+            if (d.Awaiting() && now - d.last > REQUEST_TIMEOUT) { // no answer at all: the slowest there is
+                m_slow_until[d.peer] = now + BLOB_SLOW_FOR;
+                Reset(d, true, /*keep_data=*/!d.whole);
+            }
+            if (d.peer >= 0 && !d.buf.empty() && now - d.speed_since >= BLOB_SPEED_WINDOW) {
+                const double secs = std::chrono::duration<double>(now - d.speed_since).count();
+                if (d.speed_bytes < BLOB_MIN_SPEED * secs) {
+                    LogDebug(BCLog::NET, "training files: peer=%d sends %s too slowly; asking someone else\n", d.peer, it->first.GetHex());
+                    m_slow_until[d.peer] = now + BLOB_SLOW_FOR;
+                    Reset(d, true, /*keep_data=*/!d.whole);
+                }
+                d.speed_since = now;
+                d.speed_bytes = 0;
+            }
             if (d.peer >= 0 && !d.buf.empty()) ++inflight;
             if (d.peer >= 0 || !d.buf.empty()) { // moving, part-way, or about to be
                 memory += d.size;
+                slow_busy |= d.peer >= 0 && m_slow_until.count(d.peer);
                 if (d.peer == peer && !ours) {
                     ours = &d;
                     ours_h = &it->first;
@@ -431,6 +460,14 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
     if (const auto i = m_idle_until.find(peer); i != m_idle_until.end()) {
         if (now < i->second) return std::nullopt;
         m_idle_until.erase(i);
+    }
+    if (const auto i = m_slow_until.find(peer); i != m_slow_until.end()) {
+        if (now >= i->second) {
+            m_slow_until.erase(i);
+        } else if (slow_busy) {
+            m_idle_until[peer] = now + IDLE_FOR;
+            return std::nullopt;
+        }
     }
     // Ask this peer for the best file it hasn't refused: one our trainer waits for, one already part-way, then updates before the full checkpoints
     // they make, then the one asked about least in vain
@@ -459,48 +496,60 @@ std::optional<std::pair<uint256, uint32_t>> BlobManager::NextRequest(BlobPeer pe
     }
     m_active.insert(*best_h);
     best->peer = peer;
+    best->speed_since = now;
+    best->speed_bytes = 0;
     best->asked = std::min<uint32_t>(best->size, best->buf.size() + BLOB_CHUNK);
     best->last = now;
     return std::pair{*best_h, uint32_t(best->buf.size())};
 }
 
-void BlobManager::OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data)
+bool BlobManager::OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data)
 {
     LOCK(m_mutex);
     auto it = m_downloads.find(h);
-    if (it == m_downloads.end()) return;
+    if (it == m_downloads.end()) return true;
     Download& d = it->second;
-    if (d.peer != peer || !d.Awaiting() || offset != d.buf.size()) return; // unsolicited or stale
+    if (d.peer != peer || !d.Awaiting() || offset != d.buf.size()) return true; // unsolicited or stale
     if (total != d.size || data.empty() || data.size() > BLOB_CHUNK || d.buf.size() + data.size() > total) {
-        Reset(d, true);
-        return;
+        Reset(d, true); // not held against it: the size we expect comes from a commit, which can be wrong
+        return true;
     }
+    if (data.size() != std::min<size_t>(BLOB_CHUNK, total - offset)) { // nodes send whole parts; this one plays for time
+        m_slow_until[peer] = Clock::now() + BLOB_SLOW_FOR;
+        Reset(d, true, /*keep_data=*/!d.whole);
+        return true;
+    }
+    d.sources.insert(peer);
+    d.speed_bytes += data.size();
     d.buf.insert(d.buf.end(), data.begin(), data.end());
     const auto now = Clock::now();
     d.ahead = now - d.last <= BLOB_FAST_PART ? std::min(d.ahead + 1, BLOB_MAX_AHEAD) : 1;
     d.asked = std::max<uint32_t>(d.asked, d.buf.size());
     d.last = now;
     d.misses = 0;
-    if (d.buf.size() < total) return;
+    if (d.buf.size() < total) return true;
     if (BlobHash(d.buf.data(), d.buf.size()) != h) {
         LogInfo("training files: peer=%d sent a wrong copy of %s; asking someone else\n", peer, h.GetHex());
+        const bool guilty = d.sources.size() == 1; // with several senders there's no telling whose part was wrong
+        d.whole = true;
         Reset(d, true);
-        return;
+        return !guilty;
     }
     if (FreeSpace() < m_min_free / 2 + total) { // the disk filled from elsewhere while this file was on its way
         Hold(strprintf("the disk has %s free, too little to keep a %s file", Gb(FreeSpace()), Gb(total)));
         Reset(d, false);
-        return;
+        return true;
     }
     if (!WriteAtomic(PathOf(h), d.buf)) {
         Reset(d, false);
-        return;
+        return true;
     }
     m_disk_bytes += total;
     m_free_cache -= std::min<uint64_t>(m_free_cache, total);
     LogInfo("training files: got %s (%u bytes) from peer=%d\n", h.GetHex(), total, peer);
     m_downloads.erase(it);
     Refresh(); // start downloads that waited for memory, and if this was a piece index, its pieces
+    return true;
 }
 
 void BlobManager::OnNone(BlobPeer peer, const uint256& h)
@@ -508,7 +557,7 @@ void BlobManager::OnNone(BlobPeer peer, const uint256& h)
     LOCK(m_mutex);
     auto it = m_downloads.find(h);
     // "noblob": the peer doesn't have it, or is over its upload rate for us; keep what we got and ask again later
-    if (it != m_downloads.end() && it->second.peer == peer) Reset(it->second, true, /*keep_data=*/true);
+    if (it != m_downloads.end() && it->second.peer == peer) Reset(it->second, true, /*keep_data=*/!it->second.whole);
 }
 
 bool BlobManager::Admit(BlobPeer peer, const uint256& h, uint32_t n, bool outside, uint64_t group)

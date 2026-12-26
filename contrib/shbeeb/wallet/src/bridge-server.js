@@ -1,6 +1,8 @@
 // The wSHBC bridge service (WRAPPED.md): HTTP API on 127.0.0.1, proxied by shbeeb-front under /api/b/.
 // Env: BRIDGE_DIR (state + seed; default ./bridge-data), BRIDGE_PORT (8099), BRIDGE_NET (main | test | regtest),
-//      SHBC_API (default https://shbeebcoin.com), BASE_RPC (space/comma list; default public Base RPCs),
+//      SHBC_API (our own node's wallet API, seed/wallet_api.py; default http://127.0.0.1:8097; main refuses any other machine),
+//      BASE_RPC (space/comma list; default public Base RPCs), BASE_RPC_2 (a second, independent list: every unwrap is
+//      checked there too before it is paid),
 //      WSHBC_CONTRACT (the deployed contract), START_BLOCK (its deployment block), COLD_ADDRESS (owners' 2-of-3 SHBC
 //      address), and optional limits in whole SHBC: WRAP_FEE, UNWRAP_FEE, MIN_WRAP, MAX_WRAP, MAX_AUTO_UNWRAP, HOT_MAX,
 //      WRAP_CONF, EVM_CONF, TICK_SECONDS (default 30).
@@ -14,13 +16,22 @@ import { fileStore } from './escrow.js';
 import { ShbeebApi } from './backends.js';
 import { evmProvider } from './evm.js';
 import { newPhrase, SHBC_NETS } from './keys.js';
+import { visitorOf, ownNode, otherRpcs } from './serverutil.js';
 
 const env = process.env;
 const DIR = env.BRIDGE_DIR || path.resolve('bridge-data');
 const SEED = path.join(DIR, 'seed');
 const NET = env.BRIDGE_NET || 'main';
 const PORT = Number(env.BRIDGE_PORT || 8099);
-const BASE_RPC = env.BASE_RPC || 'https://mainnet.base.org https://base-rpc.publicnode.com https://base.llamarpc.com';
+const BASE_RPC = env.BASE_RPC || 'https://mainnet.base.org https://base.llamarpc.com';
+// a second, independent look at every unwrap before it is paid: servers of companies BASE_RPC doesn't use
+const BASE_RPC_2 = otherRpcs(BASE_RPC, env.BASE_RPC_2 || 'https://base-rpc.publicnode.com https://base.drpc.org');
+const SHBC_API = env.SHBC_API || 'http://127.0.0.1:8097';
+if (NET === 'main' && !ownNode(SHBC_API)) {
+  console.error(`SHBC_API is ${SHBC_API}: the bridge mints for deposits it reads there, so it must be our own node on this machine ` +
+    '(seed/wallet_api.py, default http://127.0.0.1:8097). Not starting.');
+  process.exit(1);
+}
 
 if (process.argv.includes('--init')) {
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
@@ -40,8 +51,8 @@ const opts = {
 };
 const seed = fs.readFileSync(SEED, 'utf8');
 const contract = env.WSHBC_CONTRACT || '0x0000000000000000000000000000000000000001';
-const bridge = new Bridge({ seed, shbc: { backend: new ShbeebApi(env.SHBC_API || 'https://shbeebcoin.com'), net: SHBC_NETS[NET] },
-  evm: { provider: evmProvider(BASE_RPC), contract }, store: fileStore(path.join(DIR, 'state.json')), opts, log: m => console.log(m) });
+const bridge = new Bridge({ seed, shbc: { backend: new ShbeebApi(SHBC_API), net: SHBC_NETS[NET] },
+  evm: { provider: evmProvider(BASE_RPC), second: BASE_RPC_2 ? evmProvider(BASE_RPC_2) : null, contract }, store: fileStore(path.join(DIR, 'state.json')), opts, log: m => console.log(m) });
 
 if (process.argv.includes('--addresses')) {
   console.log(`minter (Base, needs a little ETH on Base for gas): ${bridge.minterAddress}`);
@@ -58,7 +69,7 @@ http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname.replace(/^\/api\/b/, '');
-    const caller = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const caller = visitorOf(req);
     if (req.method !== 'GET') return json(res, 405, { error: 'GET only' });
     if (p === '/info') return json(res, 200, await bridge.info());
     if (p === '/activity') return json(res, 200, { activity: bridge.activity() });

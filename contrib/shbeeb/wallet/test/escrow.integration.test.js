@@ -24,7 +24,7 @@ test('escrow: trade, overpay, cancel, take timeout, late coins, restart, no doub
     const who = () => { const a = accounts(newPhrase(), 'regtest'); return { shbc: a.shbc.address, btc: p2wpkhAddress(a.btc.pub, NET) }; };
     const maker = who(), taker = who();
     const sats = async (C, addr) => (await C.backend.utxos(addr)).reduce((s, u) => s + Number(u.amount), 0);
-    const settle = async (n = 3) => { for (let i = 0; i < n; i++) { await A.mine(3); await B.mine(1); await sleep(5200); await esc.tick(); } };
+    const settle = async (n = 3) => { for (let i = 0; i < n; i++) { await A.mine(30); await B.mine(1); await sleep(5200); await esc.tick(); } };
     const pays = () => Object.keys(store.state.payouts).length;
 
     // ---- 1. maker sells 10 SHBC for 0.5 BTC; the taker overpays by 0.01 BTC

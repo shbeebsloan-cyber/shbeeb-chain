@@ -157,6 +157,50 @@ BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_test)
     }
 }
 
+/* Shbeeb: the difficulty of headers whose parents we have no index entry for is exactly the one their blocks must have */
+BOOST_AUTO_TEST_CASE(expected_asert_bits)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
+    const Consensus::Params& params{chainParams->GetConsensus()};
+    std::vector<CBlockIndex> blocks(400);
+    int64_t t{chainParams->GenesisBlock().nTime};
+    for (int i = 0; i < 400; ++i) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].BuildSkip();
+        blocks[i].nTime = t;
+        t += m_rng.randrange(200); // faster than the target, so the difficulty isn't stuck at its limit
+        CBlockHeader next;
+        next.nTime = t;
+        blocks[i].nBits = i ? GetNextWorkRequired(&blocks[i - 1], &next, params) : chainParams->GenesisBlock().nBits;
+    }
+    const CBlockIndex& known{blocks[200]};
+    for (int i = 200; i < 399; ++i) {
+        const auto bits{ExpectedASERTBits(known, i, blocks[i].GetBlockTime(), params)};
+        BOOST_REQUIRE(bits);
+        BOOST_CHECK_EQUAL(*bits, blocks[i + 1].nBits);
+    }
+    // a time one hour off gives another difficulty, so this does check something
+    BOOST_CHECK(*ExpectedASERTBits(known, 300, blocks[300].GetBlockTime() + 3600, params) != blocks[301].nBits);
+    // networks with minimum-difficulty blocks: the block's own time matters too, so no answer
+    BOOST_CHECK(!ExpectedASERTBits(known, 300, 0, CreateChainParams(*m_node.args, ChainType::REGTEST)->GetConsensus()));
+}
+
+/* Shbeeb: no network may carry Bitcoin's chain work, known good block or seeds; our own chain must have real ones */
+BOOST_AUTO_TEST_CASE(networks_are_our_own)
+{
+    for (const ChainType type : {ChainType::TESTNET, ChainType::SIGNET, ChainType::TESTNET4, ChainType::REGTEST}) {
+        const auto params = CreateChainParams(*m_node.args, type);
+        BOOST_CHECK_MESSAGE(UintToArith256(params->GetConsensus().nMinimumChainWork) < arith_uint256{1} << 60, ChainTypeToString(type));
+        BOOST_CHECK_MESSAGE(params->GetConsensus().defaultAssumeValid.IsNull(), ChainTypeToString(type));
+        BOOST_CHECK_MESSAGE(params->FixedSeeds().size() <= 8, ChainTypeToString(type)); // at most our own seed (testnet4)
+    }
+    const auto main = CreateChainParams(*m_node.args, ChainType::MAIN);
+    BOOST_CHECK(UintToArith256(main->GetConsensus().nMinimumChainWork) > 0);
+    BOOST_CHECK(!main->GetConsensus().defaultAssumeValid.IsNull());
+    BOOST_CHECK(main->TxData().tx_count > 1);
+}
+
 void sanity_check_chainparams(const ArgsManager& args, ChainType chain_type)
 {
     const auto chainParams = CreateChainParams(args, chain_type);

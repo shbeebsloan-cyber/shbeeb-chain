@@ -210,7 +210,7 @@ static int AppInitRPC(int argc, char* argv[])
         return EXIT_FAILURE;
     }
     if (argc < 2 || HelpRequested(gArgs) || gArgs.GetBoolArg("-version", false)) {
-        std::string strUsage = std::string{"Shbeeb Chain v"} + SHBEEB_VERSION + ", built on " CLIENT_NAME " RPC client version " + FormatFullVersion() + "\n";
+        std::string strUsage = std::string{"Shbeeb Chain v"} + SHBEEB_VERSION + ", built on " CLIENT_NAME " RPC client version " + FormatFullVersion() + " (" + SHBEEB_BUILD + ")\n";
 
         if (gArgs.GetBoolArg("-version", false)) {
             strUsage += FormatParagraph(LicenseInfo());

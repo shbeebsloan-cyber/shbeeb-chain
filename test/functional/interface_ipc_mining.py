@@ -433,7 +433,7 @@ class IPCMiningTest(BitcoinTestFramework):
         self.log.info("Running block_max_weight test")
 
         # Cap that leaves room for only a handful of mempool transactions
-        # above DEFAULT_BLOCK_RESERVED_WEIGHT (8000). Well below MAX_BLOCK_WEIGHT
+        # above DEFAULT_BLOCK_RESERVED_WEIGHT (24000). Well below MAX_BLOCK_WEIGHT
         # (4_000_000), so any truncation observed here is attributable to the
         # cap, not to consensus limits or wallet chain limits.
         small_cap = DEFAULT_BLOCK_RESERVED_WEIGHT + 4000

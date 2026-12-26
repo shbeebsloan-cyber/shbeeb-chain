@@ -110,6 +110,9 @@ public:
         //! The bucket refills fully in ~10 minutes. Overridable only for tests via the
         //! hidden -headerpowbudget arg; the default is the production value.
         double header_pow_budget{8000.0};
+        //! Low-work headers one connection may make us check while syncing from it, in whole syncs of the chain's
+        //! expected length (an honest one sends every header twice), refilled over a day.
+        double header_sync_budget{3.0};
         //! Whether private broadcast is used for sending transactions.
         bool private_broadcast{DEFAULT_PRIVATE_BROADCAST};
         //! Maximum per-second rate for sending transaction inventory to peers.

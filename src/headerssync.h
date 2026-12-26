@@ -125,6 +125,17 @@ public:
     /** Return the current state of our download */
     State GetState() const { return m_download_state; }
 
+    /** Shbeeb: what the next header must build on (hash, height, time), so its cheap fields can be checked before its
+     *  expensive proof of work. */
+    struct Last { uint256 hash; int64_t height; int64_t time; };
+    Last GetLast() const
+    {
+        if (m_download_state != State::REDOWNLOAD) return {m_last_header_received.GetHash(), m_current_height, m_last_header_received.GetBlockTime()};
+        return {m_redownload_buffer_last_hash, m_redownload_buffer_last_height,
+                m_redownloaded_headers.empty() ? m_chain_start.GetBlockTime() : int64_t{m_redownloaded_headers.back().nTime}};
+    }
+    const CBlockIndex& ChainStart() const { return m_chain_start; }
+
     /** Return the height reached during the PRESYNC phase */
     int64_t GetPresyncHeight() const { return m_current_height; }
 

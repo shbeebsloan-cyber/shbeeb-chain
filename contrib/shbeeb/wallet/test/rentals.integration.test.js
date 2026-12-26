@@ -40,7 +40,7 @@ test('rentals: pay, mine, bill by delivered work, refund downtime, offline, unpa
   let { esc, rent } = make();
   const sats = async (C, addr) => (await C.backend.utxos(addr)).reduce((s, u) => s + Number(u.amount), 0);
   const tick = async () => { await esc.tick(); await rent.tick(); };
-  const settle = async (n = 3) => { for (let i = 0; i < n; i++) { await A.mine(3); await B.mine(2); await sleep(5200); await tick(); } };
+  const settle = async (n = 3) => { for (let i = 0; i < n; i++) { await A.mine(30); await B.mine(2); await sleep(5200); await tick(); } };
   try {
     // ---- a seller lists a rig: 0.01 BTC or 2 SHBC per hour; it mines for the seller while idle (1 MH/s measured)
     const { token: rigToken, rig } = rent.registerRig({ name: 'Test rig <b>', addresses: { shbc: seller.shbc, btc: seller.btc },

@@ -21,10 +21,18 @@ The node runs with a nonzero -minimumchainwork so the anti-DoS threshold is abov
 trivial work of these regtest headers (on a fresh regtest chain it would otherwise be
 ~0, and nothing would be sub-threshold), and a tiny -headerpowbudget so a couple of
 messages exhaust it.
+
+Also covered: starting a headers sync must not switch the metering off (neither for the
+sync itself nor for other headers sent during it), everything that is free to check is
+checked before any proof of work, a header claiming a lot of work is hashed first, and an
+honest fresh node still syncs a chain of several headers messages.
 """
 from io import BytesIO
+import os
+import sys
+import time
 
-from test_framework.messages import CBlockHeader, msg_headers
+from test_framework.messages import CBlock, CBlockHeader, from_hex, msg_block, msg_headers
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -41,6 +49,26 @@ GENESIS_CONNECTING_HEADERS_HEX = [
 ]
 
 
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "contrib", "shbeeb"))
+import shbeebhash  # noqa: E402
+
+EASY = 0x207fffff
+OVER = "over anti-DoS PoW budget"
+
+
+def mine_headers(prev, first_time, n, mined=True):
+    """n linked regtest headers after block hash `prev`, a second apart; mined=False: with useless proof of work."""
+    out = []
+    for i in range(n):
+        h = CBlockHeader()
+        h.nVersion, h.hashPrevBlock, h.hashMerkleRoot, h.nTime, h.nBits, h.nNonce = 0x20000000, prev, i + 1, first_time + i, EASY, 0
+        while (int.from_bytes(shbeebhash.pow_hash(h.serialize()), "little") <= 0x7fffff << 232) != mined:
+            h.nNonce += 1
+        out.append(h)
+        prev = h.hash_int
+    return out
+
+
 def make_header(hex_str):
     h = CBlockHeader()
     h.deserialize(BytesIO(bytes.fromhex(hex_str)))
@@ -50,14 +78,17 @@ def make_header(hex_str):
 class ShbeebHeaderPowDoSTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
-        self.num_nodes = 1
+        self.num_nodes = 2
         # Nonzero minimum chain work -> anti-DoS threshold above these headers' work.
         # Tiny budget so a couple of low-work messages exhaust it.
         self.extra_args = [[
             "-minimumchainwork=0000000000000000000000000000000000000000000000000000000000100000",
             "-headerpowbudget=2",
             "-debug=net",
-        ]]
+        ], []]
+
+    def setup_network(self):
+        self.setup_nodes()                      # not connected: node 0 must not learn node 1's chain
 
     def run_test(self):
         node = self.nodes[0]
@@ -96,8 +127,139 @@ class ShbeebHeaderPowDoSTest(BitcoinTestFramework):
         with node.assert_debug_log(expected_msgs=[], unexpected_msgs=["anti-DoS PoW budget"]):
             peer2.send_and_ping(msg_headers([headers[2]]))
 
+        # (5) ... but reconnecting again and again is no way around it: everybody in one network group shares four budgets.
+        # Used so far: 2 + 1 of 8.
+        for i in range(5):
+            peer = node.add_p2p_connection(P2PInterface())
+            with node.assert_debug_log(expected_msgs=[], unexpected_msgs=["anti-DoS PoW budget"]):
+                peer.send_and_ping(msg_headers([headers[i]]))
+        peer = node.add_p2p_connection(P2PInterface())
+        with node.assert_debug_log(expected_msgs=["its network group is over the anti-DoS PoW budget"], timeout=10):
+            peer.send_and_ping(msg_headers([headers[3]]))
+        assert peer.is_connected, "a peer was punished for what others in its group did"
+
         # The node is healthy throughout and stored nothing from these low-work headers.
         assert_equal(node.getblockcount(), 0)
+
+        self.test_junk_costs_its_neighbours_nothing()
+        self.test_cheap_checks_first()
+        self.test_metered_while_syncing()
+        self.test_honest_sync()
+        self.test_block_sent_again()
+
+    def test_junk_costs_its_neighbours_nothing(self):
+        self.log.info("Headers with useless proof of work don't use up the allowance of others in the same network group")
+        node = self.nodes[0]
+        self.restart_node(0, ["-minimumchainwork=0x100000", "-headerpowbudget=100", "-debug=net"])
+        genesis, now = int(node.getblockhash(0), 16), int(time.time())
+        junk = mine_headers(genesis, now - 1000, 100, mined=False)
+        for _ in range(6):                          # 600 headers; the group has 400
+            peer = node.add_p2p_connection(P2PInterface())
+            peer.send_without_ping(msg_headers(junk))
+            peer.wait_for_disconnect()
+        peer = node.add_p2p_connection(P2PInterface())
+        with node.assert_debug_log(expected_msgs=[], unexpected_msgs=["anti-DoS PoW budget"]):
+            peer.send_and_ping(msg_headers(mine_headers(genesis, now - 1000, 50)))
+        assert peer.is_connected
+
+    def test_cheap_checks_first(self):
+        self.log.info("What is free to check is checked before proof of work")
+        node = self.nodes[0]
+        self.restart_node(0, ["-minimumchainwork=0x100000", "-headerpowbudget=100", "-debug=net"])
+        genesis, now = int(node.getblockhash(0), 16), int(time.time())
+        bad = mine_headers(genesis, now - 1000, 2, mined=False)
+
+        # Not connected to each other, and useless proof of work: refused for the first, which costs nothing.
+        peer = node.add_p2p_connection(P2PInterface())
+        with node.assert_debug_log(expected_msgs=["non-continuous headers sequence"], unexpected_msgs=["header with invalid proof of work"], timeout=10):
+            peer.send_without_ping(msg_headers([bad[1], bad[0]]))
+            peer.wait_for_disconnect()
+
+        # Dated too far ahead: dropped unhashed, and the peer isn't punished (its clock may just be wrong).
+        peer = node.add_p2p_connection(P2PInterface())
+        late = mine_headers(genesis, now + 3 * 3600, 1, mined=False)
+        with node.assert_debug_log(expected_msgs=["dated too far ahead"], unexpected_msgs=["header with invalid proof of work"], timeout=10):
+            peer.send_and_ping(msg_headers(late))
+        assert peer.is_connected
+
+        # A difficulty no block may have.
+        late[0].nTime, late[0].nBits = now, 0x217fffff
+        with node.assert_debug_log(expected_msgs=["header with invalid proof of work"], timeout=10):
+            peer.send_without_ping(msg_headers(late))
+            peer.wait_for_disconnect()
+
+    def test_metered_while_syncing(self):
+        node, miner = self.nodes
+        genesis_hash = node.getblockhash(0)
+        genesis_time = node.getblockheader(genesis_hash)["time"]
+        # An honest chain, mined on the other node; its clock starts at the genesis block.
+        self.restart_node(1, [f"-mocktime={genesis_time + 60}"])
+        for _ in range(60):
+            self.generate(miner, 100, sync_fun=self.no_op)
+            miner.setmocktime(miner.getblockheader(miner.getbestblockhash())["time"] + 1)
+        chain, h = [], miner.getblockhash(1)
+        while h:
+            chain.append(make_header(miner.getblockheader(h, False)))
+            h = miner.getblockheader(h).get("nextblockhash")
+        assert_equal(len(chain), 6000)
+        assert chain[-1].nTime < genesis_time + 3600 * 3
+
+        # The chain can only be an hour (30 blocks) old, so a sync is allowed 2,000 + 3 * 30 headers in all.
+        self.restart_node(0, ["-minimumchainwork=0x100000", "-headerpowbudget=2000", "-debug=net", f"-mocktime={genesis_time + 3600}"])
+        self.log.info("A long low-work headers sync is metered")
+        peer = node.add_p2p_connection(P2PInterface())
+        with node.assert_debug_log(expected_msgs=["Initial headers sync started"], unexpected_msgs=[OVER]):
+            peer.send_and_ping(msg_headers(chain[:2000]))
+            peer.send_and_ping(msg_headers(chain[2000:4000]))
+        with node.assert_debug_log(expected_msgs=[OVER], timeout=10):
+            peer.send_without_ping(msg_headers(chain[4000:]))
+            peer.wait_for_disconnect()
+
+        self.log.info("Other low-work headers sent during a sync are metered as always")
+        peer = node.add_p2p_connection(P2PInterface())
+        peer.send_and_ping(msg_headers(chain[:2000]))
+        with node.assert_debug_log(expected_msgs=[OVER], timeout=10):
+            peer.send_without_ping(msg_headers(chain[:2000]))
+            peer.wait_for_disconnect()
+        assert_equal(node.getblockcount(), 0)
+
+        self.log.info("Reconnecting during syncs gives no new allowance either: a network group shares four")
+        self.restart_node(0, ["-minimumchainwork=0x100000", "-headerpowbudget=4000", "-debug=net", f"-mocktime={genesis_time + 3600}"])
+        for i in range(5):
+            # The message that starts a sync counts as any other (2,000 of the group's 16,000, so that limit isn't reached here),
+            # and the 4,000 headers after it count as part of the sync (4 * 4,090 for the group).
+            peer = node.add_p2p_connection(P2PInterface())
+            with node.assert_debug_log(expected_msgs=["Initial headers sync started"], unexpected_msgs=[OVER]):
+                peer.send_and_ping(msg_headers(chain[:2000]))
+            with node.assert_debug_log(expected_msgs=["its network group is over the anti-DoS PoW budget"] if i == 4 else [],
+                                       unexpected_msgs=["Misbehaving"] if i == 4 else [OVER, "Misbehaving"]):
+                peer.send_and_ping(msg_headers(chain[2000:4000]))
+                if i < 4:
+                    peer.send_and_ping(msg_headers(chain[4000:]))
+            peer.peer_disconnect()
+            peer.wait_for_disconnect()
+
+    def test_honest_sync(self):
+        self.log.info("A fresh node syncs an honest chain through the low-work headers sync, both passes")
+        node, miner = self.nodes
+        self.restart_node(0, ["-minimumchainwork=0x2000", "-debug=net"])   # reached at block 4,096 of 6,000
+        self.restart_node(1, [])
+        with node.assert_debug_log(expected_msgs=["Initial headers sync transition"], unexpected_msgs=[OVER, "Misbehaving", "aborted"], timeout=120):
+            self.connect_nodes(0, 1)
+            self.wait_until(lambda: node.getblockcount() == 6000, timeout=120)
+        assert_equal(node.getbestblockhash(), miner.getbestblockhash())
+
+
+    def test_block_sent_again(self):
+        self.log.info("A block we have costs no proof-of-work check, however often it is sent")
+        node = self.nodes[0]
+        block = from_hex(CBlock(), node.getblock(node.getbestblockhash(), 0))
+        old = from_hex(CBlock(), node.getblock(node.getblockhash(5000), 0))
+        peer = node.add_p2p_connection(P2PInterface())
+        for b in (block, old):
+            with node.assert_debug_log(expected_msgs=["not requested and not needed"] , unexpected_msgs=["Misbehaving"]):
+                peer.send_and_ping(msg_block(b))
+        assert_equal(node.getblockcount(), 6000)
 
 
 if __name__ == '__main__':

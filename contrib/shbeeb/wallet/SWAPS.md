@@ -51,6 +51,11 @@ The **taker locks first** and holds the secret; the maker only commits after see
 6. If anything stops: the maker's lock refunds after `T2`, the taker's after `T1`. Nobody can lose coins they locked
    except by not being online to claim in time (step 5 has a 16+ hour window).
 
+Both wallets act on a lock only once it is deep enough: 30 blocks for SHBC (about an hour), 1 for BTC, 2 for LTC. The timeouts
+leave room for that even when SHBC blocks take three times as long as normal: the maker may answer up to 8 hours after the
+take, and the taker then has 6 hours to see 30 blocks and claim (it never claims in the last 2 hours before `T2`). If blocks
+are slower still, nobody shows the secret and both sides get their coins back (`test/swap.timing.test.js`).
+
 Takes after the first valid one get no Fill; those takers refund after `T1`. The wallet refuses to take an offer
 that already has a pending Take in the chain or mempool.
 

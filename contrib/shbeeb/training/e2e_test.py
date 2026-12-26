@@ -126,7 +126,7 @@ def main():
         nonlocal node
         node = subprocess.Popen([os.path.join(a.bin, "shbeebd"), f"-datadir={d}", "-regtest", f"-rpcport={RPCPORT}",
                                  f"-port={P2PPORT}", "-listen=0", "-fallbackfee=0.0001", "-printtoconsole=0",
-                                 "-trainingkeepnew=1200",  # delete unneeded files after 20 min, not 3 h (tok-t2 checkpoints are big)
+                                 "-trainingkeepnew=5400",  # delete unneeded files after 90 min, not 3 h; more than training a round takes
                                  f"-testactivationheight=trainingmodel2@{P.PARAMS['regtest']['MODEL2']}",
                                  f"-testactivationheight=trainingladder@{P.PARAMS['regtest']['LADDER']}",
                                  f"-testactivationheight=trainingtransformer@{P.PARAMS['regtest']['TRANSFORMER']}",

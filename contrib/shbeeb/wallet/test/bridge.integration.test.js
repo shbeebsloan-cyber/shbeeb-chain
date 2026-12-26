@@ -29,7 +29,7 @@ test('wSHBC bridge: wrap, unwrap, crash safety, limits, reserve check', { timeou
   store.state = {}; store.save = () => { store.saved = JSON.parse(JSON.stringify(store.state)); };
   const opts = { wrapConf: 30, evmConf: 0, minWrap: 50n * S, wrapFee: 10n * S, unwrapFee: 2n * S, maxAutoUnwrap: 1000n * S };
   const logs = [];
-  const make = (o = {}) => new Bridge({ seed, shbc: { backend: A.backend, net: NET }, evm: { provider, contract }, store, opts: { ...opts, ...o }, log: m => logs.push(m) });
+  const make = (o = {}) => new Bridge({ seed, shbc: { backend: A.backend, net: NET }, evm: { provider, second: provider, contract }, store, opts: { ...opts, ...o }, log: m => logs.push(m) });
   let br = make();
   const tk = token.connect(alice);
   const bal = a => token.balanceOf(a);

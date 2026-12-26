@@ -23,10 +23,11 @@ class CScript;
 
 /** Default for -blockmaxweight, which controls the range of block weights the mining code will create **/
 inline constexpr unsigned int DEFAULT_BLOCK_MAX_WEIGHT{MAX_BLOCK_WEIGHT};
-/** Default for -blockreservedweight **/
-inline constexpr unsigned int DEFAULT_BLOCK_RESERVED_WEIGHT{8000};
+/** Default for -blockreservedweight. Shbeeb: our pool pays up to 100 miners in the coinbase (17,200 with the largest standard
+ *  outputs), and training payouts are reserved on top of this. **/
+inline constexpr unsigned int DEFAULT_BLOCK_RESERVED_WEIGHT{24000};
 /** Default sigops cost to reserve for coinbase transaction outputs when creating block templates. */
-inline constexpr unsigned int DEFAULT_COINBASE_OUTPUT_MAX_ADDITIONAL_SIGOPS{400};
+inline constexpr unsigned int DEFAULT_COINBASE_OUTPUT_MAX_ADDITIONAL_SIGOPS{800};
 /** This accounts for the block header, var_int encoding of the transaction count and a minimally viable
  * coinbase transaction. It adds an additional safety margin, because even with a thorough understanding
  * of block serialization, it's easy to make a costly mistake when trying to squeeze every last byte.

@@ -11,9 +11,11 @@ const HOUR = 3600;
 // (Bitcoin's CLTV clock runs ~1 h behind) and a slow confirmation.
 // confirmations: blocks a lock must be buried under before the other side acts on it, per coin. A shallow lock can be
 // undone by a reorg after the secret is out (the locker double-spends it and still claims with the secret), so SHBC,
-// whose hash power sits with a few miners, waits for 3. A plain number applies to every coin.
+// whose hash power sits with a few miners, waits for 30 (about an hour). A plain number applies to every coin.
+// The limits still fit with blocks three times slower than normal (30 blocks in 3 h; test/swap.timing.test.js): the maker
+// answers up to 8 h after the take, and the taker then has makerLock - claimMargin = 6 h to see 30 blocks and claim.
 export const TIMING = { takerLock: 24 * HOUR, makerLock: 8 * HOUR, minTakerLeft: 16 * HOUR,
-  confirmations: { shbc: 3, btc: 1, ltc: 2, default: 1 }, claimMargin: 2 * HOUR };
+  confirmations: { shbc: 30, btc: 1, ltc: 2, default: 1 }, claimMargin: 2 * HOUR };
 
 /** Adapter for a Bitcoin-style chain (SHBC or BTC) over a UtxoWallet. Identity = compressed public key. */
 export function utxoAdapter(wallet) {
@@ -336,7 +338,8 @@ export class SwapEngine {
         this.log(`Swap ${o.txid.slice(0, 12)}… complete: received ${r.takerGets.toUpperCase()} (${String(txid).slice(0, 12)}…)`);
         return this._update(s.id, { status: 'complete', claim: String(txid) });
       }
-      if (lock?.spent) return this._update(s.id, { status: 'complete' });
+      // Spent with the secret: that was our claim. Spent without it, the maker took their coins back: ours still need a refund.
+      if (lock?.spent && lock.secret) return this._update(s.id, { status: 'complete' });
     }
     if (now > s.T1) {
       const ad = this.adapter(r.takerPays);
@@ -350,6 +353,8 @@ export class SwapEngine {
           return this._update(s.id, { status: 'refunded' });
         } catch (e) { this.log(`Refund not possible yet: ${e.message}`); }
       }
+      // Spent with the secret: the maker claimed ours. Without it: our own refund, whose note was lost.
+      if (mine?.spent) return this._update(s.id, { status: mine.secret === null ? 'refunded' : 'complete' });
       if (!mine && !s.take && !s.lockRef) return this._update(s.id, { status: 'cancelled' });   // nothing was ever locked
     }
     return s;

@@ -16,6 +16,7 @@ import decimal
 import base64
 import hashlib
 import html
+import ipaddress
 import json
 import math
 import os
@@ -1368,7 +1369,7 @@ def guide_mac():
              "first.", "python3 --version"),
         step(4, "Install the miner&rsquo;s libraries", "A private Python environment in your shbeeb-node folder, so "
              "nothing else on your Mac changes.",
-             "python3 -m venv ~/shbeeb-node/venv\n~/shbeeb-node/venv/bin/pip install --upgrade pip numpy pyopencl"),
+             "python3 -m venv ~/shbeeb-node/venv\n~/shbeeb-node/venv/bin/pip install -c ~/shbeeb-node/miner/constraints.txt --upgrade pip numpy pyopencl"),
         step(5, "Start mining", "Mines on the Mac&rsquo;s GPU and pays a new address in your wallet. Leave the window "
              "open; press Ctrl+C to stop.", miner),
         step(6, "Or keep it mining after you close Terminal", "The first box starts it in the background and shows its "
@@ -1393,9 +1394,9 @@ def guide_windows():
              "finishes, <b>close PowerShell and open a new one</b>.", "winget install -e --id Python.Python.3.12"),
         step(4, "Install the miner&rsquo;s libraries", "A private Python environment in your shbeeb-node folder. "
              "Everyone runs the first box; then run the second for an NVIDIA card or the third for AMD or Intel.",
-             f"python -m venv {WIN_HOME}\\venv\n{WIN_PY} -m pip install --upgrade pip numpy",
-             f"{WIN_PY} -m pip install cupy-cuda12x",
-             f"{WIN_PY} -m pip install pyopencl"),
+             f"python -m venv {WIN_HOME}\\venv\n{WIN_PY} -m pip install -c {WIN_HOME}\\miner\\constraints.txt --upgrade pip numpy",
+             f"{WIN_PY} -m pip install -c {WIN_HOME}\\miner\\constraints.txt cupy-cuda12x",
+             f"{WIN_PY} -m pip install -c {WIN_HOME}\\miner\\constraints.txt pyopencl"),
         step(5, "Start mining", "Pays a new address in your wallet. Leave the window open; press Ctrl+C to stop.",
              f"$addr = & {WIN_HOME}\\bin\\shbeeb-cli.exe getnewaddress mining\n"
              f"{WIN_PY} {WIN_HOME}\\miner\\gpu_miner.py --address $addr"))
@@ -1416,9 +1417,9 @@ def guide_linux():
         step(3, "Install the miner&rsquo;s libraries", "A private Python environment. Everyone runs the first box; then "
              "the second for an NVIDIA card (needs the NVIDIA driver) or the third for AMD or Intel (needs the card&rsquo;s "
              "OpenCL driver, such as ROCm or <code>intel-opencl-icd</code>).",
-             "python3 -m venv ~/shbeeb-node/venv\n~/shbeeb-node/venv/bin/pip install --upgrade pip numpy",
-             "~/shbeeb-node/venv/bin/pip install cupy-cuda12x",
-             "~/shbeeb-node/venv/bin/pip install pyopencl"),
+             "python3 -m venv ~/shbeeb-node/venv\n~/shbeeb-node/venv/bin/pip install -c ~/shbeeb-node/miner/constraints.txt --upgrade pip numpy",
+             "~/shbeeb-node/venv/bin/pip install -c ~/shbeeb-node/miner/constraints.txt cupy-cuda12x",
+             "~/shbeeb-node/venv/bin/pip install -c ~/shbeeb-node/miner/constraints.txt pyopencl"),
         step(4, "Start mining", "Pays a new address in your wallet. Press Ctrl+C to stop.", miner),
         step(5, "Or keep it mining in the background", "Survives closing the terminal. The second box watches the log; "
              "the third stops the miner.",
@@ -1472,7 +1473,7 @@ def guide_trainer():
         'blocks and each deposit is tied up about four rounds, so mine first and keep a little more than 11. '
         'It runs alongside the miner. More on <a href="/training">proof of training</a>.</p>',
         "<h4><span>Mac</span>uses the Mac&rsquo;s GPU</h4>",
-        cmd("~/shbeeb-node/venv/bin/pip install torch\n~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py"),
+        cmd("~/shbeeb-node/venv/bin/pip install -c ~/shbeeb-node/miner/constraints.txt torch\n~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py"),
         "<h4><span>Linux</span></h4>",
         cmd("~/shbeeb-node/venv/bin/python ~/shbeeb-node/trainer/shbeeb_trainer.py --datadir ~/.shbeeb"),
         "<h4><span>Windows</span></h4>",
@@ -2017,7 +2018,7 @@ def page_trade():
 </div>
 <div class=xgrid2>
   <section class=xcard><h3>How escrow trades work</h3><p>The coin site holds both deposits and pays both sides once they confirm
-  (3 blocks for SHBC, 2 for LTC, 1 for BTC), usually within about 10 minutes. Orders fill whole. You can close the wallet while an
+  (30 blocks for SHBC, 2 for LTC, 1 for BTC): about an hour when SHBC is one of the two coins. Orders fill whole. You can close the wallet while an
   order is open; you trust the site with your coins until it fills. To post or take an order, open the <a href="/wallet/">web wallet</a> and go to <b>Trade</b>.
   This page is read-only and refreshes every minute.</p><p class=xmuted>Nothing here is a price promise: SHBC is experimental and orders are set by whoever posts them.</p></section>
   <section class=xcard><h3>For developers</h3><p>The same data as JSON: <a href="/api/e/book?market={enc}">order book</a>,
@@ -2289,6 +2290,48 @@ def limited(hits, ip, per_min):
     if len(hits) > 5000:
         hits.clear()
     return False
+# The site is behind Cloudflare, so the connecting address is usually Cloudflare's, shared by many visitors. Its
+# CF-Connecting-IP header names the real visitor; believed only from Cloudflare's own addresses (cloudflare.com/ips-v4).
+CLOUDFLARE = [ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 "
+    "188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22").split()]
+
+
+def visitor_ip(data, peer):
+    m = re.search(rb"\r\nCF-Connecting-IP:[ \t]*([0-9A-Fa-f.:]{2,45})[ \t]*\r\n", data.partition(b"\r\n\r\n")[0] + b"\r\n", re.I)
+    if not m:
+        return peer
+    try:
+        a = ipaddress.ip_address(peer)
+        if any(a in n for n in CLOUDFLARE):
+            return str(ipaddress.ip_address(m.group(1).decode()))
+    except ValueError:
+        pass
+    return peer
+
+
+def visitor_key(ip):
+    """What per-visitor limits count: an IPv4 address, or the /64 an IPv6 address is in (one customer has a whole one)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if a.version == 6 and a.ipv4_mapped:
+        return str(a.ipv4_mapped)
+    return str(ipaddress.ip_network((a, 64), strict=False).network_address) if a.version == 6 else str(a)
+
+
+def with_visitor(data, peer):
+    """The request as our own services get it: X-Forwarded-For is the visitor's address as we know it, and nothing the
+    visitor wrote about their address is left (the bridge and the escrow limit what one visitor may do). One request per
+    connection (Connection: close), see one_request()."""
+    line, _, rest = data.partition(b"\r\n")
+    head, sep, body = rest.partition(b"\r\n\r\n")
+    keep = [h for h in head.split(b"\r\n") if h.partition(b":")[0].strip().lower() not in
+            (b"x-forwarded-for", b"cf-connecting-ip", b"x-real-ip", b"true-client-ip", b"forwarded", b"connection")]
+    return b"\r\n".join([line, b"X-Forwarded-For: " + visitor_key(visitor_ip(data, peer)).encode(), b"Connection: close", *keep]) + sep + body
+
+
 BLOCK_CACHE = 16                      # whole blocks kept; 300 was more than this small server has room for
 block_cache = {}                      # block hash -> verbose block (blocks deep enough not to change)
 scan_lock = threading.Lock()          # scantxoutset runs one at a time
@@ -2577,8 +2620,14 @@ def page_tx(txid, blockhash=None):
     return shell("Transaction", body, " / Transaction")
 
 
+def _unspent(call, error, addrs):
+    wallet_api()                          # makes wallet_api importable
+    import wallet_api as w
+    return w.unspent(call, error, addrs)
+
+
 def address_scan(a):
-    """scantxoutset result for one address, cached for a minute."""
+    """Unspent outputs of one address (from the node's address index, see wallet_api.unspent), cached for a minute."""
     if not re.fullmatch(r"[A-Za-z0-9]{20,90}", a) or not main_rpc("validateaddress", a).get("isvalid"):
         raise NotFound("not a Shbeeb address")
     hit = scan_cache.get(a)
@@ -2586,7 +2635,7 @@ def address_scan(a):
         if not scan_lock.acquire(timeout=20):
             raise NotFound("the explorer is busy; try again in a moment")
         try:
-            res = main_rpc("scantxoutset", "start", [f"addr({a})"])
+            res = _unspent(main_rpc, NotFound, [a])
         finally:
             scan_lock.release()
         scan_cache[a] = hit = (time.time(), res)
@@ -2706,11 +2755,17 @@ def disputes_html(t, e, short):
         return ""
     fin = t.get("final_prev") if t["complete"] else None    # this round made round e-1 final
     rows = []
+    again = {(x["target"], x["slice"]): x for x in t.get("second_checks", [])}
     for d in t["disputes"]:
+        if "slice" in d:                                    # fair checks: a dispute names one slice, repeated by others
+            x = again.get((d["target"], d["slice"]), {"checks": [], "verdict": "open"})
+            d = dict(d, jury=[[c["checker"], d["slice"]] for c in x["checks"]], jury_checks=[c["status"] for c in x["checks"]])
+            if x["verdict"] != "open":
+                d["good"] = x["verdict"] == "true"
         jury = " ".join(f'<span class="tag {"ok" if st == "pass" else "bad" if st in ("fail", "forged") else "dim"}">'
                         f'{short.get(j[0], "?")} {st}</span>' for j, st in zip(d["jury"], d["jury_checks"]))
         decision = ("" if "good" not in d else "honest" if d["good"] else "fake")
-        outcome = fin["outcomes"].get(d["target"], "") if fin else ""
+        outcome = (fin["outcomes"].get(d["target"]) or fin["outcomes"].get(d["txid"], "")) if fin else ""
         rows.append(f'<tr><td><a class=mono href="/tx/{d["target"]}">{d["target"][:16]}…</a> '
                     f'<span class=note>(round {e - 1})</span></td><td>{jury or "<span class=note>no jury</span>"}</td>'
                     f'<td>{decision}{f" &middot; dispute {outcome}" if outcome else ""}</td>'
@@ -2718,8 +2773,8 @@ def disputes_html(t, e, short):
     return (f'<section><h2>Disputes judged this round</h2><table class=list><tr><th>Disputed commit</th>'
             f'<th>Jury (trainers of this round)</th><th>Decision</th><th class=num>Bond</th></tr>{"".join(rows)}</table>'
             f'<p class=note>A dispute says a commit of round {e - 1} was fake (or, for one that was failed, that it was '
-            f'honest). Jurors replay slices of it; most passes means honest. A winning dispute gets its bond back, plus the '
-            f'cheater\'s deposit if the commit had been accepted; a losing one loses its bond.</p></section>')
+            f'honest). Jurors replay slices of it; most passes means honest. A winning dispute gets its bond back, plus '
+            f'a reward from the cheater\'s deposit if the commit had been accepted; a losing one loses its bond.</p></section>')
 
 
 def page_round(e):
@@ -2849,6 +2904,64 @@ def request_host(data):
     return m.group(1).decode().lower().rstrip(".") if m else ""
 
 
+SERVICE_BODY = 1 << 20                 # largest request body for the escrow and the bridge
+
+
+async def one_request(data, reader):
+    """The first request in `data`, whole and with nothing after it: whatever else the visitor sends must not reach the
+    service, where it would pass as a request of ours. None if it isn't a plain request with a sensible length."""
+    head, sep, body = data.partition(b"\r\n\r\n")
+    if not sep:
+        return None
+    lines = [h.partition(b":") for h in head.split(b"\r\n")[1:]]
+    if b"\n" in head.replace(b"\r\n", b"") or any(n.strip().lower() in (b"transfer-encoding", b"upgrade") for n, _, _ in lines):
+        return None
+    sizes = [v.strip() for n, _, v in lines if n.strip().lower() == b"content-length"]
+    if len(sizes) > 1 or sizes and not re.fullmatch(rb"[0-9]{1,9}", sizes[0]) or sizes and int(sizes[0]) > SERVICE_BODY:
+        return None
+    size = int(sizes[0]) if sizes else 0
+    while len(body) < size:
+        chunk = await asyncio.wait_for(reader.read(65536), 15)
+        if not chunk:
+            return None
+        body += chunk
+    return head + sep + body[:size]
+
+
+async def proxy_service(target, data, reader, writer):
+    """Passes one request to a service of ours that limits visitors, and its answer (also a long live one) back."""
+    try:
+        req = await one_request(data, reader)
+    except asyncio.TimeoutError:
+        req = None
+    if req is None:
+        writer.write(respond("400 Bad Request", b"bad request\n", "text/plain"))
+        return
+    host, port = target.rsplit(":", 1)
+    try:
+        up_r, up_w = await asyncio.open_connection(host, int(port))
+    except OSError:
+        writer.write(respond("502 Bad Gateway", b"the site is restarting, try again in a moment\n", "text/plain"))
+        return
+    up_w.write(with_visitor(req, writer.get_extra_info("peername")[0]))
+
+    async def gone():                      # the visitor left (or keeps talking, which nobody hears): stop when they leave
+        try:
+            while await reader.read(65536):
+                pass
+        except ConnectionError:
+            pass
+    down, left = asyncio.ensure_future(pipe(up_r, writer)), asyncio.ensure_future(gone())
+    try:
+        await asyncio.wait((down, left), return_when=asyncio.FIRST_COMPLETED)
+        if not down.done():                # a visitor may close their sending side and still read
+            await asyncio.wait((down,), timeout=30)
+    finally:
+        for t in (down, left):
+            t.cancel()
+        up_w.close()
+
+
 async def proxy_to(target, data, reader, writer):
     """Passes the whole HTTP exchange to a local web server (streams both ways, so live updates work)."""
     host, port = target.rsplit(":", 1)
@@ -2916,7 +3029,7 @@ RENT_COINS = [("shbc", "SHBC", 10**8), ("btc", "BTC", 10**8), ("ltc", "LTC", 10*
 RENT_UNIT = {c: u for c, _, u in RENT_COINS}
 RENT_SYM = {c: s for c, s, _ in RENT_COINS}
 RENT_CSP = DEFAULT_CSP + "; script-src 'self'; connect-src 'self'"
-RIG_FILES = {"setup.sh": "text/x-shellscript", "setup.ps1": "text/plain", "shbeeb_rig.py": "text/x-python",
+RIG_FILES = {"constraints.txt": "text/plain", "setup.sh": "text/x-shellscript", "setup.ps1": "text/plain", "shbeeb_rig.py": "text/x-python",
              "gpu_miner.py": "text/x-python", "shbeebhash.py": "text/x-python", "shbeebhash.cl": "text/plain"}
 RENT_CSS = """<style>
 .rigs td,.rigs th{vertical-align:top}.rigs .hw{color:var(--soft);font-size:14px}
@@ -3232,10 +3345,10 @@ async def serve_http(first, reader, writer):
         await serve_wallet_api(method, path, data, reader, writer)
         return
     if path.startswith("/api/e/"):      # escrow trades (wallet/ESCROW.md), a separate service
-        await proxy_to(ESCROW_UPSTREAM, data, reader, writer)
+        await proxy_service(ESCROW_UPSTREAM, data, reader, writer)
         return
     if path.startswith("/api/b/"):      # wSHBC bridge, a separate service
-        await proxy_to(BRIDGE_UPSTREAM, data, reader, writer)
+        await proxy_service(BRIDGE_UPSTREAM, data, reader, writer)
         return
     if path in ("/wallet", "/wallet/") or path[8:] in WALLET_FILES and path.startswith("/wallet/"):
         if path == "/wallet":
@@ -3266,7 +3379,7 @@ async def serve_http(first, reader, writer):
             await send_file(writer, fpath)
         return
     if path in ("/explorer", "/search") or re.match(r"/(block|tx|address|round|api/address)/", path):
-        ip = writer.get_extra_info("peername")[0]
+        ip = visitor_key(visitor_ip(data, writer.get_extra_info("peername")[0]))
         now = time.time()
         hits = [t for t in explorer_hits.get(ip, []) if now - t < 60]
         if len(hits) >= EXPLORER_PER_MIN:
@@ -3366,7 +3479,7 @@ async def serve_wallet_api(method, path, data, reader, writer):
         writer.write(respond("204 No Content", b"", "text/plain", cors + "Access-Control-Allow-Methods: GET, POST\r\n"
                              "Access-Control-Allow-Headers: Content-Type\r\nAccess-Control-Max-Age: 86400\r\n"))
         return
-    if limited(wallet_hits, writer.get_extra_info("peername")[0], WALLET_PER_MIN):
+    if limited(wallet_hits, visitor_key(visitor_ip(data, writer.get_extra_info("peername")[0])), WALLET_PER_MIN):
         writer.write(respond("429 Too Many Requests", b'{"error": "slow down"}', "application/json", cors))
         return
     body = b""

@@ -32,7 +32,7 @@ test('SHBC <-> BTC atomic swaps, refunds and cancels', { timeout: 600_000 }, asy
     }
     await A.mine(); await B.mine();
     const bal = async () => ({ mS: await maker.shbc.balance(), mB: await maker.btc.balance(), tS: await taker.shbc.balance(), tB: await taker.btc.balance() });
-    const both = async () => { await A.mine(3); await B.mine(); await sleep(5200); };   // the API re-reads blocks every 5 s
+    const both = async () => { await A.mine(30); await B.mine(); await sleep(5200); };   // the API re-reads blocks every 5 s
 
     // ---- 1. maker sells 10 SHBC for 0.5 BTC (taker pays BTC first)
     let b0 = await bal();

@@ -7,6 +7,8 @@
 // Unwrap: anyone calls unwrap(amount, "shb1…") on the contract (the tokens burn at once). After `evmConf` Base
 //         blocks the bridge pays amount - unwrapFee in SHBC from its hot wallet. Payouts are built and signed once,
 //         saved, then broadcast; after a restart the same signed transaction is sent again, never rebuilt.
+//         Before that, a second, independent Base server must show the same burn, and the contract's own count must cover it
+//         (confirmUnwraps): one lying or broken server can't make the bridge pay SHBC for tokens nobody burned.
 // Safety: the minter key can mint at most the contract's daily limit; bigger unwraps (over maxAutoUnwrap) and
 //         anything odd are held for the owners (the 2-of-3 Safe and the 2-of-3 SHBC cold address). The bridge
 //         checks every tick that the SHBC it holds (hot + deposits + cold) covers the wSHBC in circulation plus what
@@ -42,9 +44,13 @@ export const depositId = (txid, vout) => keccakId(`${txid}:${vout}`);
 export const inputsOf = raw => { const t = Transaction.fromRaw(hex.decode(raw), { allowUnknownOutputs: true });
   return Array.from({ length: t.inputsLength }, (_, i) => { const x = t.getInput(i); return `${hex.encode(x.txid)}:${x.index}`; }); };
 
+/** The SHBC address written in an unwrap. The contract takes any 14 to 90 bytes; ones that aren't text must not stop the
+ *  bridge from reading the unwraps after it ('' is no address, so that one is held for the owners). */
+export function addressText(e) { try { return String(e.args.shbcAddress).trim(); } catch { return ''; } }
+
 export class Bridge {
   /**
-   * seed: BIP39 phrase. shbc: { backend, net }. evm: { provider, contract (address) }. store: { state, save() }.
+   * seed: BIP39 phrase. shbc: { backend, net }. evm: { provider, second (a provider run by someone else), contract (address) }. store: { state, save() }.
    * The minter key is m/44'/60'/0'/0/0 of the seed; the hot SHBC key m/84'/9733'/0'/0/0; deposit keys
    * m/84'/9733'/1'/a/b with a, b from the hash of the Base address.
    */
@@ -59,9 +65,11 @@ export class Bridge {
     this.minter = new Wallet(hexlify(mk.privateKey), this.provider);
     this.token = new Contract(evm.contract, ABI, this.minter);
     this.contract = getAddress(evm.contract);
+    this.second = evm.second || null;
+    this.token2 = this.second ? new Contract(evm.contract, ABI, this.second) : null;
     this.hot = this.key("m/84'/9733'/0'/0/0");
     this.seen = {};             // deposit address -> young deposits from the last scan (shown, not saved)
-    this.alarm = null;          // last problem the owners should look at
+    this.alarms = {};           // problems the owners should look at, by kind, so clearing one never hides another
     this.rate = new Map();
   }
 
@@ -71,6 +79,9 @@ export class Bridge {
     const a = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 1, b = ((h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7]) >>> 1;
     return this.key(`m/84'/9733'/1'/${a}/${b}`);
   }
+  /** The most serious open problem (null: none). */
+  get alarm() { const a = this.alarms; return a.reserve || a.scan || a.held || a.missing || a.other || null; }
+  set alarm(m) { this.alarms.other = m; }
   get minterAddress() { return this.minter.address; }
   save() { this.store.save(); }
 
@@ -120,9 +131,12 @@ export class Bridge {
   // payouts wait while any earlier send is still open. lastTick only moves on a pass where every step worked.
   async tick() {
     const s = this.store.state, failed = [];
-    for (const step of ['scanDeposits', 'scanUnwraps', 'mintDeposits', 'checkSends', 'payUnwraps', 'checkReserve']) {
-      try { await this[step](); } catch (e) { failed.push(`${step}: ${e.message}`); }
+    this.failing = this.failing || {};
+    for (const step of ['scanDeposits', 'scanUnwraps', 'confirmUnwraps', 'mintDeposits', 'checkSends', 'payUnwraps', 'checkReserve']) {
+      try { await this[step](); this.failing[step] = 0; } catch (e) { failed.push(`${step}: ${e.message}`); this.failing[step] = (this.failing[step] || 0) + 1; }
     }
+    const stuck = Object.keys(this.failing).filter(k => this.failing[k] >= 10);     // one failed pass is normal, ten in a row are not
+    this.alarms.scan = stuck.length ? `the bridge keeps failing at: ${stuck.join(', ')}` : null;
     if (failed.length) { this.save(); throw new Error(failed.join('; ')); }
     s.lastTick = Math.floor(this.now() / 1000);
     this.save();
@@ -164,13 +178,16 @@ export class Bridge {
       for (const l of logs) {
         const e = this.token.interface.parseLog(l);
         const uid = String(e.args.id);
-        if (s.unwraps[uid]) continue;
-        const amount = BigInt(e.args.amount), addr = String(e.args.shbcAddress).trim();
+        const amount = BigInt(e.args.amount), addr = addressText(e), old = s.unwraps[uid];
+        // One the second server hasn't confirmed makes room for a different burn with its number: the first may have been made
+        // up (or undone by a deep reorg). The new one is only paid if the second server shows it too.
+        if (old && !(!old.verified && (old.status === 'pay' || old.status.startsWith('held-')) && (old.evmTx !== l.transactionHash || old.amount !== String(amount) || old.addr !== addr || old.from !== e.args.from))) continue;
         const u = { id: uid, from: e.args.from, amount: String(amount), addr, evmTx: l.transactionHash, block: l.blockNumber, at: Math.floor(this.now() / 1000) };
         if (!validAddress(addr, this.shbc.net)) u.status = 'held-address';
         else if (amount > this.o.maxAutoUnwrap) u.status = 'held-large';
         else if (amount <= this.o.unwrapFee) u.status = 'held-small';
         else { u.status = 'pay'; u.payout = String(amount - this.o.unwrapFee); }
+        if (old) { u.reread = old.reread; u.rereadAt = old.rereadAt; this.log(`unwrap #${uid}: the first Base server now shows another burn; checking that one`); }
         s.unwraps[uid] = u;
         this.log(`unwrap #${uid}: ${Number(amount) / 1e8} wSHBC from ${u.from} to ${addr} (${u.status})`);
       }
@@ -181,15 +198,63 @@ export class Bridge {
     // The contract counts its unwraps. If we know fewer for 10 minutes (new ones wait evmConf blocks), an RPC gave us an
     // incomplete answer: read the last day again, and tell the owners until it is found. Known ones are never paid twice.
     const missing = onChain - Object.keys(s.unwraps).length, now = Math.floor(this.now() / 1000);
-    if (missing <= 0) { s.missingSince = null; s.missingTries = 0; if (this.missingAlarm) { this.alarm = null; this.missingAlarm = false; } return; }
+    if (missing <= 0) { s.missingSince = null; s.missingTries = 0; this.alarms.missing = null; return; }
     s.missingSince = s.missingSince || now;
     if (now - s.missingSince < 600) return;
     s.evmFrom = Math.max(this.o.startBlock, s.evmFrom - 43_200 * (s.missingTries = (s.missingTries || 0) + 1));
     s.missingSince = now;
-    this.missingAlarm = true;
-    this.alarm = `${missing} unwrap(s) on Base are not in the bridge's list; reading older blocks again`;
-    this.log(this.alarm);
+    this.alarms.missing = `${missing} unwrap(s) on Base are not in the bridge's list; reading older blocks again`;
+    this.log(this.alarms.missing);
     this.save();
+  }
+
+  /** Marks unwraps `verified` once the second server shows the same burn, deep enough, and both servers' contract counts
+   *  include it. Only verified ones are paid (payUnwraps). One that differs is held for the owners. Those held for another
+   *  reason (too large, a bad address) are checked too: the owners pay them by hand, and must not go by one server's word. */
+  async confirmUnwraps() {
+    const s = this.store.state, now = Math.floor(this.now() / 1000);
+    const todo = Object.values(s.unwraps).filter(u => !u.verified && (u.status === 'pay' || (u.status.startsWith('held-') && u.status !== 'held-mismatch')));
+    const clear = () => { this.alarms.held = null; };
+    const problem = m => { if (this.alarms.held !== m) this.log(m); this.alarms.held = m; };
+    // The alarm stays as long as one is held: its owner has burned the wSHBC and waits.
+    const held = () => {
+      const n = Object.values(s.unwraps).filter(u => u.status === 'held-mismatch').length;
+      return n ? `${n} unwrap(s) held: two Base servers disagree about them; owners: compare on a block explorer` : null;
+    };
+    if (!todo.length) return held() ? problem(held()) : clear();
+    if (!this.second) return problem(`${todo.length} unwrap(s) wait: no second Base server is set (BASE_RPC_2)`);
+    const head = Number(await this.second.send('eth_blockNumber', []));
+    const count = Math.min(Number(await this.token.unwraps()), Number(await this.token2.unwraps()));
+    let late = 0;
+    // The real burn with that number may be in blocks already read: read the last day again, a few times, ever further apart.
+    const reread = u => {
+      if ((u.reread || 0) >= 4) return;
+      u.reread = (u.reread || 0) + 1; u.rereadAt = now;
+      s.evmFrom = Math.max(this.o.startBlock, Math.min(s.evmFrom, head - 43_200));
+    };
+    for (const u of todo) {
+      const rc = await this.second.getTransactionReceipt(u.evmTx);
+      const ready = rc && rc.blockNumber <= head - this.o.evmConf && Number(u.id) <= count;
+      if (!ready) {
+        if (now - u.at > 900) { late++; if (now - (u.rereadAt || u.at) > 900 * 4 ** (u.reread || 0)) reread(u); }
+        continue;
+      }
+      const same = rc.status === 1 && rc.logs.some(l => {
+        if (getAddress(l.address) !== this.contract) return false;
+        const e = this.token.interface.parseLog(l);
+        return e?.name === 'Unwrap' && String(e.args.id) === u.id && String(e.args.amount) === u.amount
+          && getAddress(e.args.from) === getAddress(u.from) && addressText(e) === u.addr;
+      });
+      if (same) u.verified = now;
+      else {
+        u.status = 'held-mismatch'; this.log(`unwrap #${u.id}: the two Base servers disagree; held`);
+        reread(u);
+      }
+      this.save();
+    }
+    if (held()) problem(held());
+    else if (late) problem(`${late} unwrap(s) wait: the second Base server doesn't show them yet`);
+    else clear();
   }
 
   async mintDeposits() {
@@ -252,10 +317,13 @@ export class Bridge {
   async payUnwraps() {
     const s = this.store.state;
     if (Object.values(s.sends).some(t => !t.done)) return;      // one SHBC send at a time: none can spend another's coins
-    const ready = Object.values(s.unwraps).filter(u => u.status === 'pay').sort((a, b) => Number(a.id) - Number(b.id));
+    const ready = Object.values(s.unwraps).filter(u => u.status === 'pay' && u.verified).sort((a, b) => Number(a.id) - Number(b.id));
     const w = this.wallet();
     const spendable = (await w.utxos()).reduce((a, u) => a + BigInt(u.amount), 0n);
-    if (!ready.length) return this.moveToCold(w, spendable);
+    if (!ready.length) {        // unwraps that still wait for the second server's word need their coins here
+      if (Object.values(s.unwraps).some(u => u.status === 'pay')) return;
+      return this.moveToCold(w, spendable);
+    }
     const batch = [];
     let sum = 0n;
     for (const u of ready) {
@@ -303,9 +371,10 @@ export class Bridge {
   async checkReserve() {
     const r = await this.reserve();
     this.last = r;
-    if (r.supply + r.owed > r.total && !(await this.token.paused())) {
-      this.alarm = `RESERVE SHORT: ${Number(r.supply + r.owed) / 1e8} wSHBC out + owed vs ${Number(r.total) / 1e8} SHBC held; contract paused`;
-      this.log(this.alarm);
+    if (r.supply + r.owed <= r.total) { this.alarms.reserve = null; return; }
+    this.alarms.reserve = `RESERVE SHORT: ${Number(r.supply + r.owed) / 1e8} wSHBC out + owed vs ${Number(r.total) / 1e8} SHBC held; contract paused`;
+    if (!(await this.token.paused())) {
+      this.log(this.alarms.reserve);
       await (await this.token.setPaused(true)).wait(1);
     }
   }

@@ -29,6 +29,10 @@ std::optional<arith_uint256> DeriveTarget(unsigned int nBits, uint256 pow_limit)
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params&);
 /** Shbeeb ASERT (aserti3-2d): target for the block after pindexPrev, given the anchor's reference target and its parent's time. */
 arith_uint256 CalculateASERT(const arith_uint256& ref_target, int64_t spacing, int64_t time_diff, int64_t height_diff, const arith_uint256& pow_limit, int64_t half_life);
+/** ASERT's nBits for the block after one at `parent_height` with `parent_time`, on any chain through `known` (at or after the
+ *  anchor). Needs no index entry for the parent, so headers can be checked before their proof of work. nullopt when the
+ *  block's own time also matters (test networks' minimum difficulty) or ASERT isn't active there. */
+std::optional<uint32_t> ExpectedASERTBits(const CBlockIndex& known, int64_t parent_height, int64_t parent_time, const Consensus::Params& params);
 bool IsASERTActive(const Consensus::Params& params, int height);
 unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params&);
 

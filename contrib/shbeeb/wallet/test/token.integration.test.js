@@ -52,7 +52,7 @@ test('SHBC <-> USDC swaps through the ShbeebTokenSwap contract', { timeout: 600_
     for (const p of [maker, taker]) await A.rpc('sendtoaddress', p.shbc.account.address, 50);
     await A.mine();
     await sleep(5200);
-    const step = async () => { await A.mine(3); await sleep(5200); };
+    const step = async () => { await A.mine(30); await sleep(5200); };
     const bal = async () => ({ mS: await maker.shbc.balance(), mU: await maker.usdc.balance(), tS: await taker.shbc.balance(), tU: await taker.usdc.balance() });
     const near = (x, y, tol, what) => assert.ok(x - y <= tol && y - x <= tol, `${what}: ${x} vs ${y}`);
 

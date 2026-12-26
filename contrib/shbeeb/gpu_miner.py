@@ -3,11 +3,11 @@
 
 Engines:
   - "cuda" (NVIDIA): the whole of ShbeebHash on the GPU; kernels from shbeebhash.cl compiled by CuPy, the
-    multiply by cuBLAS. pip install cupy-cuda12x numpy
+    multiply by cuBLAS. pip install -c constraints.txt cupy-cuda12x numpy
   - "opencl": the whole of ShbeebHash on the GPU (shbeebhash.cl). Needs pyopencl. AMD, Intel, Apple, NVIDIA.
   - PyTorch: runs the matrix-multiply part of ShbeebHash on the graphics card:
   - Mac (Apple GPU, "mps"), NVIDIA ("cuda"), Windows AMD/Intel/NVIDIA via DirectML ("dml",
-    pip install torch-directml), or the CPU as a fallback.
+    pip install torch-directml==0.2.5.dev240914), or the CPU as a fallback.
 Gets work from the node with getblocktemplate and sends solved blocks back with submitblock.
 
 Usage:
@@ -35,14 +35,17 @@ try:
     import numpy as np
 except ImportError:
     exe = sys.executable
+    here = os.path.dirname(os.path.abspath(__file__))
+    fixed = os.path.join(here, "constraints.txt")   # the add-on versions this miner is tested with
+    PINS = f'-c "{fixed}" ' if os.path.exists(fixed) else ""
     sys.exit(f"""The miner needs numpy, which this Python ({exe}) doesn't have. Install it into this same Python:
 
-  {exe} -m pip install numpy pyopencl        (NVIDIA cards: numpy cupy-cuda12x)
+  {exe} -m pip install {PINS}numpy pyopencl        (NVIDIA cards: numpy cupy-cuda12x)
 
 If pip says "externally-managed-environment", use a private environment instead:
 
   {exe} -m venv ~/shbeeb-node/venv
-  ~/shbeeb-node/venv/bin/pip install numpy pyopencl
+  ~/shbeeb-node/venv/bin/pip install {PINS}numpy pyopencl
   ~/shbeeb-node/venv/bin/python {os.path.abspath(__file__)} <same options as before>
 
 (On Windows the last two are venv\\Scripts\\pip.exe and venv\\Scripts\\python.exe.)""")
@@ -216,7 +219,7 @@ def expand_torch(seeds, count):
 
 
 def make_device(name):
-    if name == "dml":  # AMD/Intel/NVIDIA on Windows through DirectML (pip install torch-directml)
+    if name == "dml":  # AMD/Intel/NVIDIA on Windows through DirectML (pip install torch-directml==0.2.5.dev240914)
         import torch_directml
         return torch_directml.device()
     return torch.device(name)
@@ -351,7 +354,7 @@ class OpenCLHasher:
 class CudaHasher(OpenCLHasher):
     """NVIDIA: the same kernels compiled by CuPy (NVRTC, no CUDA toolkit needed), matrix multiply by cuBLAS.
 
-    pip install cupy-cuda12x  (or cupy-cuda11x for older drivers)
+    pip install -c constraints.txt cupy-cuda12x  (or cupy-cuda11x for older drivers)
     """
 
     def __init__(self, batch, device_index=0):

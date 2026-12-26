@@ -721,20 +721,35 @@ static RPCMethod gettraininginfo()
                     {RPCResult::Type::STR_HEX, "txid", "dispute transaction"},
                     {RPCResult::Type::NUM, "bond", "bond posted, in satoshis"},
                     {RPCResult::Type::STR_HEX, "script", "where a refund goes"},
-                    {RPCResult::Type::ARR, "jury", "[juror commit txid, slice] pairs", {{RPCResult::Type::ARR_FIXED, "", "", {{RPCResult::Type::STR_HEX, "", "juror"}, {RPCResult::Type::NUM, "", "slice"}}}}},
-                    {RPCResult::Type::ARR, "jury_checks", "status per juror: pass, fail, forged or none", {{RPCResult::Type::STR, "", ""}}},
+                    {RPCResult::Type::NUM, "slice", /*optional=*/true, "fair checks: the slice it calls false (see second_checks)"},
+                    {RPCResult::Type::ARR, "jury", /*optional=*/true, "[juror commit txid, slice] pairs", {{RPCResult::Type::ARR_FIXED, "", "", {{RPCResult::Type::STR_HEX, "", "juror"}, {RPCResult::Type::NUM, "", "slice"}}}}},
+                    {RPCResult::Type::ARR, "jury_checks", /*optional=*/true, "status per juror: pass, fail, forged or none", {{RPCResult::Type::STR, "", ""}}},
                     {RPCResult::Type::BOOL, "good", /*optional=*/true, "the jury's decision (absent if no jury could be formed)"},
+                }},
+            }},
+            {RPCResult::Type::ARR, "second_checks", /*optional=*/true, "fair checks: slices of the previous round repeated by this round's trainers",
+            {
+                {RPCResult::Type::OBJ, "", "",
+                {
+                    {RPCResult::Type::STR_HEX, "target", "commit (previous round)"},
+                    {RPCResult::Type::NUM, "slice", ""},
+                    {RPCResult::Type::BOOL, "disputed", "opened by a dispute (else by a failed or missing first check)"},
+                    {RPCResult::Type::ARR, "checks", "who repeats it",
+                    {
+                        {RPCResult::Type::OBJ, "", "", {{RPCResult::Type::STR_HEX, "checker", ""}, {RPCResult::Type::STR, "status", "pass, fail, forged or none"}}},
+                    }},
+                    {RPCResult::Type::STR, "verdict", "true, false (the whole commit fails) or open (nobody is punished)"},
                 }},
             }},
             {RPCResult::Type::OBJ, "final_prev", /*optional=*/true, "v3: the previous round made final by this one (paid in the next round)",
             {
                 {RPCResult::Type::NUM, "epoch", "the previous round"},
                 {RPCResult::Type::ARR, "paid", "its commits paid in every block of the next round", {{RPCResult::Type::STR_HEX, "", ""}}},
-                {RPCResult::Type::ARR, "refunds", "paid by the next round's first block, after the payouts",
+                {RPCResult::Type::ARR, "refunds", "paid by the next round's first block, after the payouts (fair checks: over its first blocks, 1000 a block)",
                 {
                     {RPCResult::Type::OBJ, "", "", {{RPCResult::Type::STR_HEX, "script", ""}, {RPCResult::Type::NUM, "amount", "satoshis"}}},
                 }},
-                {RPCResult::Type::OBJ_DYN, "outcomes", "disputed target -> won, lost or undecided", {{RPCResult::Type::STR, "target", ""}}},
+                {RPCResult::Type::OBJ_DYN, "outcomes", "disputed target (fair checks: dispute txid) -> won, lost or undecided", {{RPCResult::Type::STR, "target", ""}}},
             }},
             {RPCResult::Type::OBJ, "schedule", "automatic schedule state this round runs in", {
                 {RPCResult::Type::NUM, "phase", "schedule phase (see \"name\"): 0-1 byte-v1, 2-3 byte-v2, 4-6 byte-v3..v5, 7 tok-t1, 8 tok-t2, 9 tok-t3, 10 Shbeeb SLM, 11 Shbeeb AI 2, 12 Shbeeb AI 3, 13+ Shbeeb AI <subject>"},
@@ -758,6 +773,9 @@ static RPCMethod gettraininginfo()
                 {RPCResult::Type::NUM, "min_rounds", "at least this many scored rounds"},
                 {RPCResult::Type::NUM, "patience", "and this many in a row without progress"},
                 {RPCResult::Type::NUM, "gain", "progress = beating the best by more than 1/gain"},
+                {RPCResult::Type::NUM, "scripts_height", /*optional=*/true, "rounds from here only count entries paid to standard addresses"},
+                {RPCResult::Type::NUM, "fair_height", /*optional=*/true, "rounds from here use the fair-checks rules"},
+                {RPCResult::Type::NUM, "block_time_limit_height", /*optional=*/true, "blocks from here may be at most 10 minutes ahead"},
             }},
         }},
         RPCExamples{HelpExampleCli("gettraininginfo", "") + HelpExampleRpc("gettraininginfo", "3")},
@@ -810,6 +828,9 @@ static RPCMethod gettraininginfo()
         rule.pushKV("restitution_height", p.training_restitution_height);
         rule.pushKV("restitution_round", p.training_restitution_round);
     }
+    if (p.training_scripts_height < std::numeric_limits<int>::max()) rule.pushKV("scripts_height", p.training_scripts_height);
+    if (p.training_fair_height < std::numeric_limits<int>::max()) rule.pushKV("fair_height", p.training_fair_height);
+    if (p.block_time_limit_height < std::numeric_limits<int>::max()) rule.pushKV("block_time_limit_height", p.block_time_limit_height);
     if (p.training_compress_height < std::numeric_limits<int>::max()) {
         rule.pushKV("compress_height", p.training_compress_height);
         rule.pushKV("compress_phase", p.training_compress_phase);
@@ -846,7 +867,10 @@ static RPCMethod gettraininginfo()
         UniValue o(UniValue::VOBJ);
         o.pushKV("txid", txid);
         o.pushKV("script", HexStr(c.script));
-        o.pushKV("url", c.url);
+        // The trainer chose these bytes; the reply has to stay valid JSON whatever they are.
+        std::string url{c.url};
+        for (char& ch : url) if (ch < 0x20 || ch > 0x7e) ch = '?';
+        o.pushKV("url", url);
         if (auto a = r.assign.find(txid); a != r.assign.end()) {
             UniValue checks(UniValue::VARR);
             const auto& st = r.jobs.at(txid);
@@ -918,7 +942,35 @@ static RPCMethod gettraininginfo()
             if (auto g = r.good.find(target); g != r.good.end()) o.pushKV("good", g->second);
             disputes.push_back(std::move(o));
         }
+        for (const node::TrainingClaim& c : r.claims) { // fair checks: each names a slice, judged under second_checks
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("target", c.target);
+            o.pushKV("txid", c.txid);
+            o.pushKV("bond", c.bond);
+            o.pushKV("script", HexStr(c.script));
+            o.pushKV("slice", c.slice);
+            disputes.push_back(std::move(o));
+        }
         out.pushKV("disputes", std::move(disputes));
+        if (!r.parts.empty()) {
+            UniValue parts(UniValue::VARR);
+            for (const auto& [key, part] : r.parts) {
+                UniValue o(UniValue::VOBJ), checks(UniValue::VARR);
+                o.pushKV("target", key.first);
+                o.pushKV("slice", key.second);
+                o.pushKV("disputed", !part.automatic);
+                for (size_t i = 0; i < part.jury.size(); ++i) {
+                    UniValue c(UniValue::VOBJ);
+                    c.pushKV("checker", part.jury[i]);
+                    c.pushKV("status", part.status[i].empty() ? "none" : part.status[i]);
+                    checks.push_back(std::move(c));
+                }
+                o.pushKV("checks", std::move(checks));
+                o.pushKV("verdict", part.verdict);
+                parts.push_back(std::move(o));
+            }
+            out.pushKV("second_checks", std::move(parts));
+        }
         if (r.final_prev) {
             UniValue f(UniValue::VOBJ), paid(UniValue::VARR), refunds(UniValue::VARR), outcomes(UniValue::VOBJ);
             f.pushKV("epoch", r.final_prev->epoch);

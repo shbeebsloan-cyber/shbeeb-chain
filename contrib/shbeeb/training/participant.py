@@ -5,7 +5,9 @@ the trainer's own node shares with its peers (importtrainingfile). Every node fe
 from peers by itself; a trainer just asks its node where a file is (gettrainingfile) and waits until it's there.
 """
 import hashlib
+import json
 import os
+import re
 import random
 import struct
 import time
@@ -118,11 +120,13 @@ def _push(data):
     return b"\x4d" + struct.pack("<H", len(data)) + data
 
 
-def unfunded_tx(outputs):
-    """Raw transaction with no inputs and these [(sats, scriptPubKey bytes)] outputs, for fundrawtransaction.
+def unfunded_tx(outputs, coin=None):
+    """Raw transaction with no inputs (or just `coin`, {"txid", "vout"}, as input 0) and these [(sats, scriptPubKey bytes)] outputs, for fundrawtransaction.
     (createrawtransaction can't make an OP_RETURN output that carries value, which v3 deposits and bonds are.)"""
+    ins = _varint(0) if coin is None else (_varint(1) + bytes.fromhex(coin["txid"])[::-1] + struct.pack("<I", coin["vout"])
+                                           + _varint(0) + b"\xfd\xff\xff\xff")
     outs = b"".join(struct.pack("<q", v) + _varint(len(s)) + s for v, s in outputs)
-    return (struct.pack("<i", 2) + _varint(0) + _varint(len(outputs)) + outs + struct.pack("<I", 0)).hex()
+    return (struct.pack("<i", 2) + ins + _varint(len(outputs)) + outs + struct.pack("<I", 0)).hex()
 
 
 class Pending(Exception):
@@ -312,7 +316,39 @@ class Participant:
             self.store.put(model)
         ticket_addr = self.rpc("getnewaddress", f"shbeeb-training-{e}")
         script = self.rpc("getaddressinfo", ticket_addr)["scriptPubKey"]
-        seed = f"{self.ledger.epoch_seed(e)}:{script}"
+        coin = self._coin(P.deposit_for(self.rpc("getblockcount") + 1, p) + P.MIN_TICKET) if P.fair_on(e, p) else None
+        try:
+            return self._train(e, phase, ver, lane, model, base_fp, ticket_addr, script, coin)
+        except BaseException:
+            if coin:
+                self.rpc("lockunspent", True, [coin])
+            raise
+
+    def _coin(self, need):
+        """With fair checks the training is tied to the coin that will pay for the commit: pick one and keep it."""
+        note = os.path.join(self.store.dir, f"training-coin-{re.sub('[^A-Za-z0-9_-]', '_', str(self.name))}.json") if hasattr(self.store, "dir") else None
+        if note and os.path.exists(note):                    # stopped in the middle of an earlier round: let that coin go
+            try:
+                with open(note) as f:
+                    self.rpc("lockunspent", True, [json.load(f)])
+            except Exception:
+                pass                                         # spent meanwhile, or not locked any more
+        coins = [c for c in self.rpc("listunspent", 1) if c.get("spendable", True)] or self.rpc("listunspent", 0)
+        if not coins:
+            raise RuntimeError("Insufficient funds: this wallet has no coin to pay the training deposit with")
+        enough = [c for c in coins if round(c["amount"] * P.COIN) >= need + 100_000]
+        c = min(enough, key=lambda c: c["amount"]) if enough else max(coins, key=lambda c: c["amount"])
+        coin = {"txid": c["txid"], "vout": c["vout"]}
+        if note:
+            with open(note + ".part", "w") as f:
+                json.dump(coin, f)
+            os.replace(note + ".part", note)
+        self.rpc("lockunspent", False, [coin])
+        return coin
+
+    def _train(self, e, phase, ver, lane, model, base_fp, ticket_addr, script, coin):
+        p, v2 = self.ledger.p, ver >= 2
+        seed = self.ledger.work_seed(e, script, f"{coin['txid']}:{coin['vout']}" if coin else None)
         fps, wits, records = [], [], []
         squeeze = P.compress_on(e, p, phase)               # part B: the final is base + Q(result - base)
         start = model.copy() if DELTAS or squeeze else None
@@ -340,7 +376,7 @@ class Participant:
         payload = P.encode_commit(e, base_fp, fps, url, wits if v2 else None, ver if v2 else None)
         if ver >= 3:                                        # output 2: the deposit
             raw = unfunded_tx([(0, b"\x6a" + _push(payload)), (P.MIN_TICKET, bytes.fromhex(script)),
-                               (P.deposit_for(self.rpc("getblockcount") + 1, p), bytes.fromhex(P.DEPOSIT_SCRIPT))])
+                               (P.deposit_for(self.rpc("getblockcount") + 1, p), bytes.fromhex(P.DEPOSIT_SCRIPT))], coin)
             txid = self._send(None, None, 3, raw)
         else:
             txid = self._send([], [{"data": payload.hex()}, {ticket_addr: P.MIN_TICKET / P.COIN}], 2)
@@ -369,9 +405,9 @@ class Participant:
             if not final:
                 raise Pending(start_fp)
             self.why[(target, s)] = f"checkpoint {start_fp[:12]} was never available from any peer"
-            return False, 0, None                           # checkpoints withheld to the end: fail
+            return False, P.NO_FILE, None                           # checkpoints withheld to the end: fail
         lane = c.get("lane") if info.get("lanes") else None   # part C: replay on the target's lane
-        seed = f"{self.ledger.epoch_seed(e)}:{c['script']}"
+        seed = self.ledger.work_seed(e, c["script"], c.get("coin"))
         squeeze = s == len(c["fps"]) - 1 and P.compress_on(e, self.ledger.p, info["phase"])
         if squeeze:                                         # part B: the final is base + Q(replayed - base)
             base_fp = c.get("base", info["base"])
@@ -384,7 +420,7 @@ class Participant:
                 if not final:
                     raise Pending(base_fp)
                 self.why[(target, s)] = f"checkpoint {base_fp[:12]} was never available from any peer"
-                return False, 0, None
+                return False, P.NO_FILE, None
         reveal, end = self._replay(model, seed, s, v2, info["phase"], cheat=mode == "collude", e=e, lane=lane)
         if squeeze:
             end = ptrain.compress(base, model, f"{seed}:q").fingerprint()
@@ -393,7 +429,10 @@ class Participant:
             self.why[(target, s)] = "replay did not match the committed result"
 
         score = 0
-        if ok and score_it:
+        # Fair checks: whether the final checkpoint was shared is the final slice's question (first and second check alike);
+        # someone checking another slice can still pass it, without a score.
+        fair, last_slice = P.fair_on(info["epoch"], self.ledger.p), s == len(c["fps"]) - 1
+        if ok and (score_it or (fair and last_slice)):
             try:
                 last = self._get(c["fps"][-1], wait=self.final_wait if final else self.pending_wait)
             except LookupError:
@@ -402,15 +441,18 @@ class Participant:
                 # Withheld to the end: FAIL. The next model averages every accepted commit, so an accepted commit whose
                 # final checkpoint nobody can get leaves every other trainer unable to start the next round (main,
                 # round 107: 2 of round 106's 10 finals were never shared and only their trainer could go on).
+                if fair and not last_slice:
+                    return True, 0, reveal
                 self.why[(target, s)] = f"final checkpoint {c['fps'][-1][:12]} was never available from any peer"
-                return False, 0, None
-            score = ptrain.score(last, self.backend, self.data(info["phase"], info["epoch"], lane)[1], f"{info['mid_hash']}:heldout",
-                                 self.ledger.p["HELDOUT"])
+                return False, P.NO_FILE, None
+            if score_it:
+                score = ptrain.score(last, self.backend, self.data(info["phase"], info["epoch"], lane)[1], f"{info['mid_hash']}:heldout",
+                                     self.ledger.p["HELDOUT"])
         return ok, score, reveal if ok else None
 
     def check(self, e, final=True):
         """Do our assigned checks for round e (call during its check window), and v3 jury duty on disputed commits
-        of round e-1. Returns [(target, slice, ok, score)]; self.why[(target, slice)] says why a job failed.
+        of round e-1 (fair checks: its slices we are drawn to repeat). Returns [(target, slice, ok, score)]; self.why[(target, slice)] says why a job failed.
         final=False: returns None (and sends nothing) while any starting checkpoint is still missing; jobs already
         replayed are kept, so calling again later only fetches and replays what is left. Call with final=True near
         the end of the check window: a checkpoint still missing then counts as withheld (FAIL)."""
@@ -418,6 +460,7 @@ class Participant:
         info = self.ledger.round(e)
         jobs = [(t, s) for t, js in info["assign"].items() for c, s in js if c == mine]
         jury = [(t, s) for t, js in info["jury"].items() for c, s in js if c == mine]
+        jury += [(t, s) for (t, s), part in info["parts"].items() if mine in part["jury"]]
         if not jobs and not jury:
             return []
         v2 = info["version"] >= 2
@@ -445,10 +488,11 @@ class Participant:
         self._send([{"txid": mine, "vout": 1}], [{"data": payload.hex()}], 1)
         return [(t, s, ok, score) for t, s, ok, score, _ in done]
 
-    def dispute(self, e, target):
-        """v3: dispute commit `target` of round e (call in the commit window of round e+1). Posts the bond."""
+    def dispute(self, e, target, slice_=None):
+        """v3: dispute commit `target` of round e (call in the commit window of round e+1). Posts the bond. With fair checks
+        slice_ is the slice that is false."""
         p = self.ledger.p
-        payload = P.encode_dispute(e, target)
+        payload = P.encode_dispute(e, target, slice_)
         raw = unfunded_tx([(0, b"\x6a" + _push(payload)), (p["BOND"], bytes.fromhex(P.DEPOSIT_SCRIPT)),
                            (P.MIN_TICKET, bytes.fromhex(self._script(f"shbeeb-dispute-{e}")))])
         txid = self._send(None, None, 3, raw)
@@ -456,7 +500,8 @@ class Participant:
         return txid
 
     def watch(self, e):
-        """v3, in the commit window of round e+1: appeal our own commit of round e if it was wrongly failed, and
+        """v3, in the commit window of round e+1: appeal our own commit of round e if it was wrongly failed (not needed with
+        fair checks: every FAIL is checked again by others), and
         spot-check one random slice of round e's winner (and up to `audit` other accepted commits); dispute any
         that don't replay. Returns [(target, why)] for the disputes posted."""
         info = self.ledger.round(e)
@@ -464,7 +509,8 @@ class Participant:
             return []
         out = []
         mine = self.commits.get(e)
-        if self.appeal and mine in info["commits"] and mine not in info["passed"] and mine in info["assign"]:
+        fair, bad = P.fair_on(e, self.ledger.p), {}          # bad: target -> the slice that didn't replay
+        if self.appeal and not fair and mine in info["commits"] and mine not in info["passed"] and mine in info["assign"]:
             out.append((mine, "appeal"))
         winner = next((t for t in info["accepted"] if info["commits"][t]["fps"][-1] == info["canonical"]), None)
         others = [t for t in info["accepted"] if t not in (winner, mine)]
@@ -481,12 +527,14 @@ class Participant:
                 self.model(start_fp)                         # not shared (yet): skip it, don't dispute
             except (LookupError, AssertionError):
                 continue
-            ok, _, _ = self._check_one(e, info, t, s, True, score_it=False)
-            if not ok:
+            ok, score, _ = self._check_one(e, info, t, s, True, score_it=False)
+            if not ok and score != P.NO_FILE:                # a file that is only late proves nothing: no dispute, no bond
                 out.append((t, "fake"))
+                bad[t] = s
         if out:
-            taken = self.ledger.round(e + 1)["disputes"]   # only the first dispute per target counts
+            now = self.ledger.round(e + 1)
+            taken = {(c["target"], c["slice"]) for c in now["claims"]} if fair else now["disputes"]   # only the first counts
             for t, _ in out:
-                if t not in self.disputes and t not in taken:
-                    self.dispute(e, t)
+                if t not in self.disputes and ((t, bad[t]) if fair else t) not in taken:
+                    self.dispute(e, t, bad[t] if fair else None)
         return out

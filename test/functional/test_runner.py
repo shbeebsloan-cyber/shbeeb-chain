@@ -403,6 +403,9 @@ BASE_SCRIPTS = [
     'wallet_migration.py',
     'p2p_ibd_txrelay.py',
     'p2p_seednode.py',
+    'p2p_shbeeb_header_powdos.py',
+    'feature_shbeeb_networks.py',
+    'feature_shbeeb_rejected_blocks.py',
     'rpc_openrpc.py',
     'wallet_ancient_migration.py',
     # Don't append tests at the end to avoid merge conflicts

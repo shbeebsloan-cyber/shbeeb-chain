@@ -52,6 +52,12 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
             options.training_experts_height = *height;
         } else if (deployment_name == "trainingdeposit") {
             options.training_deposit_protection_height = *height;
+        } else if (deployment_name == "trainingscripts") {
+            options.training_scripts_height = *height;
+        } else if (deployment_name == "trainingfair") {
+            options.training_fair_height = *height;
+        } else if (deployment_name == "blocktimelimit") {
+            options.block_time_limit_height = *height;
         } else if (deployment_name == "trainingrestitution") {
             options.training_restitution_height = *height;
         } else if (deployment_name == "trainingrestitutionround") {

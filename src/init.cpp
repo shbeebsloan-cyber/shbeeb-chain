@@ -54,6 +54,7 @@
 #include <netgroup.h>
 #include <node/blockmanager_args.h>
 #include <node/blockstorage.h>
+#include <node/training.h>
 #include <node/blobs.h>
 #include <node/caches.h>
 #include <node/chainstate.h>
@@ -552,10 +553,10 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-shutdownnotify=<cmd>", "Execute command immediately before beginning shutdown. The need for shutdown may be urgent, so be careful not to delay it long (if the command doesn't require interaction with the server, consider having it fork into the background).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #endif
     argsman.AddArg("-trainingkeepnew=<n>", "Keep training files added in the last <n> seconds even if nothing needs them (default: 10800)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
-    argsman.AddArg("-headerpowbudget=<n>", "Per-peer burst allowance (in headers) for the expensive ShbeebHash proof-of-work check on non-connecting header messages, before anti-DoS throttling (default: 8000). Test-only.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-headerpowbudget=<n>", "Per-peer burst allowance (in headers) for the expensive ShbeebHash proof-of-work check on low-work headers outside a headers sync, before anti-DoS throttling (default: 8000). Test-only.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-trainingmaxmb=<n>", strprintf("Keep at most <n> MiB of training files (checkpoints, training text) on disk; past it, downloads wait (except files this node's own trainer asks for) and files that checking doesn't need right now are deleted. 0 = no cap (default: %d)", node::BLOB_MAX_MB_DEFAULT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-trainingminfreemb=<n>", strprintf("Download training files only while the disk keeps at least <n> MiB free; below it, files that checking doesn't need right now are deleted (default: %d)", node::BLOB_MIN_FREE_MB_DEFAULT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-trainingservemb=<n>", "Upload at most <n> MiB of training files (checkpoints, training text) to peers per day, all peers together; 0 = no limit (default: 0)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-trainingservemb=<n>", strprintf("Upload at most <n> MiB of training files (checkpoints, training text) to peers per day, all peers together (files made by this node's own trainer always go out); 0 = no limit (default: %d)", node::BLOB_SERVE_MB_DEFAULT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-txindex", strprintf("Maintain a full transaction index, used by the getrawtransaction rpc call (default: %u)", DEFAULT_TXINDEX), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-txospenderindex", strprintf("Maintain a transaction output spender index, used by the gettxspendingprevout rpc call (default: %u)", DEFAULT_TXOSPENDERINDEX), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-addressindex", strprintf("Maintain an index of every confirmed transaction paying or spending each address, used by the getaddresshistory rpc call (default: %u)", DEFAULT_ADDRESSINDEX), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -957,6 +958,9 @@ bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 
 bool AppInitParameterInteraction(const ArgsManager& args)
 {
+    if (const ChainType chain{Params().GetChainType()}; chain == ChainType::TESTNET || chain == ChainType::SIGNET) {
+        return InitError(_("Shbeeb Coin has no testnet3 or signet network: use -testnet4 (public test network) or -regtest (private)."));
+    }
     const CChainParams& chainparams = Params();
     // ********************************************************* Step 2: parameter interactions
 
@@ -1470,6 +1474,7 @@ static ChainstateLoadResult InitAndLoadChainstate(
     node::ChainstateLoadOptions options;
     options.mempool = Assert(node.mempool.get());
     options.wipe_chainstate_db = do_reindex || do_reindex_chainstate;
+    if (options.wipe_chainstate_db) node::ResetSavedTraining(args.GetBlocksDirPath()); // Shbeeb: rebuilt with the index
     options.prune = chainman.m_blockman.IsPruneMode();
     options.check_blocks = args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS);
     options.check_level = args.GetIntArg("-checklevel", DEFAULT_CHECKLEVEL);
@@ -2112,6 +2117,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         });
     }
 #endif
+
+    if (!WITH_LOCK(cs_main, return node::CanComputeTraining(chainman.ActiveChain().Tip(), chainman.m_blockman, chainman.GetConsensus()))) {
+        return InitError(_("This version must work out the training rounds again, but this pruned node has deleted the blocks for that. Nothing was changed. Restart with -reindex to download the chain again."));
+    }
+    if (!chainman.RecheckAfterRuleChange() && !ShutdownRequested(node)) {
+        return InitError(_("The block rules changed and this node no longer has the data to check its newest blocks again. Restart with -reindex to download them again."));
+    }
 
     std::vector<fs::path> vImportFiles;
     for (const std::string& strFile : args.GetArgs("-loadblock")) {

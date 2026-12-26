@@ -12,6 +12,25 @@
 #include <uint256.h>
 #include <util/check.h>
 
+static uint32_t ASERTBits(const CBlockIndex& known, int64_t parent_height, int64_t parent_time, const Consensus::Params& params)
+{
+    const CBlockIndex* anchor = known.GetAncestor(*params.asert_activation_height - 1);
+    assert(anchor);
+    // The anchor's parent time; genesis has none, so pretend it came one spacing earlier.
+    const int64_t anchor_parent_time = anchor->pprev ? anchor->pprev->GetBlockTime()
+                                                     : anchor->GetBlockTime() - params.nPowTargetSpacing;
+    arith_uint256 ref_target;
+    ref_target.SetCompact(anchor->nBits);
+    return CalculateASERT(ref_target, params.nPowTargetSpacing, parent_time - anchor_parent_time, parent_height - anchor->nHeight,
+                          UintToArith256(params.powLimit), params.asert_half_life).GetCompact();
+}
+
+std::optional<uint32_t> ExpectedASERTBits(const CBlockIndex& known, int64_t parent_height, int64_t parent_time, const Consensus::Params& params)
+{
+    if (params.fPowAllowMinDifficultyBlocks || !IsASERTActive(params, known.nHeight + 1)) return std::nullopt;
+    return ASERTBits(known, parent_height, parent_time, params);
+}
+
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     assert(pindexLast != nullptr);
@@ -23,17 +42,7 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
             pblock->GetBlockTime() > pindexLast->GetBlockTime() + params.nPowTargetSpacing * 2) {
             return nProofOfWorkLimit;
         }
-        const CBlockIndex* anchor = pindexLast->GetAncestor(*params.asert_activation_height - 1);
-        assert(anchor);
-        // The anchor's parent time; genesis has none, so pretend it came one spacing earlier.
-        const int64_t anchor_parent_time = anchor->pprev ? anchor->pprev->GetBlockTime()
-                                                         : anchor->GetBlockTime() - params.nPowTargetSpacing;
-        arith_uint256 ref_target;
-        ref_target.SetCompact(anchor->nBits);
-        return CalculateASERT(ref_target, params.nPowTargetSpacing,
-                              pindexLast->GetBlockTime() - anchor_parent_time,
-                              pindexLast->nHeight - anchor->nHeight,
-                              UintToArith256(params.powLimit), params.asert_half_life).GetCompact();
+        return ASERTBits(*pindexLast, pindexLast->nHeight, pindexLast->GetBlockTime(), params);
     }
 
     // Only change once per difficulty adjustment interval

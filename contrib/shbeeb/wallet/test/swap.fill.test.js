@@ -32,13 +32,13 @@ function setup({ shbcFunds = true, fillFails = 0, lockThrowsAfterSending = false
     },
     find: async ({ locktime }) => {
       const l = calls.ltcLocks.find(x => x.locktime === locktime);
-      return l ? { amount: l.amount, confirmed: true, confs: 5, spent: false } : null;
+      return l ? { amount: l.amount, confirmed: true, confs: 35, spent: false } : null;
     },
   };
   const engine = new SwapEngine({ shbc, chains: { ltc }, store, now: () => now });
   engine.shbcAdapter = {   // the taker's SHBC lock, deep enough
     id: () => shbc.account.pub,
-    find: async () => ({ amount: 250000000000n, confirmed: true, confs: 10, spent: false }),
+    find: async () => ({ amount: 250000000000n, confirmed: true, confs: 35, spent: false }),
   };
   store.set('swaps', [{ id: OID, role: 'maker', status: 'open', offer: OFFER }]);
   return { engine, calls, setNow: t => { now = t; } };

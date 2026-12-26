@@ -27,6 +27,9 @@
  * current time before the block will be accepted.
  */
 inline constexpr int64_t MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60;
+/** Shbeeb: the same limit from Consensus::Params::block_time_limit_height on. With 2-minute blocks and per-block
+ * difficulty, two hours would let a miner lower the difficulty by dating blocks far ahead. */
+inline constexpr int64_t MAX_FUTURE_BLOCK_TIME_TIGHT = 10 * 60;
 
 /**
  * Timestamp window used as a grace period by code that compares external

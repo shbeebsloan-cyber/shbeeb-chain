@@ -840,7 +840,7 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
     invalid_options.block_max_weight = DEFAULT_BLOCK_RESERVED_WEIGHT - 1;
     BOOST_CHECK_EXCEPTION(mining->createNewBlock(invalid_options, /*cooldown=*/false),
                           std::runtime_error,
-                          HasReason("block_reserved_weight (8000) exceeds block_max_weight (7999)"));
+                          HasReason("block_reserved_weight (24000) exceeds block_max_weight (23999)"));
 
     {
         CBlock block{block_template->getBlock()};
@@ -865,7 +865,7 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
         {
             // A block template does not have proof-of-work, but it might pass
             // verification by coincidence. Grind the nonce if needed:
-            while (CheckProofOfWork(block.GetHash(), block.nBits, Assert(m_node.chainman)->GetParams().GetConsensus())) {
+            while (CheckProofOfWork(block.GetPoWHash(), block.nBits, Assert(m_node.chainman)->GetParams().GetConsensus())) {
                 block.nNonce++;
             }
 

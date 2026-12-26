@@ -4,11 +4,10 @@
 
 **A Bitcoin Core fork where GPU mining trains an AI model.**
 
-> **[v0.2.8](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.8) is mandatory: update before block 18,600 (around 31 December 2026).**
-> It returns round 204's deposits at that block and keeps trainers from missing their checks.
-> Nodes on older versions will fall off the network at block 18,600. Pool miners don't need to do anything.
->
-> [v0.2.10](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.10) (recommended, includes v0.2.8 and v0.2.9) makes nodes use much less processor time.
+> **[v0.2.11](https://github.com/shbeebsloan-cyber/shbeeb-chain/releases/tag/v0.2.11) is mandatory.**
+> Miners, pools and nodes: update before block 18,600 (around 31 December 2026). Trainers: update before block 21,600
+> (around 4 January 2027).
+> It fixes security problems and makes training rewards fairer. Pool miners don't need to do anything.
 
 - **Proof of work: ShbeebHash.** It's built on matrix multiplication, the math AI models run on, so graphics cards
   mine it (OpenCL on AMD, NVIDIA and Apple).

@@ -26,7 +26,9 @@ Newline-delimited JSON-RPC; see STRATUM below (and contrib/shbeeb/pool/STRATUM.m
 """
 import argparse
 import base64
+import collections
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -51,6 +53,18 @@ VARDIFF_STEP = 16               # ... and by at most this factor each time
 MAX_OUTPUTS = 100              # miners paid per public block
 DUST = 10_000                  # sats; smaller PPLNS shares are dropped (their weight goes to the others)
 JOB_TTL = 600
+# Every list a visitor can grow has a limit. Past it the oldest entries go, never the whole list.
+MAX_JOBS = 50_000              # all jobs together
+MAX_JOBS_PER_CONNECTION = 64   # stratum: one miner on its own connection
+MAX_JOBS_PER_WORKER = 1_000    # rigs behind one address often share one worker name
+#                                    # ... per visitor asking for them: nobody can push out another miner's jobs by using its name
+MAX_JOBS_PER_VISITOR = 10_000
+MAX_NONCES_PER_JOB = 10_000    # nonces sent for one job (remembered so none counts twice); then ask for new work
+MAX_NONCES = 1_000_000         # all jobs together
+MAX_WORKERS = 50_000           # workers whose share size is remembered
+MAX_WORKERS_PER_ADDRESS = 1_000
+WORK_PER_MINUTE = 1_200        # work requests per visitor address
+BAD_SHARES_PER_MINUTE = 600    # refused shares per visitor address: each costs the node a hash
 MAX_BODY = 4096
 COIN = 100_000_000
 TWO256 = 1 << 256
@@ -159,8 +173,14 @@ class Pool:
                                                finder TEXT, worker TEXT, reward INTEGER, paid TEXT);
         """)
         self.tpl, self.tpl_time, self.extranonce = None, 0, int(time.time()) << 20
-        self.jobs, self.seen = {}, set()
-        self.vardiff = {}                 # (address, worker) -> {"g": guesses/share, "times": [share times], "at": last retarget}
+        self.jobs = collections.OrderedDict()   # job id -> job, oldest first; each job holds the nonces sent for it
+        self.nonces = 0                         # nonces held by all jobs
+        self.worker_jobs = {}                   # (visitor, address, worker) -> its job ids, oldest first
+        self.visitor_jobs = {}                  # visitor -> its job ids, oldest first
+        self.asked = {}                         # visitor address -> [minute, work requests in it]
+        self.vardiff = collections.OrderedDict()   # address -> OrderedDict(worker -> st), least recently used first
+        self.workers = 0                        # entries in vardiff
+        # st: {"g": guesses/share, "times": [share times], "at": last retarget}
         self.scripts = {}                 # address -> script bytes
         self.window_cache = (0, None)
 
@@ -172,7 +192,9 @@ class Pool:
         tpl = self.node.call("getblocktemplate", {"rules": ["segwit"]})
         with self.lock:
             if self.tpl and tpl["previousblockhash"] != self.tpl["previousblockhash"]:
-                self.seen.clear()
+                self.stale_jobs = set(self.jobs)                # a late share of these is "stale", so the miner asks for new work
+                while self.jobs:                                # work on the old tip is worth nothing now
+                    self.drop_job(next(iter(self.jobs)))
             self.tpl, self.tpl_time = tpl, time.time()
         return tpl
 
@@ -223,16 +245,85 @@ class Pool:
         outs[0] = (outs[0][0], outs[0][1] + value - sum(v for _, v in outs))   # rounding to the largest
         return outs
 
+    # lists with limits (all called with the lock held)
+    def drop_job(self, job_id):
+        """Forget a job and, with it, the nonces sent for it: the job is unknown from now on, so none can be sent again."""
+        job = self.jobs.pop(job_id)
+        self.nonces -= len(job["nonces"])
+        for lists, key in ((self.worker_jobs, (job["visitor"], job["address"], job["worker"])), (self.visitor_jobs, job["visitor"])):
+            lists[key].pop(job_id)
+            if not lists[key]:
+                del lists[key]
+
+    def add_job(self, job_id, job):
+        now = job["t"]
+        if not job["visitor"]:                          # nobody says who asks: then limit each address, not all miners as one
+            job["visitor"] = "address " + job["address"]
+        while self.jobs and now - next(iter(self.jobs.values()))["t"] > JOB_TTL:
+            self.drop_job(next(iter(self.jobs)))
+        while len(self.jobs) >= MAX_JOBS:               # full: whoever holds the most loses their oldest, not everybody
+            self.drop_job(next(iter(max(self.visitor_jobs.values(), key=len))))
+        lists = ((self.worker_jobs, (job["visitor"], job["address"], job["worker"]), MAX_JOBS_PER_WORKER),
+                 (self.visitor_jobs, job["visitor"], MAX_JOBS_PER_VISITOR))
+        for by, key, most in lists:
+            while len(by.get(key, ())) >= most:
+                self.drop_job(next(iter(by[key])))
+        self.jobs[job_id] = job
+        for by, key, _ in lists:
+            by.setdefault(key, {})[job_id] = True
+
+    def worker_state(self, key, default):
+        """This worker's share size and times (default(address's workers) for a new one), now the most recently used."""
+        address, worker = key
+        mine = self.vardiff.setdefault(address, collections.OrderedDict())
+        self.vardiff.move_to_end(address)
+        if worker not in mine:
+            st = default(mine)
+            if len(mine) >= MAX_WORKERS_PER_ADDRESS:
+                mine.popitem(last=False)
+                self.workers -= 1
+            mine[worker] = st
+            self.workers += 1
+            while self.workers > MAX_WORKERS:
+                oldest = next(iter(self.vardiff))
+                self.vardiff[oldest].popitem(last=False)
+                self.workers -= 1
+                if not self.vardiff[oldest]:
+                    del self.vardiff[oldest]
+        mine.move_to_end(worker)
+        return mine[worker]
+
+    def count_bad(self, visitor, res):
+        if visitor and "target" in res.get("error", ""):            # only these cost a hash; a late share is nobody's fault
+            self.too_fast("bad:" + visitor)
+
+    def too_many_bad(self, visitor):
+        a = self.asked.get("bad:" + visitor)
+        return bool(a) and a[0] == int(time.time() // 60) and a[1] >= BAD_SHARES_PER_MINUTE
+
+    def too_fast(self, visitor):
+        """Whether this visitor asks for work more than WORK_PER_MINUTE times a minute."""
+        if not visitor:
+            return False
+        minute = int(time.time() // 60)
+        with self.lock:
+            if len(self.asked) > 20_000:
+                self.asked = {k: v for k, v in self.asked.items() if v[0] == minute}
+            a = self.asked.setdefault(visitor, [minute, 0])
+            if a[0] != minute:
+                a[:] = [minute, 0]
+            a[1] += 1
+            return a[1] > WORK_PER_MINUTE
+
     # work
     def guesses_for(self, key, cap):
         """Share size for a worker. Retargets at most once per RETARGET_SECONDS, by at most VARDIFF_STEP either way,
         and never above one block's worth: retargeting on every work request compounded and pushed fast miners to
         block difficulty, so they only sent a share when they found a block and showed ~0 speed in between."""
         now = time.time()
-        st = self.vardiff.get(key)
-        if st is None:                      # new worker name: start from the address's latest size, not from scratch
-            known = [v["g"] for (a, _), v in self.vardiff.items() if a == key[0]]
-            st = self.vardiff[key] = {"g": max(known) if known else START_GUESSES, "times": [], "at": now}
+        # new worker name: start from the address's latest size, not from scratch
+        st = self.worker_state(key, lambda mine: {"g": max((v["g"] for v in mine.values()), default=START_GUESSES),
+                                                  "times": [], "at": now})
         st["times"] = [t for t in st["times"] if now - t < 120]
         if now - st["at"] >= RETARGET_SECONDS:
             recent = [t for t in st["times"] if t > st["at"]]
@@ -246,7 +337,7 @@ class Pool:
         st["g"] = min(max(MIN_GUESSES, st["g"]), cap)
         return st["g"]
 
-    def work(self, address, worker, mode):
+    def work(self, address, worker, mode, visitor=""):
         if mode not in ("solo", "public"):
             raise ValueError("mode must be solo or public")
         worker = re.sub(r"[^A-Za-z0-9_.-]", "", str(worker or "default"))[:32] or "default"
@@ -263,7 +354,7 @@ class Pool:
             en = self.extranonce
             g = self.guesses_for((address, worker), block_guesses)
             outs = [(self.fee_script, fee)] + training + self.miner_outputs(mode, reward - fee, address, block_guesses)
-        cb_txid, cb_full = coinbase(tpl, outs, en)
+        cb_txid, _ = coinbase(tpl, outs, en)
         txids = [cb_txid] + [bytes.fromhex(t["txid"])[::-1] for t in tpl["transactions"]]
         ntime = max(tpl["curtime"], tpl["mintime"])
         prefix = (struct.pack("<i", tpl["version"]) + bytes.fromhex(tpl["previousblockhash"])[::-1]
@@ -271,13 +362,10 @@ class Pool:
         share_target = min(int(TWO256 / g) - 1, TWO256 - 1)
         job = hashlib.sha256(prefix + struct.pack("<Q", en)).hexdigest()[:24]
         with self.lock:
-            now = time.time()
-            if len(self.jobs) > 50_000:
-                for k in [k for k, j in self.jobs.items() if now - j["t"] > JOB_TTL]:
-                    del self.jobs[k]
-            self.jobs[job] = {"t": now, "prefix": prefix, "cb": cb_full, "tpl": tpl, "address": address,
-                              "worker": worker, "mode": mode, "share_target": share_target, "guesses": g,
-                              "target": target, "reward": reward - fee}
+            # the reward transaction is rebuilt if the job finds a block: with many trainers it is big, and jobs are many
+            self.add_job(job, {"t": time.time(), "prefix": prefix, "miners": outs[1 + len(training):], "fee": fee, "en": en,
+                               "tpl": tpl, "address": address, "worker": worker, "visitor": visitor, "mode": mode, "share_target": share_target,
+                               "guesses": g, "target": target, "reward": reward - fee, "nonces": set()})
         return {"job": job, "prefix": prefix.hex(), "share_target": f"{share_target:064x}",
                 "block_target": f"{target:064x}", "height": tpl["height"], "mode": mode,
                 "guesses_per_share": round(g), "expires": JOB_TTL}
@@ -285,15 +373,20 @@ class Pool:
     def submit(self, job_id, nonce):
         with self.lock:
             job = self.jobs.get(job_id)
+            if not job and job_id in getattr(self, "stale_jobs", ()):
+                return {"ok": False, "error": "stale (a new block was found; ask for new work)"}
             if not job or time.time() - job["t"] > JOB_TTL:
                 return {"ok": False, "error": "unknown or expired job"}
             if not isinstance(nonce, int) or not 0 <= nonce < 2**32:
                 return {"ok": False, "error": "bad nonce"}
-            if (job_id, nonce) in self.seen:
+            if nonce in job["nonces"]:
                 return {"ok": False, "error": "duplicate"}
-            self.seen.add((job_id, nonce))
-            if len(self.seen) > 500_000:
-                self.seen.clear()
+            if len(job["nonces"]) >= MAX_NONCES_PER_JOB:
+                return {"ok": False, "error": "too many shares for this job; ask for new work"}
+            job["nonces"].add(nonce)
+            self.nonces += 1
+            if self.nonces > MAX_NONCES:                # full: the job with the most goes; its miner just asks for new work
+                self.drop_job(max(self.jobs, key=lambda j: len(self.jobs[j]["nonces"])))
             stale = self.tpl and job["tpl"]["previousblockhash"] != self.tpl["previousblockhash"]
         if stale:
             return {"ok": False, "error": "stale (a new block was found; ask for new work)"}
@@ -306,11 +399,14 @@ class Pool:
             self.db.execute("INSERT INTO shares (t, address, worker, mode, guesses) VALUES (?,?,?,?,?)",
                             (now, job["address"], job["worker"], job["mode"], job["guesses"]))
             self.db.commit()
-            self.vardiff.setdefault((job["address"], job["worker"]), {"g": job["guesses"], "times": [], "at": now})["times"].append(now)
+            self.worker_state((job["address"], job["worker"]),
+                              lambda _: {"g": job["guesses"], "times": [], "at": now})["times"].append(now)
         if h > job["target"]:
             return {"ok": True}
         tpl = job["tpl"]
-        block = header + varint(1 + len(tpl["transactions"])) + job["cb"] + b"".join(
+        training = [(bytes.fromhex(t["script"]), t["amount"]) for t in tpl.get("trainingpayouts", [])]
+        _, cb_full = coinbase(tpl, [(self.fee_script, job["fee"])] + training + job["miners"], job["en"])
+        block = header + varint(1 + len(tpl["transactions"])) + cb_full + b"".join(
             bytes.fromhex(t["data"]) for t in tpl["transactions"])
         res = self.node.call("submitblock", block.hex())
         bhash = sha256d(header)[::-1].hex()
@@ -441,6 +537,16 @@ def make_handler(pool):
                 return self.reply(503, {"error": f"pool not ready: {e}"})
             self.reply(404, {"error": "not found"})
 
+        def visitor(self):
+            """The address asking: the connection's, or the one the web server in front of us reports (it adds it last)."""
+            ip = self.client_address[0]
+            if ip.startswith("127.") or ip == "::1":
+                ip = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()[:45]
+                if not ip and not getattr(pool, "warned", False):
+                    pool.warned = True
+                    print("pool: the web server in front doesn't send X-Forwarded-For, so the limits per visitor count reward addresses instead", flush=True)
+            return visitor_key(ip)
+
         def do_POST(self):
             path = self.path.partition("?")[0].rstrip("/").removeprefix("/coin")
             n = int(self.headers.get("Content-Length") or 0)
@@ -449,10 +555,18 @@ def make_handler(pool):
             try:
                 req = json.loads(self.rfile.read(n))
                 if path == "/api/work":
+                    who = self.visitor()
+                    if pool.too_fast(who):
+                        return self.reply(429, {"error": "too many work requests; wait a minute"})
                     return self.reply(200, pool.work(str(req.get("address", "")), req.get("worker"),
-                                                     str(req.get("mode", "solo"))))
+                                                     str(req.get("mode", "solo")), who))
                 if path == "/api/submit":
-                    return self.reply(200, pool.submit(str(req.get("job", "")), req.get("nonce")))
+                    who = self.visitor()
+                    if pool.too_many_bad(who):
+                        return self.reply(429, {"ok": False, "error": "too many refused shares; wait a minute"})
+                    res = pool.submit(str(req.get("job", "")), req.get("nonce"))
+                    pool.count_bad(who, res)
+                    return self.reply(200, res)
             except (ValueError, KeyError, TypeError) as e:
                 return self.reply(400, {"error": str(e)})
             except Exception as e:
@@ -490,16 +604,27 @@ STRATUM_IDLE = 600
 STRATUM_REFRESH = 60
 
 
+def visitor_key(ip):
+    """What limits per visitor count: an IPv4 address, or an IPv6 address's /64 (one customer has a whole one)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if a.version == 6 and a.ipv4_mapped:
+        return str(a.ipv4_mapped)
+    return str(ipaddress.ip_network((a, 64), strict=False).network_address) if a.version == 6 else str(a)
+
+
 class StratumSession(socketserver.StreamRequestHandler):
     timeout = STRATUM_IDLE
 
     def setup(self):
         super().setup()
         srv = self.server
-        self.ip = self.client_address[0]
+        self.ip = visitor_key(self.client_address[0])
         self.send_lock = threading.Lock()
         self.auth = None                        # (address, worker, mode)
-        self.jobs = set()
+        self.jobs = {}                          # job ids given to this connection, oldest first
         self.sid = os.urandom(4).hex()
         self.last_work = 0.0
         with srv.lock:
@@ -529,10 +654,10 @@ class StratumSession(socketserver.StreamRequestHandler):
     def push_work(self, clean):
         """Give this worker a fresh job (its own prefix and share target)."""
         address, worker, mode = self.auth
-        w = self.server.pool.work(address, worker, mode)
-        self.jobs.add(w["job"])
-        if len(self.jobs) > 64:
-            self.jobs = set(list(self.jobs)[-32:])
+        w = self.server.pool.work(address, worker, mode, self.ip)
+        self.jobs[w["job"]] = True
+        while len(self.jobs) > MAX_JOBS_PER_CONNECTION:
+            self.jobs.pop(next(iter(self.jobs)))
         self.last_work = time.time()
         self.send({"id": None, "method": "mining.set_target", "params": [w["share_target"]]})
         self.send({"id": None, "method": "mining.notify",
@@ -564,6 +689,9 @@ class StratumSession(socketserver.StreamRequestHandler):
                     user, password = str(params[0]), str(params[1] if len(params) > 1 else "")
                     address, _, worker = user.partition(".")
                     mode = "public" if "public" in password.lower() else "solo"
+                    if pool.too_fast(self.ip):
+                        self.send({"id": rid, "result": None, "error": [20, "too many work requests; wait a minute", None]})
+                        continue
                     pool.script_for(address)                       # raises ValueError if not an SHBC address
                     self.auth = (address, worker or "default", mode)
                     self.send({"id": rid, "result": True, "error": None})
@@ -579,7 +707,11 @@ class StratumSession(socketserver.StreamRequestHandler):
                     if not re.fullmatch(r"(0x)?[0-9a-fA-F]{1,8}", nonce_hex):
                         self.send({"id": rid, "result": None, "error": [20, "bad nonce", None]})
                         continue
+                    if pool.too_many_bad(self.ip):
+                        self.send({"id": rid, "result": None, "error": [20, "too many refused shares; wait a minute", None]})
+                        continue
                     res = pool.submit(job, int(nonce_hex, 16))
+                    pool.count_bad(self.ip, res)
                     if res.get("ok"):
                         self.send({"id": rid, "result": True, "error": None})
                         if res.get("block"):

@@ -149,6 +149,19 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     assert(pindexPrev != nullptr);
     nHeight = pindexPrev->nHeight + 1;
 
+    // Shbeeb proof of training: what the coinbase must pay is known before any transaction is chosen, so reserve its real
+    // weight and signature-check cost. -blockreservedweight covers the rest of the coinbase.
+    const std::vector<TrainingPayout> training_payouts{GetTrainingPayouts(pindexPrev, m_chainstate.m_blockman, chainparams.GetConsensus())};
+    if (!training_payouts.empty()) {
+        uint64_t weight{4 * WITNESS_SCALE_FACTOR}, sigops{0}; // the output count needs up to 4 more bytes
+        for (const TrainingPayout& x : training_payouts) {
+            weight += ::GetSerializeSize(CTxOut{x.amount, x.script}) * WITNESS_SCALE_FACTOR;
+            sigops += x.script.GetSigOpCount(/*fAccurate=*/false) * WITNESS_SCALE_FACTOR;
+        }
+        nBlockWeight += weight;
+        nBlockSigOpsCost += sigops;
+    }
+
     pblock->nVersion = m_chainstate.m_chainman.m_versionbitscache.ComputeBlockVersion(pindexPrev, chainparams.GetConsensus());
     // -regtest only: allow overriding block.nVersion with
     // -blockversion=N to test forking scenarios
@@ -192,7 +205,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     coinbaseTx.vout[0].nValue = block_reward;
     coinbase_tx.block_reward_remaining = block_reward;
     // Shbeeb proof of training: pay last round's verified trainers in outputs 1..n.
-    for (const auto& payout : GetTrainingPayouts(pindexPrev, m_chainstate.m_blockman, chainparams.GetConsensus())) {
+    for (const auto& payout : training_payouts) {
         coinbaseTx.vout.emplace_back(payout.amount, payout.script);
         coinbaseTx.vout[0].nValue -= payout.amount;
         coinbase_tx.block_reward_remaining -= payout.amount;
@@ -279,6 +292,8 @@ bool BlockAssembler::TestChunkTransactions(const std::vector<CTxMemPoolEntryRef>
         if (!IsFinalTx(tx.get().GetTx(), nHeight, m_lock_time_cutoff)) {
             return false;
         }
+        // Shbeeb: a training entry paid to anything but a standard address could make the block that pays it invalid.
+        if (chainparams.GetConsensus().training_epoch > 0 && TrainingUnsafeEntry(tx.get().GetTx())) return false;
     }
     return true;
 }

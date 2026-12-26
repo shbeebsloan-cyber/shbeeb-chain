@@ -26,6 +26,7 @@
 #include <index/blockfilterindex.h>
 #include <addresstype.h>
 #include <index/addressindex.h>
+#include <index/txindex.h>
 #include <key_io.h>
 #include <index/coinstatsindex.h>
 #include <interfaces/mining.h>
@@ -636,6 +637,133 @@ static RPCMethod getblockhash()
 
     const CBlockIndex* pblockindex = active_chain[nHeight];
     return pblockindex->GetBlockHash().GetHex();
+},
+    };
+}
+
+/** Most transactions getaddressunspent reads for one call; past it a scan of the whole UTXO set is the better way. */
+static constexpr size_t ADDRESS_UNSPENT_MAX_TXS{50'000};
+
+static RPCMethod getaddressunspent()
+{
+    return RPCMethod{
+        "getaddressunspent",
+        "Returns the confirmed unspent outputs of up to 1000 addresses, like scantxoutset but read from the address index,\n"
+        "so it takes only as long as those addresses' own history. Requires -addressindex; much faster with -txindex.\n",
+        {
+            {"addresses", RPCArg::Type::ARR, RPCArg::Optional::NO, "The addresses", {
+                {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "An address"},
+            }},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::BOOL, "success", "Always true"},
+            {RPCResult::Type::NUM, "height", "The block height the answer is for"},
+            {RPCResult::Type::STR_HEX, "bestblock", "The hash of that block"},
+            {RPCResult::Type::ARR, "unspents", "", {
+                {RPCResult::Type::OBJ, "", "", {
+                    {RPCResult::Type::STR_HEX, "txid", "The transaction id"},
+                    {RPCResult::Type::NUM, "vout", "The output number"},
+                    {RPCResult::Type::STR_HEX, "scriptPubKey", "The output script"},
+                    {RPCResult::Type::STR, "desc", "addr(address)"},
+                    {RPCResult::Type::STR_AMOUNT, "amount", "The amount"},
+                    {RPCResult::Type::BOOL, "coinbase", "Whether this is a block reward output"},
+                    {RPCResult::Type::NUM, "height", "The height of the block that made it"},
+                    {RPCResult::Type::NUM, "confirmations", "Its number of confirmations"},
+                }},
+            }},
+            {RPCResult::Type::STR_AMOUNT, "total_amount", "The sum of the amounts"},
+        }},
+        RPCExamples{HelpExampleCli("getaddressunspent", "'[\"shb1q...\"]'") + HelpExampleRpc("getaddressunspent", "[\"shb1q...\"]")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    if (!g_addressindex) throw JSONRPCError(RPC_MISC_ERROR, "The address index is off. Start the node with -addressindex.");
+    const UniValue& list{request.params[0].get_array()};
+    if (list.empty() || list.size() > 1000) throw JSONRPCError(RPC_INVALID_PARAMETER, "give 1 to 1000 addresses");
+    std::map<CScript, std::string> scripts;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string address{list[i].get_str()};
+        const CTxDestination dest{DecodeDestination(address)};
+        if (!IsValidDestination(dest)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address: " + address);
+        scripts.emplace(GetScriptForDestination(dest), address);
+    }
+    NodeContext& node = EnsureAnyNodeContext(request.context);
+    ChainstateManager& chainman = EnsureAnyChainman(request.context);
+    struct Found { Txid txid; uint32_t n; };
+    // The history and the transactions are read without holding up the node; only looking the outputs up in the UTXO set
+    // needs its lock. If a block arrived in between, start again so the answer is for one block.
+    for (int tries = 0;; ++tries) {
+        const uint256 tip{WITH_LOCK(cs_main, return CHECK_NONFATAL(chainman.ActiveChain().Tip())->GetBlockHash())};
+        CHECK_NONFATAL(node.validation_signals)->SyncWithValidationInterfaceQueue();
+        if (!g_addressindex->BlockUntilSyncedToCurrentChain()) throw JSONRPCError(RPC_MISC_ERROR, "The address index is still being built.");
+        std::map<int, std::set<uint256>> paid; // height -> transactions that paid one of the addresses
+        size_t txs{0};
+        for (const auto& [script, _] : scripts) {
+            for (const AddressDelta& r : g_addressindex->History(script)) {
+                if (r.received > 0 && paid[r.height].insert(r.txid).second && ++txs > ADDRESS_UNSPENT_MAX_TXS) {
+                    throw JSONRPCError(RPC_MISC_ERROR, "too many transactions for the address index; use scantxoutset");
+                }
+            }
+        }
+        std::vector<Found> found;
+        const auto add{[&](const CTransaction& tx) {
+            for (uint32_t n = 0; n < tx.vout.size(); ++n) {
+                if (scripts.contains(tx.vout[n].scriptPubKey)) found.push_back({tx.GetHash(), n});
+            }
+        }};
+        bool moved{false};
+        for (const auto& [height, ids] : paid) {
+            node.rpc_interruption_point();
+            bool whole{!g_txindex};
+            for (const uint256& id : ids) {
+                if (whole) break;
+                if (const auto r{g_txindex->FindTx(Txid::FromUint256(id))}) add(*r->tx); else whole = true;
+            }
+            if (!whole) continue;
+            const CBlockIndex* index{WITH_LOCK(cs_main, return chainman.ActiveChain()[height])};
+            CBlock block;
+            if (!index || !chainman.m_blockman.ReadBlock(block, *index)) {
+                moved = true;
+                break;
+            }
+            for (const auto& tx : block.vtx) {
+                if (ids.contains(tx->GetHash().ToUint256())) add(*tx);
+            }
+        }
+        LOCK(cs_main);
+        const CBlockIndex* now{CHECK_NONFATAL(chainman.ActiveChain().Tip())};
+        if (moved || now->GetBlockHash() != tip) {
+            if (tries < 5) continue;
+            throw JSONRPCError(RPC_MISC_ERROR, "The chain kept changing; try again.");
+        }
+        std::ranges::sort(found, [](const Found& a, const Found& b) { return std::tie(a.txid, a.n) < std::tie(b.txid, b.n); });
+        const auto dup{std::ranges::unique(found, [](const Found& a, const Found& b) { return a.txid == b.txid && a.n == b.n; })};
+        found.erase(dup.begin(), dup.end());
+        const CCoinsViewCache& view{chainman.ActiveChainstate().CoinsTip()};
+        UniValue unspents(UniValue::VARR);
+        CAmount total{0};
+        for (const Found& f : found) {
+            const Coin& coin{view.AccessCoin(COutPoint{f.txid, f.n})};
+            if (coin.IsSpent()) continue;
+            total += coin.out.nValue;
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("txid", f.txid.GetHex());
+            o.pushKV("vout", f.n);
+            o.pushKV("scriptPubKey", HexStr(coin.out.scriptPubKey));
+            o.pushKV("desc", "addr(" + scripts.at(coin.out.scriptPubKey) + ")");
+            o.pushKV("amount", ValueFromAmount(coin.out.nValue));
+            o.pushKV("coinbase", coin.IsCoinBase());
+            o.pushKV("height", coin.nHeight);
+            o.pushKV("confirmations", now->nHeight - int(coin.nHeight) + 1);
+            unspents.push_back(std::move(o));
+        }
+        UniValue res(UniValue::VOBJ);
+        res.pushKV("success", true);
+        res.pushKV("height", now->nHeight);
+        res.pushKV("bestblock", now->GetBlockHash().GetHex());
+        res.pushKV("unspents", std::move(unspents));
+        res.pushKV("total_amount", ValueFromAmount(total));
+        return res;
+    }
 },
     };
 }
@@ -1860,6 +1988,7 @@ void InvalidateBlock(ChainstateManager& chainman, const uint256 block_hash) {
     chainman.ActiveChainstate().InvalidateBlock(state, pblockindex);
 
     if (state.IsValid()) {
+        WITH_LOCK(chainman.GetMutex(), chainman.OperatorRejected(/*add=*/pblockindex)); // remembered, see RecheckFrom
         chainman.ActiveChainstate().ActivateBestChain(state);
     }
 
@@ -1902,6 +2031,7 @@ void ReconsiderBlock(ChainstateManager& chainman, uint256 block_hash) {
         }
 
         chainman.ActiveChainstate().ResetBlockFailureFlags(pblockindex);
+        chainman.OperatorRejected();
         chainman.RecalculateBestHeader();
     }
 
@@ -3773,6 +3903,7 @@ void RegisterBlockchainRPCCommands(CRPCTable& t)
         {"blockchain", &getblockfrompeer},
         {"blockchain", &getblockhash},
         {"blockchain", &getaddresshistory},
+        {"blockchain", &getaddressunspent},
         {"blockchain", &getblockheader},
         {"blockchain", &getchaintips},
         {"blockchain", &getdifficulty},

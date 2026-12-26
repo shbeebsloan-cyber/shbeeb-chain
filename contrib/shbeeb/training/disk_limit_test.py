@@ -99,7 +99,7 @@ def main():
         B = start("B", 1, peer)
         wait(lambda: B("gettrainingfile", big)["have"], "B fetches v2 with the defaults")
         disk = B("listtrainingfiles")["disk"]
-        assert disk["max_bytes"] == 0 and disk["min_free_bytes"] == 10 * 1024 * 1024 * 1024 and disk["paused"] == "", disk
+        assert disk["max_bytes"] == 100 * 1024 * 1024 * 1024 and disk["min_free_bytes"] == 10 * 1024 * 1024 * 1024 and disk["paused"] == "", disk
         got = hashlib.sha256(open(B("gettrainingfile", big)["path"], "rb").read()).hexdigest()
         assert got == big
         print(f"3. defaults (no cap, keep 10 GiB free): fetched the 8 MB file too ({disk['bytes']:,} bytes on disk)")

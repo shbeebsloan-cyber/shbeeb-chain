@@ -6,8 +6,10 @@
 #define BITCOIN_NODE_TRAINING_H
 
 #include <consensus/amount.h>
+#include <kernel/cs_main.h>
 #include <script/script.h>
 #include <uint256.h>
+#include <util/fs.h>
 
 #include <array>
 #include <map>
@@ -17,6 +19,7 @@
 #include <vector>
 
 class CBlockIndex;
+class CTransaction;
 namespace Consensus { struct Params; }
 namespace node { class BlockManager; }
 
@@ -41,6 +44,19 @@ namespace node { class BlockManager; }
  * decides. Deposits of finally-good, dutiful commits and winning bonds (plus a fake winner's deposit) are
  * re-issued by the first coinbase of round e+2, on top of subsidy and fees. The model and schedule still follow
  * round e's own result.
+ *
+ * Fair checks (rounds starting at or after training_fair_height; contrib/shbeeb/training/FAIR-CHECKS.md):
+ *  - each check seat is filled by its own random shuffle of the round's trainers, and one seat always replays the
+ *    final slice; a score above the highest possible one makes a check worthless, like a forged pass;
+ *  - the next model only merges commits with no failed check and a passed final slice; their score is the middle one;
+ *  - in round e+1, TRAINING_SECOND_CHECKERS trainers repeat every slice a checker failed (and a final slice whose
+ *    checker never answered), and a jury repeats the slice each dispute names. One slice proven false fails the whole
+ *    commit; nobody loses anything over a FAIL or PASS before that;
+ *  - a deposit is lost only for proven false work or for skipped or forged checks, and skipping costs nothing in a
+ *    round where fewer than half the checks were made. Everything else comes back, over the first blocks of round
+ *    e+2, at most TRAINING_MAX_REFUNDS a block;
+ *  - a cheater's deposit is never re-issued in full: the first dispute that proved it gets half, the rest stays burned.
+ *    Every other dispute that was right (or that nobody could judge) gets its bond back.
  */
 namespace node {
 
@@ -52,7 +68,25 @@ static constexpr int TRAINING_MAX_CHECKERS{3}; // v2
 static constexpr size_t TRAINING_MAX_PAYOUTS{1000};
 static constexpr size_t TRAINING_MAX_TICKET_SCRIPT{34};
 static constexpr int TRAINING_JURY{5};           // v3: jurors per dispute
-static constexpr size_t TRAINING_MAX_DISPUTES{50}; // v3: disputes counted per round
+static constexpr size_t TRAINING_MAX_DISPUTES{50}; // v3: disputes counted per round (fair checks: disputed slices)
+static constexpr int TRAINING_SECOND_CHECKERS{3};  // fair checks: trainers who repeat a failed slice
+static constexpr uint64_t TRAINING_NO_FILE{1};       // fair checks: the "score" of a FAIL that means "I could not get the checkpoint"
+static constexpr size_t TRAINING_MAX_REPEATS{6};    // fair checks: slices of the round before one trainer repeats at most
+static constexpr size_t TRAINING_MAX_CLAIMS{2000}; // fair checks: dispute transactions read per round
+static constexpr size_t TRAINING_MAX_REFUNDS{1000}; // fair checks: refund outputs per block
+/** Standard addresses only: P2PKH, P2SH, P2WPKH, P2WSH, P2TR (mirrors protocol.pay_script). */
+bool TrainingPayScript(const CScript& script);
+/** A commit or dispute whose payout output isn't a standard address. Block templates leave these out at any height. */
+bool TrainingUnsafeEntry(const CTransaction& tx);
+bool TrainingFair(int epoch, const Consensus::Params& p);
+/** Every rule that starts at a block height, by name. A node remembers the ones its blocks were checked with (see
+ *  ChainstateManager::RecheckAfterRuleChange) and the ones its saved round results were computed with. */
+std::vector<std::pair<std::string, int>> TrainingRuleHeights(const Consensus::Params& p);
+/** Whether this node still has what it needs to work out training payouts: always, unless old blocks were pruned and the
+ *  saved round results are missing, damaged or from a version with other rules. */
+bool CanComputeTraining(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& p) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** The highest score a check of round-phase `phase` can give: every held-out token predicted with certainty. */
+uint64_t TrainingMaxScore(int phase, const Consensus::Params& p);
 /** v3: OP_RETURN "SHBD", the script deposits and bonds are burned into. */
 inline CScript TrainingDepositScript() { return CScript() << OP_RETURN << std::vector<unsigned char>{'S', 'H', 'B', 'D'}; }
 /** v3: the smallest deposit a commit confirmed at `height` may burn. It halves with the block subsidy (v0.2.4). */
@@ -82,25 +116,26 @@ static constexpr int TRAINING_STAGES{13}; // fixed phases; phase TRAINING_STAGES
 struct TrainingModel {
     const char* init_fp;
     uint32_t checkpoint_size; // bytes of the file a checkpoint fingerprint names
-    bool pieced{false};       // that file is a piece index (36 bytes per piece: SHA256, u32 size); fetch the pieces too
+    uint32_t score_tokens;    // tokens one held-out batch scores (mirrors ptrain: BATCH, B * CTX or SCORE_SHAPE)
+    uint64_t pieced{0};       // the checkpoint's real size if that file is a piece index (36 bytes per piece: SHA256, u32 size), whose pieces we fetch too
 };
 static constexpr TrainingModel TRAINING_MODELS[]{
-    {nullptr, 1638405},                                                              // byte-v1, ~410k weights
-    {"16875111a3eaa5859e675ab377db68dcef93c52bb86586b6a0f292398db13065", 9502727},  // byte-v2, ~2.4M weights
+    {nullptr, 1638405, 256},                                                              // byte-v1, ~410k weights
+    {"16875111a3eaa5859e675ab377db68dcef93c52bb86586b6a0f292398db13065", 9502727, 256},  // byte-v2, ~2.4M weights
     // the model ladder (phases 4-6, from training_ladder_height)
-    {"0e713e11637a8b7d87b40e130ae3a0bbee29605eb4dafd7e57647468ee6e2845", 23658503}, // byte-v3, ~5.9M weights
-    {"1a5e55e33d19b7aae6d1d5875a29bf2510dd75e94869250047898a2654050cf7", 44089351}, // byte-v4, ~11M weights
-    {"a203b59a6c1ff322fcbf3af7a9e368947b80dc0f933b4da737dba296df38db2c", 96518153}, // byte-v5, ~24M weights
+    {"0e713e11637a8b7d87b40e130ae3a0bbee29605eb4dafd7e57647468ee6e2845", 23658503, 256}, // byte-v3, ~5.9M weights
+    {"1a5e55e33d19b7aae6d1d5875a29bf2510dd75e94869250047898a2654050cf7", 44089351, 256}, // byte-v4, ~11M weights
+    {"a203b59a6c1ff322fcbf3af7a9e368947b80dc0f933b4da737dba296df38db2c", 96518153, 256}, // byte-v5, ~24M weights
     // the first transformer (phase 7, from training_transformer_height)
-    {"e93727e1e309bc129dccc51c28de24bd92f4dd7f4bf37d2302852e059e8da1e9", 67829946}, // tok-t1, ~17M weights, word tokens
+    {"e93727e1e309bc129dccc51c28de24bd92f4dd7f4bf37d2302852e059e8da1e9", 67829946, 1024}, // tok-t1, ~17M weights, word tokens
     // phase 8, from training_tokt2_height: 252,051,978-byte checkpoints shared as 4 pieces
-    {"9e58b8de0a4b163d10f88009e9cfaf70a51a1623d6d367598d44d86b062b104f", 144, true}, // tok-t2, ~126M weights
+    {"9e58b8de0a4b163d10f88009e9cfaf70a51a1623d6d367598d44d86b062b104f", 144, 2048, 252051978}, // tok-t2, ~126M weights
     // phase 9, from training_tokt3_height: 638,583,594-byte checkpoints shared as 10 pieces
-    {"53fd20ab8638048c924476dc50b22f784e1c14348835fd46427ca6fb8a77a65e", 360, true}, // tok-t3, ~319M weights
+    {"53fd20ab8638048c924476dc50b22f784e1c14348835fd46427ca6fb8a77a65e", 360, 2048, 638583594}, // tok-t3, ~319M weights
     // after tok-t3, from training_slm_height (int16 checkpoints of 252,445,194 / 639,632,170 / 1,145,570,234 bytes)
-    {"5ff03f5f9fc4e0309ff7f126ef394eb05ea6bc9257ef0001d0cd99a03d449b35", 144, true}, // slm-1 (Shbeeb SLM), ~126M
-    {"dd977184c6fa9b9d2922dc2463fba7b9ab59c36376a13abe43bdc9e531f0a92f", 360, true}, // ai-2 (Shbeeb AI 2), ~320M
-    {"3c9ca0ff319da6fa9e3f0339e08c9423918ae82b16087a3724601a0b26af9e3b", 648, true}, // ai-3 (Shbeeb AI 3), ~573M
+    {"5ff03f5f9fc4e0309ff7f126ef394eb05ea6bc9257ef0001d0cd99a03d449b35", 144, 2048, 252445194}, // slm-1 (Shbeeb SLM), ~126M
+    {"dd977184c6fa9b9d2922dc2463fba7b9ab59c36376a13abe43bdc9e531f0a92f", 360, 2048, 639632170}, // ai-2 (Shbeeb AI 2), ~320M
+    {"3c9ca0ff319da6fa9e3f0339e08c9423918ae82b16087a3724601a0b26af9e3b", 648, 2048, 1145570234}, // ai-3 (Shbeeb AI 3), ~573M
 };
 /** Model index each phase trains (phases past the end keep the last one); mirrors protocol.model_of. */
 static constexpr int TRAINING_STAGE_MODEL[TRAINING_STAGES]{0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
@@ -214,12 +249,30 @@ struct TrainingDispute {
     CScript script; // where a refund goes
 };
 
+/** Fair checks: a dispute names the slice it says is false. */
+struct TrainingClaim {
+    std::string txid, target;
+    int slice{0};
+    CAmount bond{0};
+    CScript script;
+};
+
+/** Fair checks: a slice of round e-1 that round e's trainers repeat. */
+struct TrainingPart {
+    bool automatic{false};  // opened by a FAIL or an unanswered final check (else by a dispute)
+    bool first_fail{false}; // a checker of round e-1 already called it false
+    std::vector<std::string> jury;   // commits of round e whose trainers repeat it
+    std::vector<std::string> status; // pass/fail/forged/"" per juror
+    std::string verdict{"open"};     // true, false or open (not decided)
+};
+
 /** v3: round e as made final by round e+1. */
 struct TrainingFinal {
     int epoch{0};
     std::vector<std::string> paid;          // txid hex, sorted: paid in every block of round e+2
     std::vector<TrainingPayout> refunds;    // first block of round e+2, after the payouts
-    std::map<std::string, std::string> outcome; // disputed target -> won / lost / undecided
+    std::map<std::string, std::string> outcome; // disputed target (fair checks: dispute txid) -> won / lost / undecided
+    std::set<std::string> proven_false;         // fair checks: commits with a slice proven false
 };
 
 /** Part C: an expert lane (1..TRAINING_LANES-1) in a round: what it starts with, and what it hands the next round. */
@@ -272,6 +325,11 @@ struct TrainingRound {
     std::map<std::string, std::vector<std::string>> jury_jobs; // target -> status per juror
     std::map<std::string, bool> good;           // jury decisions
     std::set<std::string> juror_bad;
+    std::set<std::string> absent; // left a check or jury job of this round out
+    std::set<std::string> forged; // sent a pass that proves nothing (bad reveal or impossible score)
+    // fair checks: about round epoch-1
+    std::vector<TrainingClaim> claims;                         // in chain order
+    std::map<std::pair<std::string, int>, TrainingPart> parts; // (target, slice)
     std::optional<TrainingFinal> final_prev;    // round epoch-1 made final (v3 after v3)
     /** 2 = exact. Lower only for rounds recomputed internally as context (never returned or cached). */
     int level{2};
@@ -280,9 +338,17 @@ struct TrainingRound {
 /** Round `epoch` as seen from `tip` (which must be at or after the round's first block). Thread-safe, cached. */
 TrainingRound GetTrainingRound(const CBlockIndex* tip, int epoch, BlockManager& blockman, const Consensus::Params& params);
 
+/** Forget every saved round result (blocks/training_rounds.txt), so all rounds are recomputed: -reindex. */
+void ResetSavedTraining(const fs::path& blocks_dir);
+
 /** Files nodes should hold now (hash -> size): all training text, and every checkpoint of the current and
  *  previous round (commits' slice checkpoints, each round's starting and resulting model). */
-std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& params);
+struct BlobTotal;
+/** `totals` (optional): for each wanted piece index, what its pieces must add up to. */
+std::map<uint256, uint32_t> TrainingWantedFiles(const CBlockIndex* tip, BlockManager& blockman, const Consensus::Params& params,
+                                                std::map<uint256, BlobTotal>* totals = nullptr) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** Bytes of the largest model's checkpoint. */
+uint64_t TrainingLargestModel();
 /** A commit url's "delta:<manifest hash>:<size>" word (DELTA-AND-EXPERTS.md part A): the manifest has one 36-byte
  *  entry per checkpoint (piece index SHA256 + size; all zeros = none), so its size must be 36 * nfps. */
 std::optional<std::pair<uint256, uint32_t>> TrainingDeltaManifest(const std::string& url, size_t nfps);

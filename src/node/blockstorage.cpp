@@ -60,6 +60,9 @@ static constexpr uint8_t DB_BLOCK_INDEX{'b'};
 static constexpr uint8_t DB_FLAG{'F'};
 static constexpr uint8_t DB_REINDEX_FLAG{'R'};
 static constexpr uint8_t DB_LAST_BLOCK{'l'};
+static constexpr uint8_t DB_RULES{'u'};
+static constexpr uint8_t DB_RULES_TIP{'U'};
+static constexpr uint8_t DB_REJECTED{'W'};
 // Keys used in previous version that might still be found in the DB:
 // BlockTreeDB::DB_TXINDEX_BLOCK{'T'};
 // BlockTreeDB::DB_TXINDEX{'t'}
@@ -115,6 +118,36 @@ bool BlockTreeDB::ReadFlag(const std::string& name, bool& fValue)
     }
     fValue = ch == uint8_t{'1'};
     return true;
+}
+
+void BlockTreeDB::WriteRules(const std::vector<std::pair<std::string, int>>& rules)
+{
+    Write(DB_RULES, rules, /*fSync=*/true);
+}
+
+bool BlockTreeDB::ReadRules(std::vector<std::pair<std::string, int>>& rules)
+{
+    return Read(DB_RULES, rules);
+}
+
+void BlockTreeDB::WriteRejected(const std::vector<uint256>& blocks)
+{
+    Write(DB_REJECTED, blocks, /*fSync=*/true);
+}
+
+bool BlockTreeDB::ReadRejected(std::vector<uint256>& blocks)
+{
+    return Read(DB_REJECTED, blocks);
+}
+
+void BlockTreeDB::WriteRulesTip(const std::pair<uint256, uint256>& tip_and_invalid)
+{
+    Write(DB_RULES_TIP, tip_and_invalid);
+}
+
+bool BlockTreeDB::ReadRulesTip(std::pair<uint256, uint256>& tip_and_invalid)
+{
+    return Read(DB_RULES_TIP, tip_and_invalid);
 }
 
 bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex, const util::SignalInterrupt& interrupt)

@@ -21,16 +21,16 @@ function taker(confs) {
   return { engine, claims };
 }
 
-test('SHBC locks need 3 confirmations before the taker reveals the secret', async () => {
-  assert.equal(TIMING.confirmations.shbc, 3);
-  for (const c of [0, 1, 2]) {
+test('SHBC locks need 30 confirmations before the taker reveals the secret', async () => {
+  assert.equal(TIMING.confirmations.shbc, 30);
+  for (const c of [0, 1, 3, 29]) {
     const { engine, claims } = taker(c);
     await engine.tick();
     assert.equal(claims.length, 0, `no claim at ${c} confirmations`);
   }
-  const { engine, claims } = taker(3);
+  const { engine, claims } = taker(30);
   await engine.tick();
-  assert.equal(claims.length, 1, 'claims at 3');
+  assert.equal(claims.length, 1, 'claims at 30');
 });
 
 test('the maker waits for the taker lock to be deep enough too', async () => {

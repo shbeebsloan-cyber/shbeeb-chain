@@ -168,8 +168,8 @@ class EstimateFeeTest(BitcoinTestFramework):
         self.noban_tx_relay = True
         self.extra_args = [
             [],
-            ["-blockmaxweight=72000"],
-            ["-blockmaxweight=36000"],
+            ["-blockmaxweight=72000", "-blockreservedweight=8000"],
+            ["-blockmaxweight=36000", "-blockreservedweight=8000"],
         ]
 
     def setup_network(self):

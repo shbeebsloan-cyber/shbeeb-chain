@@ -64,8 +64,23 @@ static constexpr uint64_t BLOB_MAX_DOWNLOADING{256ull * 1024 * 1024};
 /** -trainingminfreemb default: training downloads stop while the disk has less than this free (a full disk stops
  *  the whole node, and every other program on the machine). */
 static constexpr int64_t BLOB_MIN_FREE_MB_DEFAULT{10 * 1024};
-/** -trainingmaxmb default: no cap of its own beyond the free-space floor. */
-static constexpr int64_t BLOB_MAX_MB_DEFAULT{0};
+/** -trainingmaxmb default. Files our own trainer asks for may go past it, never past the free-space floor. */
+static constexpr int64_t BLOB_MAX_MB_DEFAULT{100 * 1024};
+/** -trainingservemb default: uploads a day, all peers together (our own trainer's files always go out). */
+static constexpr int64_t BLOB_SERVE_MB_DEFAULT{100 * 1024};
+/** A peer that sends a file slower than this, measured over BLOB_SPEED_WINDOW, loses it to the next one (which goes on
+ *  where it stopped), so slow senders can't hold every download slot. */
+static constexpr uint64_t BLOB_MIN_SPEED{32 * 1024}; // bytes per second
+static constexpr std::chrono::seconds BLOB_SPEED_WINDOW{60};
+/** Such a peer counts as slow for this long. All slow peers together get one download at a time: enough for a trainer on a
+ *  bad line who is the only one with a file, too little to keep the others waiting. */
+static constexpr std::chrono::minutes BLOB_SLOW_FOR{10};
+/** What the pieces an index lists must add up to: exactly a model's real size, or at most that (updates). 0: not wanted as one. */
+struct BlobTotal {
+    uint64_t model{0};
+    uint64_t update{0};
+    bool Fits(uint64_t total) const { return total > 0 && (total == model || total <= update); }
+};
 
 /** The store's disk use and limits (listtrainingfiles). */
 struct BlobDisk {
@@ -105,7 +120,7 @@ public:
 
     /** The files the network needs now (hash -> exact size). Missing ones are fetched; files on disk that are in
      *  neither this set nor were added in the last few hours are deleted. */
-    void Update(const std::map<uint256, uint32_t>& wanted) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void Update(const std::map<uint256, uint32_t>& wanted, const std::map<uint256, BlobTotal>& totals = {}) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** Also fetch this file (size may carry BLOB_PIECED), e.g. an older model someone asked for (fetchtrainingfile). */
     void Fetch(const uint256& h, uint32_t size) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
@@ -115,7 +130,8 @@ public:
     bool IsPeer(BlobPeer peer) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** Next (hash, offset) to ask this peer for, if any. */
     std::optional<std::pair<uint256, uint32_t>> NextRequest(BlobPeer peer) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** False: the peer sent a wrong file, and every byte of it; drop the peer. */
+    [[nodiscard]] bool OnPart(BlobPeer peer, const uint256& h, uint32_t total, uint32_t offset, const std::vector<unsigned char>& data) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void OnNone(BlobPeer peer, const uint256& h) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** A part to send a peer: (total size, data), or nullopt if we don't have the file or the peer is over its rate.
      *  Our own trainer's files (imported here) skip the rate limits: they exist nowhere else yet. `outside` and
@@ -138,6 +154,10 @@ private:
         uint32_t ahead{1}; // parts on their way at most, up to BLOB_MAX_AHEAD
         bool Awaiting() const { return peer >= 0 && asked > buf.size(); }
         std::chrono::steady_clock::time_point last{};
+        std::chrono::steady_clock::time_point speed_since{}; // the current speed window, and what it brought
+        uint64_t speed_bytes{0};
+        std::set<BlobPeer> sources; // who sent what is in buf
+        bool whole{false}; // parts from different peers gave a wrong file: take it from one peer only, to know whose it is
         std::set<BlobPeer> tried;
         std::chrono::steady_clock::time_point tried_since{};
         /** Times every connected peer said it doesn't have the file; asking again backs off (RETRY_AFTER << misses),
@@ -175,9 +195,11 @@ private:
      *  NextRequest), so the few that are moving are found without walking the thousands that wait. */
     std::set<uint256> m_active GUARDED_BY(m_mutex);
     std::map<BlobPeer, std::chrono::steady_clock::time_point> m_idle_until GUARDED_BY(m_mutex); // peers we had nothing to ask
+    std::map<BlobPeer, std::chrono::steady_clock::time_point> m_slow_until GUARDED_BY(m_mutex); // peers that sent too slowly
     std::chrono::steady_clock::time_point m_last_tidy GUARDED_BY(m_mutex){};
     std::map<uint256, uint32_t> m_wanted GUARDED_BY(m_mutex);
     std::map<uint256, uint32_t> m_wanted_raw GUARDED_BY(m_mutex); // as given to Update (with BLOB_PIECED flags)
+    std::map<uint256, BlobTotal> m_totals GUARDED_BY(m_mutex);    // what each wanted index's pieces must add up to
     std::map<uint256, uint32_t> m_extra GUARDED_BY(m_mutex);      // asked for by Fetch
     std::map<uint256, std::chrono::steady_clock::time_point> m_later_since GUARDED_BY(m_mutex); // BLOB_LATER files: first wanted
     std::chrono::seconds m_keep_new{};                             // -trainingkeepnew

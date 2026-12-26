@@ -3,7 +3,9 @@
 // (The wallet's swap code uses the same units, so one amount means the same thing on every screen and in the API.)
 
 export const COINS = {
-  shbc: { symbol: 'SHBC', name: 'Shbeeb Coin', kind: 'segwit', unit: 1e8, conf: 3, min: 0.0001, max: 20_000 },
+  // SHBC: a few miners hold most of the hash power, so a payment counts only 30 blocks (about an hour) deep, and one order
+  // stays small next to what rewriting those blocks would cost.
+  shbc: { symbol: 'SHBC', name: 'Shbeeb Coin', kind: 'segwit', unit: 1e8, conf: 30, min: 0.0001, max: 2_000 },
   btc: { symbol: 'BTC', name: 'Bitcoin', kind: 'segwit', unit: 1e8, conf: 1, min: 0.0001, max: 0.01 },
   ltc: { symbol: 'LTC', name: 'Litecoin', kind: 'segwit', unit: 1e8, conf: 2, min: 0.001, max: 2 },
   doge: { symbol: 'DOGE', name: 'Dogecoin', kind: 'legacy', unit: 1e8, conf: 6, min: 10, max: 20_000 },

@@ -204,15 +204,18 @@ def main():
                             log(f"round {k}: FINAL - you get {each / P.COIN:g} SHBC in each block of round {k + 2}, "
                                 f"and your deposit back in its first block")
                         elif mine in fin["protected"]:
-                            log(f"round {k}: incorrect check, no reward. Your deposit returns in block {(k + 2) * L}"
+                            log((f"round {k}: no reward (failed or missing checks), but your deposit comes back from block "
+                                 f"{(k + 2) * L} on" if P.fair_on(k, p) else
+                                 f"round {k}: incorrect check, no reward. Your deposit returns in block {(k + 2) * L}")
                                 + (f" (dispute {fin['outcome'][mine]})" if mine in fin["outcome"] else ""))
                         else:
                             log(f"round {k}: not paid; your deposit is not returned"
                                 + (f" (dispute {fin['outcome'][mine]})" if mine in fin["outcome"] else ""))
-                        for t, oc in fin["outcome"].items():
-                            if t in me.disputes:
+                        for t, d in me.disputes.items():       # outcomes go by target, with fair checks by dispute
+                            oc = fin["outcome"].get(t) or fin["outcome"].get(d)
+                            if oc:
                                 log(f"round {k}: your dispute against {t[:16]} {oc}"
-                                    + (" - bond back" + (" plus the cheater's deposit" if oc == "won" and t != mine
+                                    + (" - bond back" + (" plus a reward from the cheater's deposit" if oc == "won" and t != mine
                                                          else "") if oc in ("won", "undecided") else " - bond lost"))
                         state["reported"].append(k)
                         save()

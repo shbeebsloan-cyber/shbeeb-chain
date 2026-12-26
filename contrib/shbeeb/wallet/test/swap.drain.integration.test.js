@@ -30,7 +30,7 @@ test('a maker that empties its wallet after listing gets nothing; the taker is r
       await A.rpc('sendtoaddress', p.shbc.account.address, 50);
       await B.rpc('sendtoaddress', p.btc.account.address, 5);
     }
-    const both = async () => { await A.mine(3); await B.mine(); await sleep(5200); };
+    const both = async () => { await A.mine(30); await B.mine(); await sleep(5200); };
     await both();
     const bal = async () => ({ mS: await maker.shbc.balance(), mB: await maker.btc.balance(), tS: await taker.shbc.balance(), tB: await taker.btc.balance() });
     const elsewhereS = await A.rpc('getnewaddress'), elsewhereB = await B.rpc('getnewaddress');

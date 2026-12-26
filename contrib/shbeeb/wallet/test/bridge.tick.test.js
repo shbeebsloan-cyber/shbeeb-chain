@@ -6,7 +6,7 @@ import { Bridge } from '../src/bridge.js';
 import { newPhrase, SHBC_NETS } from '../src/keys.js';
 
 const C = '0x2d2b3Abb2B4B4Aa88CfE76b138aA002a29A98B4a';
-const STEPS = ['scanDeposits', 'scanUnwraps', 'mintDeposits', 'checkSends', 'payUnwraps', 'checkReserve'];
+const STEPS = ['scanDeposits', 'scanUnwraps', 'confirmUnwraps', 'mintDeposits', 'checkSends', 'payUnwraps', 'checkReserve'];
 
 function setup(failing) {
   const store = { state: {}, saved: 0, save() { this.saved++; } };
@@ -42,7 +42,7 @@ test('a payout still waits while an earlier send is open, even after a failed ch
   const store = { state: {}, save() {} };
   const b = new Bridge({ seed: newPhrase(), shbc: { backend: {}, net: SHBC_NETS.main }, evm: { provider: null, contract: C }, store });
   store.state.sends.abc = { raw: '00', ids: ['1'], done: false };
-  store.state.unwraps['2'] = { id: '2', status: 'pay', payout: '100000000', addr: 'x' };
+  store.state.unwraps['2'] = { id: '2', status: 'pay', payout: '100000000', addr: 'x', verified: 1 };
   let built = false;
   b.wallet = () => ({ utxos: async () => [{ amount: '100000000000' }], build: async () => { built = true; } });
   await b.payUnwraps();

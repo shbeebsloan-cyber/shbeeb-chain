@@ -807,6 +807,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
     }
 
+    // Shbeeb: a training entry to be paid to anything but a standard address could make a later block invalid, so miners leave
+    // it out. Refuse it here too, or somebody could attach one to a stranger's waiting payment and hold that one up as well.
+    if (m_active_chainstate.m_chainman.GetConsensus().training_epoch > 0 && node::TrainingUnsafeEntry(tx)) {
+        return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "training-entry-script");
+    }
+
     // Transactions smaller than 65 non-witness bytes are not relayed to mitigate CVE-2017-12842.
     if (::GetSerializeSize(TX_NO_WITNESS(tx)) < MIN_STANDARD_TX_NONWITNESS_SIZE)
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "tx-size-small");
@@ -2824,6 +2830,10 @@ bool Chainstate::FlushStateToDisk(
                 if (!CheckDiskSpace(m_chainman.m_options.datadir, 48 * 2 * 2 * CoinsTip().GetDirtyCount())) {
                     return FatalError(m_chainman.GetNotifications(), state, _("Disk space is too low!"));
                 }
+                // Shbeeb: before the coins, so a crash in between can't make blocks look checked that weren't.
+                if (m_chainman.m_rules_checked && m_chain.Tip() && this == &m_chainman.ActiveChainstate()) {
+                    m_blockman.m_block_tree_db->WriteRulesTip({CoinsTip().GetBestBlock(), m_chainman.InvalidFingerprint()});
+                }
                 // Flush the chainstate (which may refer to block index entries).
                 empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                 m_last_flushed_block = m_blockman.LookupBlockIndex(CoinsTip().GetBestBlock());
@@ -3753,6 +3763,125 @@ void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex) {
     }
 }
 
+uint256 ChainstateManager::InvalidFingerprint() const
+{
+    AssertLockHeld(::cs_main);
+    uint256 sum;
+    for (const auto& [hash, block] : m_blockman.m_block_index) {
+        if (!(block.nStatus & BLOCK_FAILED_VALID) || (block.pprev && (block.pprev->nStatus & BLOCK_FAILED_VALID))) continue;
+        std::transform(sum.begin(), sum.end(), hash.begin(), sum.begin(), std::bit_xor<unsigned char>{});
+    }
+    return sum;
+}
+
+std::vector<uint256> ChainstateManager::OperatorRejected(const CBlockIndex* add)
+{
+    AssertLockHeld(::cs_main);
+    std::vector<uint256> blocks;
+    m_blockman.m_block_tree_db->ReadRejected(blocks);
+    const std::vector<uint256> before{blocks};
+    if (add && std::ranges::find(blocks, add->GetBlockHash()) == blocks.end()) blocks.push_back(add->GetBlockHash());
+    std::erase_if(blocks, [&](const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) { // reconsidered since
+        const CBlockIndex* block{m_blockman.LookupBlockIndex(hash)};
+        return !block || !(block->nStatus & BLOCK_FAILED_VALID);
+    });
+    if (blocks != before) m_blockman.m_block_tree_db->WriteRejected(blocks);
+    return blocks;
+}
+
+bool Chainstate::RecheckFrom(int height)
+{
+    std::vector<const CBlockIndex*> rejected; // by hand: not a matter of rules, so these stay as they are
+    {
+        LOCK(::cs_main);
+        for (const uint256& hash : m_chainman.OperatorRejected()) rejected.push_back(m_blockman.LookupBlockIndex(hash));
+    }
+    CBlockIndex* const first{WITH_LOCK(::cs_main, return m_chain[height])};
+    if (first) {
+        BlockValidationState state;
+        if (!InvalidateBlock(state, first) || m_chainman.m_interrupt) return false;
+    }
+    LOCK(::cs_main);
+    for (auto& [_, block] : m_blockman.m_block_index) {
+        if (!(block.nStatus & BLOCK_FAILED_VALID) || block.nHeight < height) continue;
+        // Descendants of invalid blocks are marked too: one from before `height` keeps its descendants invalid.
+        if (const CBlockIndex* before{block.GetAncestor(height - 1)}; before && (before->nStatus & BLOCK_FAILED_VALID)) continue;
+        if (std::ranges::any_of(rejected, [&](const CBlockIndex* r) { return block.GetAncestor(r->nHeight) == r; })) continue;
+        block.nStatus &= ~BLOCK_FAILED_VALID;
+        m_blockman.m_dirty_blockindex.insert(&block);
+        if (block.IsValid(BLOCK_VALID_TRANSACTIONS) && block.HaveNumChainTxs() &&
+            (!m_chain.Tip() || setBlockIndexCandidates.value_comp()(m_chain.Tip(), &block))) {
+            setBlockIndexCandidates.insert(&block);
+        }
+    }
+    m_chainman.m_best_invalid = nullptr;
+    for (auto& [_, block] : m_blockman.m_block_index) {
+        if ((block.nStatus & BLOCK_FAILED_VALID) && (!m_chainman.m_best_invalid || block.nChainWork > m_chainman.m_best_invalid->nChainWork)) {
+            m_chainman.m_best_invalid = &block;
+        }
+    }
+    m_chainman.RecalculateBestHeader();
+    return true;
+}
+
+bool ChainstateManager::RecheckAfterRuleChange()
+{
+    const auto now{node::TrainingRuleHeights(GetConsensus())};
+    std::vector<std::pair<std::string, int>> then;
+    const bool known{WITH_LOCK(::cs_main, return m_blockman.m_block_tree_db->ReadRules(then))};
+    if (known && then == now) {
+        // The same rules, but another version may have run in between (back to an older one and forward again): check what it
+        // added to the chain, and what it refused.
+        int from{0};
+        {
+            LOCK(::cs_main);
+            std::pair<uint256, uint256> last;
+            const CBlockIndex* tip{ActiveTip()};
+            const CBlockIndex* checked{m_blockman.m_block_tree_db->ReadRulesTip(last) ? m_blockman.LookupBlockIndex(last.first) : nullptr};
+            const uint256 invalid{InvalidFingerprint()};
+            if (tip && checked) {
+                const CBlockIndex* fork{LastCommonAncestor(tip, checked)};
+                if (fork != tip || (invalid != last.second && !invalid.IsNull())) from = std::max(fork->nHeight + 1, 1);
+            }
+            if (!from) m_rules_checked = true;
+        }
+        if (from) {
+            LogInfo("Another version may have checked the newest blocks: checking them again from height %d\n", from);
+            if (!ActiveChainstate().RecheckFrom(from)) return false;
+            WITH_LOCK(::cs_main, m_rules_checked = true);
+            ActiveChainstate().ForceFlushStateToDisk();
+        }
+        return true;
+    }
+    if (!known) {
+        // Blocks from v0.2.10 or older, which didn't write their rules down. Those that still follow the chain knew all but
+        // the newest; checking from the oldest of these again takes seconds.
+        for (const auto& rule : now) {
+            if (rule.first != "experts" && rule.first != "compress" && rule.first != "restitution" && rule.first != "scripts" && rule.first != "fair") then.push_back(rule);
+        }
+    }
+    int from{std::numeric_limits<int>::max()};
+    const std::map<std::string, int> a{then.begin(), then.end()}, b{now.begin(), now.end()};
+    for (const auto& [name, height] : b) {
+        const auto old{a.find(name)};
+        if (old == a.end()) from = std::min(from, height);
+        else if (old->second != height) from = std::min({from, height, old->second});
+    }
+    for (const auto& [name, height] : a) {
+        if (!b.contains(name)) from = std::min(from, height);
+    }
+    from = std::max(from, 1);
+    if (WITH_LOCK(::cs_main, return (m_best_header && m_best_header->nHeight >= from) || ActiveHeight() >= from || (m_best_invalid && m_best_invalid->nHeight >= from))) {
+        LogInfo("The block rules changed since these blocks were checked: checking them again from height %d\n", from);
+        if (!ActiveChainstate().RecheckFrom(from)) return false;
+        ActiveChainstate().ForceFlushStateToDisk();
+    }
+    LOCK(::cs_main);
+    m_blockman.m_block_tree_db->WriteRules(now);
+    m_rules_checked = true;
+    return true;
+}
+
 void Chainstate::TryAddBlockIndexCandidate(CBlockIndex* pindex)
 {
     AssertLockHeld(cs_main);
@@ -4129,7 +4258,8 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     }
 
     // Check timestamp
-    if (block.Time() > NodeClock::now() + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME}) {
+    const int64_t max_ahead{nHeight >= chainman.GetConsensus().block_time_limit_height ? MAX_FUTURE_BLOCK_TIME_TIGHT : MAX_FUTURE_BLOCK_TIME};
+    if (block.Time() > NodeClock::now() + std::chrono::seconds{max_ahead}) {
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE, "time-too-new", "block timestamp too far in the future");
     }
 
@@ -6290,9 +6420,9 @@ ChainstateRole Chainstate::GetRole() const
 void ChainstateManager::RecalculateBestHeader()
 {
     AssertLockHeld(cs_main);
-    m_best_header = ActiveChain().Tip();
+    m_best_header = ActiveChain().Tip(); // null while -reindex-chainstate has no block yet
     for (auto& entry : m_blockman.m_block_index) {
-        if (!(entry.second.nStatus & BLOCK_FAILED_VALID) && m_best_header->nChainWork < entry.second.nChainWork) {
+        if (!(entry.second.nStatus & BLOCK_FAILED_VALID) && (!m_best_header || m_best_header->nChainWork < entry.second.nChainWork)) {
             m_best_header = &entry.second;
         }
     }
@@ -6393,7 +6523,7 @@ std::pair<int, int> Chainstate::GetPruneRange(int last_height_can_prune) const
     }
 
     int max_prune = std::max<int>(
-        0, m_chain.Height() - static_cast<int>(MIN_BLOCKS_TO_KEEP));
+        0, m_chain.Height() - std::max(static_cast<int>(MIN_BLOCKS_TO_KEEP), TRAINING_ROUNDS_TO_KEEP * m_chainman.GetConsensus().training_epoch));
 
     // last block to prune is the lesser of (caller-specified height, MIN_BLOCKS_TO_KEEP from the tip)
     //

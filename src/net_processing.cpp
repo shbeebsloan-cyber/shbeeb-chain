@@ -42,6 +42,7 @@
 #include <policy/fees/block_policy_estimator.h>
 #include <policy/packages.h>
 #include <policy/policy.h>
+#include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <private_broadcast.h>
@@ -103,17 +104,17 @@ static constexpr auto HEADERS_DOWNLOAD_TIMEOUT_BASE = 15min;
 static constexpr auto HEADERS_DOWNLOAD_TIMEOUT_PER_HEADER = 1ms;
 /** How long to wait for a peer to respond to a getheaders request */
 static constexpr auto HEADERS_RESPONSE_TIME{2min};
-/** Shbeeb anti-DoS: validating a header's ShbeebHash proof of work is expensive (a
- *  matrix multiply per header), unlike Bitcoin Core's cheap SHA256d. A peer could
- *  grind a batch of minimum-difficulty headers once and replay it to burn our CPU.
- *  To bound that, we meter the expensive PoW check with a per-peer token bucket that
- *  only applies to header messages which neither connect to our block index nor
- *  continue an in-progress headers sync (i.e. the abusable "fork from nowhere" case).
- *  Honest sync/announcement/NoBan traffic is never metered. This caps CPU only; it
- *  never lets an invalid header through (AcceptBlockHeader re-checks PoW before any
- *  header is stored). The burst allowance is PeerManager::Options::header_pow_budget
- *  (default 8000 headers); the bucket refills fully over this window: */
+/** Shbeeb anti-DoS: checking a header's ShbeebHash proof of work is expensive (a matrix multiply per header), unlike
+ *  Bitcoin Core's cheap SHA256d, and a peer could grind minimum-difficulty headers once and replay them to burn our CPU.
+ *  So everything cheap is checked first (CheapHeaderChecks), and proof of work on chains below our anti-DoS work threshold
+ *  is metered per connection with token buckets (SpendHeaderPow): PeerManager::Options::header_pow_budget headers,
+ *  refilled over this window, and while a headers sync is in progress, header_sync_budget times the length of the chain,
+ *  refilled over HEADER_POW_SYNC_REFILL_WINDOW. This caps CPU only; it never lets an invalid header through. */
 static constexpr auto HEADER_POW_SPAM_REFILL_WINDOW{10min};
+/** How many connections' low-work header allowance one network group (nKeyedNetGroup) has, and how many groups are remembered. */
+static constexpr double HEADER_POW_GROUP_FACTOR{4};
+static constexpr size_t MAX_HEADER_POW_GROUPS{10'000};
+static constexpr auto HEADER_POW_SYNC_REFILL_WINDOW{24h};
 /** Protect at least this many outbound peers from disconnection due to slow/
  * behind headers chain.
  */
@@ -409,13 +410,14 @@ struct Peer {
     /** Time of the last getheaders message to this peer */
     NodeClock::time_point m_last_getheaders_timestamp GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
 
-    /** Shbeeb anti-DoS token bucket metering expensive header-PoW validation for
-     *  non-connecting, non-sync header messages from this peer. Both fields are only
-     *  accessed from ProcessHeadersMessage(), which holds g_msgproc_mutex. A negative
-     *  token count means "not yet initialised"; it is filled to the configured budget on
-     *  first use (so the per-peer start is independent of option-struct wiring). */
-    double m_header_pow_tokens GUARDED_BY(NetEventsInterface::g_msgproc_mutex){-1.0};
-    NodeClock::time_point m_header_pow_last_refill GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
+    /** Shbeeb anti-DoS: proof-of-work checks this peer may still cause with low-work headers (SpendHeaderPow). Negative
+     *  until first used, when it is filled. */
+    struct PowBucket {
+        double tokens{-1.0};
+        NodeClock::time_point last_refill{};
+    };
+    PowBucket m_header_pow GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    PowBucket m_header_pow_sync GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
 
     /** Protects m_headers_sync **/
     Mutex m_headers_sync_mutex;
@@ -754,7 +756,15 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_headers_presync_mutex, g_msgproc_mutex);
     /** Various helpers for headers processing, invoked by ProcessHeadersMessage() */
     /** Return true if headers are continuous and have valid proof-of-work (DoS points assigned on failure) */
-    bool CheckHeadersPoW(const std::vector<CBlockHeader>& headers, Peer& peer);
+    bool CheckHeadersPoW(std::span<const CBlockHeader> headers, Peer& peer, size_t& hashed);
+    /** Shbeeb: everything about headers that costs nothing to check: that they connect to each other, their difficulty
+     *  (range, and the exact ASERT value when we know what they build on) and their times. False: drop the message. */
+    bool CheapHeaderChecks(std::vector<CBlockHeader>& headers, Peer& peer) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex, !m_headers_presync_mutex);
+    /** Shbeeb: take `count` proof-of-work checks from the peer's allowance; false (and punished) if it is used up. */
+    bool SpendHeaderPow(CNode& pfrom, Peer& peer, size_t count, bool syncing) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+    /** The same allowance for everybody in one network group together, so reconnecting doesn't give a new one. */
+    std::unordered_map<uint64_t, Peer::PowBucket> m_header_pow_groups GUARDED_BY(g_msgproc_mutex);
+    std::unordered_map<uint64_t, Peer::PowBucket> m_header_sync_groups GUARDED_BY(g_msgproc_mutex); // during headers syncs
     /** Calculate an anti-DoS work threshold for headers chains */
     arith_uint256 GetAntiDoSWorkThreshold();
     /** Deal with state tracking and headers sync for peers that send
@@ -2191,6 +2201,7 @@ void PeerManagerImpl::StartScheduledTasks(CScheduler& scheduler)
     // Shbeeb: work out which training files the network needs (node/blobs.h) whenever the tip moves.
     scheduler.scheduleEvery([this] {
         std::map<uint256, uint32_t> wanted;
+        std::map<uint256, node::BlobTotal> totals;
         {
             LOCK(cs_main);
             const CBlockIndex* tip = m_chainman.ActiveChain().Tip();
@@ -2203,14 +2214,14 @@ void PeerManagerImpl::StartScheduledTasks(CScheduler& scheduler)
                 m_blob_tip = tip->GetBlockHash();
                 m_blob_time = std::chrono::steady_clock::now();
                 try {
-                    wanted = node::TrainingWantedFiles(tip, m_chainman.m_blockman, m_chainparams.GetConsensus());
+                    wanted = node::TrainingWantedFiles(tip, m_chainman.m_blockman, m_chainparams.GetConsensus(), &totals);
                 } catch (const std::exception& e) {
                     LogInfo("training files: %s\n", e.what());
                     return;
                 }
             }
         }
-        node::Blobs().Update(wanted);
+        node::Blobs().Update(wanted, totals);
     }, std::chrono::seconds{5});
 
     // schedule next run for 10-15 minutes in the future
@@ -2910,19 +2921,134 @@ void PeerManagerImpl::SendBlockTransactions(CNode& pfrom, Peer& peer, const CBlo
     MakeAndPushMessage(pfrom, NetMsgType::BLOCKTXN, resp);
 }
 
-bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers, Peer& peer)
+bool PeerManagerImpl::CheckHeadersPoW(std::span<const CBlockHeader> headers, Peer& peer, size_t& hashed)
 {
-    // Do these headers have proof-of-work matching what's claimed?
-    if (!HasValidProofOfWork(headers, m_chainparams.GetConsensus())) {
+    hashed = 0;
+    if (headers.empty()) return true;
+    // Do these headers have proof-of-work matching what's claimed? The hardest one first: claiming a lot of work without
+    // doing it (to get past the metering of low-work headers) then costs us a single hash.
+    const auto hardest{std::ranges::max_element(headers, {}, [](const CBlockHeader& h) { return GetBlockProof(h); })};
+    auto valid = [&](const CBlockHeader& h) { ++hashed; return HasValidProofOfWork({&h, 1}, m_chainparams.GetConsensus()); };
+    if (!valid(*hardest) || !std::ranges::all_of(headers, valid)) {
         Misbehaving(peer, "header with invalid proof of work");
         return false;
     }
+    return true;
+}
 
-    // Are these headers connected to each other?
+bool PeerManagerImpl::CheapHeaderChecks(std::vector<CBlockHeader>& headers, Peer& peer)
+{
+    const Consensus::Params& params{m_chainparams.GetConsensus()};
     if (!CheckHeadersAreContinuous(headers)) {
         Misbehaving(peer, "non-continuous headers sequence");
         return false;
     }
+    for (const CBlockHeader& h : headers) {
+        if (!DeriveTarget(h.nBits, params.powLimit)) {
+            Misbehaving(peer, "header with invalid proof of work");
+            return false;
+        }
+    }
+    // Headers from too far ahead can't be accepted yet; keep the ones before them, and don't punish (clocks differ).
+    const auto latest{NodeClock::now() + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME}};
+    const auto future{std::ranges::find_if(headers, [&](const CBlockHeader& h) { return h.Time() > latest; })};
+    if (future != headers.end()) {
+        LogDebug(BCLog::NET, "ignoring %d headers dated too far ahead (peer=%d)\n", headers.end() - future, peer.m_id);
+        headers.erase(future, headers.end());
+        if (headers.empty()) return false;
+    }
+    // The exact difficulty, when we know what they build on: a known block, or the headers sync in progress.
+    const CBlockIndex* known{nullptr};
+    int64_t height{0}, time{0};
+    {
+        LOCK(peer.m_headers_sync_mutex);
+        if (peer.m_headers_sync) {
+            const auto last{peer.m_headers_sync->GetLast()};
+            if (last.hash == headers.front().hashPrevBlock) {
+                known = &peer.m_headers_sync->ChainStart();
+                height = last.height;
+                time = last.time;
+            } else {
+                // Not what we asked for (it may have reorganized). Give up on this sync, so these headers are treated,
+                // and metered, like any others.
+                LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: headers don't continue it\n", peer.m_id);
+                peer.m_headers_sync.reset(nullptr);
+                LOCK(m_headers_presync_mutex);
+                m_headers_presync_stats.erase(peer.m_id);
+            }
+        }
+    }
+    LOCK(cs_main);
+    if (!known) {
+        known = m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock);
+        if (!known) return true;
+        height = known->nHeight;
+        time = known->GetBlockTime();
+    }
+    for (const CBlockHeader& h : headers) {
+        const auto bits{ExpectedASERTBits(*known, height, time, params)};
+        if (bits && *bits != h.nBits) {
+            Misbehaving(peer, "header with wrong difficulty");
+            return false;
+        }
+        ++height;
+        time = h.GetBlockTime();
+    }
+    return true;
+}
+
+bool PeerManagerImpl::SpendHeaderPow(CNode& pfrom, Peer& peer, size_t count, bool syncing)
+{
+    if (count == 0 || pfrom.HasPermission(NetPermissionFlags::NoBan)) return true;
+    const auto now{NodeClock::now()};
+    double budget{m_opts.header_pow_budget};
+    if (syncing) {
+        // How long the chain can be by now: blocks come once per target spacing, and difficulty keeps it that way.
+        const int64_t age{Ticks<std::chrono::seconds>(now - m_chainparams.GenesisBlock().Time())};
+        const int64_t length{std::max<int64_t>(age / m_chainparams.GetConsensus().nPowTargetSpacing, WITH_LOCK(cs_main, return m_chainman.m_best_header ? m_chainman.m_best_header->nHeight : 0))};
+        budget += m_opts.header_sync_budget * std::max<int64_t>(length, 0);
+    }
+    const std::chrono::duration<double> window{syncing ? HEADER_POW_SYNC_REFILL_WINDOW : std::chrono::hours{0} + HEADER_POW_SPAM_REFILL_WINDOW};
+    auto& bucket{syncing ? peer.m_header_pow_sync : peer.m_header_pow};
+    if (bucket.tokens < 0) {
+        bucket.tokens = budget;
+    } else {
+        const double elapsed{std::max(0.0, std::chrono::duration<double>(now - bucket.last_refill).count())};
+        bucket.tokens = std::min(budget, bucket.tokens + elapsed * budget / window.count());
+    }
+    bucket.last_refill = now;
+    if (bucket.tokens < double(count)) {
+        LogDebug(BCLog::NET, "dropping low-work headers (peer=%d) over anti-DoS PoW budget\n", pfrom.GetId());
+        Misbehaving(peer, "low-work header PoW flood");
+        return false;
+    }
+    // Only for peers that connect to us: they can come back as often as they like. Those we chose (one per group) must not be
+    // held up by strangers at the same provider.
+    if (pfrom.IsInboundConn()) {
+        auto& groups{syncing ? m_header_sync_groups : m_header_pow_groups};
+        const double group_budget{HEADER_POW_GROUP_FACTOR * budget};
+        auto refill = [&](Peer::PowBucket& b) {
+            const double elapsed{std::max(0.0, std::chrono::duration<double>(now - b.last_refill).count())};
+            b.tokens = b.tokens < 0 ? group_budget : std::min(group_budget, b.tokens + elapsed * group_budget / window.count());
+            b.last_refill = now;
+        };
+        if (groups.size() >= MAX_HEADER_POW_GROUPS) { // a full bucket is the same as none
+            std::erase_if(groups, [&](auto& x) { refill(x.second); return x.second.tokens >= group_budget; });
+        }
+        auto it{groups.find(pfrom.nKeyedNetGroup)};
+        if (it == groups.end() && groups.size() < MAX_HEADER_POW_GROUPS) {
+            it = groups.try_emplace(pfrom.nKeyedNetGroup).first;
+        }
+        if (it != groups.end()) refill(it->second);
+        // No room to remember one more group: thousands are at it at once, so newcomers wait.
+        if (it == groups.end() || it->second.tokens < double(count)) {
+            // Not punished: someone else at the same provider may have used it up.
+            LogDebug(BCLog::NET, "ignoring low-work headers (peer=%d): its network group is over the anti-DoS PoW budget\n", pfrom.GetId());
+            return false;
+        }
+        it->second.tokens -= double(count);
+    }
+    bucket.tokens -= double(count);
     return true;
 }
 
@@ -3315,71 +3441,34 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         }
     }
 
-    // Shbeeb anti-DoS: meter the expensive per-header ShbeebHash PoW check with a
-    // per-peer token bucket. ShbeebHash is a matrix multiply per header (unlike Bitcoin
-    // Core's cheap SHA256d), so CheckHeadersPoW below is costly, and it runs on every
-    // headers message before the low-work anti-DoS gate decides whether the chain is
-    // even worth storing. A peer can grind a batch of minimum-difficulty headers once
-    // and replay it to burn our CPU for free.
-    //
-    // We meter exactly the messages that will NOT be stored because their claimed work
-    // is below our anti-DoS threshold (mirroring TryLowWorkHeadersSync's own decision),
-    // computed CHEAPLY from nBits only — no hashing. This covers both non-connecting
-    // headers and headers that "connect" to an old/low block such as genesis (the
-    // bypass of gating on connectivity alone). Messages whose claimed work clears the
-    // threshold are not metered: to claim that much work an attacker would have to
-    // actually meet that difficulty (expensive to produce, so not a cheap flood), and
-    // such headers are the ones we genuinely want to validate. Peers with an in-progress
-    // sync (HeadersSyncState, which only does cheap nBits math) and NoBan peers are
-    // exempt, so honest initial-block-download and announcements are never metered.
-    //
-    // This is a pure CPU rate limit: it can only drop a spam message early and penalise
-    // the peer; it never accepts a header (every stored header is PoW-re-checked in
-    // AcceptBlockHeader regardless of this path).
-    {
-        const bool in_headers_sync{WITH_LOCK(peer.m_headers_sync_mutex, return (bool)peer.m_headers_sync)};
-        if (!in_headers_sync && !pfrom.HasPermission(NetPermissionFlags::NoBan)) {
-            arith_uint256 claimed_work{CalculateClaimedHeadersWork(headers)};
-            {
-                LOCK(cs_main);
-                const CBlockIndex* chain_start{m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock)};
-                if (chain_start) claimed_work += chain_start->nChainWork;
-            }
-            if (claimed_work < GetAntiDoSWorkThreshold()) {
-                const double budget{m_opts.header_pow_budget};
-                const double refill_per_sec{budget / std::chrono::duration<double>(HEADER_POW_SPAM_REFILL_WINDOW).count()};
-                const auto now{NodeClock::now()};
-                if (peer.m_header_pow_tokens < 0) {
-                    // First metered message from this peer: start with a full bucket.
-                    peer.m_header_pow_tokens = budget;
-                } else {
-                    const double elapsed{std::chrono::duration<double>(now - peer.m_header_pow_last_refill).count()};
-                    peer.m_header_pow_tokens = std::min(budget, peer.m_header_pow_tokens + elapsed * refill_per_sec);
-                }
-                peer.m_header_pow_last_refill = now;
-                if (peer.m_header_pow_tokens < static_cast<double>(headers.size())) {
-                    // Out of budget for low-work header spam from this peer. Drop the
-                    // message without paying for the expensive PoW check, and apply a
-                    // small misbehaviour score so a persistent abuser is disconnected.
-                    LogDebug(BCLog::NET, "dropping low-work headers (peer=%d) over anti-DoS PoW budget\n", pfrom.GetId());
-                    Misbehaving(peer, "low-work header PoW flood");
-                    return;
-                }
-                peer.m_header_pow_tokens -= static_cast<double>(headers.size());
-            }
-        }
-    }
+    if (!CheapHeaderChecks(headers, peer)) return;
 
-    // Before we do any processing, make sure these pass basic sanity checks.
-    // We'll rely on headers having valid proof-of-work further down, as an
-    // anti-DoS criteria (note: this check is required before passing any
-    // headers into HeadersSyncState).
-    if (!CheckHeadersPoW(headers, peer)) {
-        // Misbehaving() calls are handled within CheckHeadersPoW(), so we can
-        // just return. (Note that even if a header is announced via compact
-        // block, the header itself should be valid, so this type of error can
-        // always be punished.)
-        return;
+    // Shbeeb: only headers we don't have yet need their proof of work checked. If the chain they claim is below our
+    // anti-DoS threshold, or part of a headers sync, the peer pays for that from its allowance.
+    {
+        size_t have{0};
+        bool low_work{false};
+        const bool syncing{WITH_LOCK(peer.m_headers_sync_mutex, return peer.m_headers_sync != nullptr)};
+        {
+            LOCK(cs_main);
+            while (have < headers.size() && m_chainman.m_blockman.LookupBlockIndex(headers[have].GetHash())) ++have;
+            const CBlockIndex* start{m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock)};
+            low_work = (start ? start->nChainWork : arith_uint256{0}) + CalculateClaimedHeadersWork(headers) < GetAntiDoSWorkThreshold();
+        }
+        const std::span<const CBlockHeader> fresh{std::span{headers}.subspan(have)};
+        const bool low_work_paid{(low_work || syncing) && !pfrom.HasPermission(NetPermissionFlags::NoBan) && pfrom.IsInboundConn()};
+        if ((low_work || syncing) && !SpendHeaderPow(pfrom, peer, fresh.size(), syncing)) return;
+        // Note: this check is required before passing any headers into HeadersSyncState. Even a header announced via
+        // compact block should be valid, so failing it is always punished.
+        size_t hashed;
+        if (!CheckHeadersPoW(fresh, peer, hashed)) {
+            // The group only pays for what was hashed, or junk headers would use up the allowance of honest neighbours.
+            auto& groups{syncing ? m_header_sync_groups : m_header_pow_groups};
+            if (auto it{groups.find(pfrom.nKeyedNetGroup)}; low_work_paid && it != groups.end() && fresh.size() > hashed) {
+                it->second.tokens += double(fresh.size() - hashed);
+            }
+            return;
+        }
     }
 
     const CBlockIndex *pindexLast = nullptr;
@@ -4320,7 +4409,7 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         uint32_t total, offset;
         std::vector<unsigned char> data;
         vRecv >> h >> total >> offset >> data;
-        node::Blobs().OnPart(pfrom.GetId(), h, total, offset, data);
+        if (!node::Blobs().OnPart(pfrom.GetId(), h, total, offset, data)) Misbehaving(peer, "wrong training file");
         return;
     }
     if (msg_type == "noblob") {
@@ -5302,6 +5391,17 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             // need it even when it's not a candidate for a new best tip.
             forceProcessing = IsBlockRequested(hash);
             RemoveBlockRequest(hash, pfrom.GetId());
+            // Shbeeb: a block we didn't ask for and have, or that AcceptBlock would leave aside, isn't worth the proof-of-work
+            // check processing it starts with: sending it again and again would keep us busy. Its header was checked before.
+            if (const CBlockIndex* known{m_chainman.m_blockman.LookupBlockIndex(hash)}; known && !forceProcessing && !(known->nStatus & BLOCK_FAILED_VALID)) {
+                const CBlockIndex* tip{m_chainman.ActiveTip()};
+                if (known->nTx != 0 || (known->nStatus & BLOCK_HAVE_DATA) ||
+                    (tip && (known->nChainWork < tip->nChainWork || known->nHeight > tip->nHeight + int(MIN_BLOCKS_TO_KEEP))) ||
+                    known->nChainWork < m_chainman.MinimumChainWork()) {
+                    LogDebug(BCLog::NET, "ignoring block %s, not requested and not needed (peer=%d)\n", hash.ToString(), pfrom.GetId());
+                    return;
+                }
+            }
             // mapBlockSource is only used for punishing peers and setting
             // which peers send us compact blocks, so the race between here and
             // cs_main in ProcessNewBlock is fine.
@@ -5312,6 +5412,8 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
                 min_pow_checked = true;
             }
         }
+        // Shbeeb: checking the block starts with its proof of work; a block we neither asked for nor can use is metered too.
+        if (!forceProcessing && !min_pow_checked && !SpendHeaderPow(pfrom, peer, 1, /*syncing=*/false)) return;
         ProcessBlock(pfrom, pblock, forceProcessing, min_pow_checked);
         return;
     }
